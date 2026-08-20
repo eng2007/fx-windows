@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const contracts = @import("contracts.zig");
 const host_capabilities = @import("../hosts/host.zig");
@@ -26,7 +27,7 @@ const max_launcher_config_bytes: usize = contracts.max_command_bytes * 6 +
 const max_lifecycle_bytes: usize = 8 * 5;
 const control_nonce_len: usize = 32;
 const marker_frame_len: usize = control_nonce_len + 1;
-const private_file_permissions = std.Io.File.Permissions.fromMode(0o600);
+const private_file_permissions = compat.filePermissionsFromMode(0o600);
 const poll_ns: u64 = 5 * std.time.ns_per_ms;
 const cleanup_settle_deadline_ms: i64 = 500;
 const capture_accept_deadline_ms: i64 = 2_000;
@@ -1029,7 +1030,7 @@ pub fn runLauncher(
     try waitForSignal(parsed.value.release_path);
 
     const terminal_file = std.Io.File{
-        .handle = std.posix.STDOUT_FILENO,
+        .handle = compat.stdoutFd(),
         .flags = .{ .nonblocking = false },
     };
     var child = std.process.spawn(io_mod.getIo(), .{
@@ -1050,11 +1051,11 @@ pub fn runLauncher(
     var child_owned = true;
     errdefer if (child_owned) terminateAndReapChild(&child);
     const child_pid = child.id orelse return error.ChildIdentityMissing;
-    if (!assignForegroundProcessGroup(std.posix.STDOUT_FILENO, child_pid)) {
+    if (!assignForegroundProcessGroup(compat.stdoutFd(), child_pid)) {
         debug_trace.logf(
             "terminal_host",
             "tmux foreground handoff failed pid={d}",
-            .{child_pid},
+            .{compat.pidInt(child_pid)},
         );
         terminateAndReapChild(&child);
         child_owned = false;
@@ -1178,7 +1179,7 @@ pub fn runCapture(raw_args: []const [*:0]const u8) !void {
     try writeAll(stream.socket.handle, backend_identity);
     var buffer: [64 * 1024]u8 = undefined;
     while (true) {
-        const count = try std.posix.read(std.posix.STDIN_FILENO, &buffer);
+        const count = try compat.readFd(compat.stdinFd(), &buffer);
         if (count == 0) return;
         try writeAll(stream.socket.handle, buffer[0..count]);
     }
@@ -1187,7 +1188,7 @@ pub fn runCapture(raw_args: []const [*:0]const u8) !void {
 fn waitForCaptureStop() !void {
     var buffer: [256]u8 = undefined;
     while (true) {
-        const count = try std.posix.read(std.posix.STDIN_FILENO, &buffer);
+        const count = try compat.readFd(compat.stdinFd(), &buffer);
         if (count == 0) return;
     }
 }
@@ -1212,7 +1213,7 @@ const LauncherControl = struct {
             debug_trace.logf(
                 "terminal_host",
                 "tmux launcher control failed pid={d} err={s}",
-                .{ self.child_pid, @errorName(err) },
+                .{ compat.pidInt(self.child_pid), @errorName(err) },
             );
         };
     }
@@ -1722,7 +1723,7 @@ fn privateSocketExists(socket: []const u8) !bool {
         else => return err,
     };
     if (stat.kind != .unix_domain_socket or
-        stat.permissions.toMode() & 0o777 != 0o600)
+        compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600)
     {
         return error.PrivateTmuxEndpointRequired;
     }
@@ -1954,7 +1955,7 @@ fn writeShellIdentity(
     pid: std.posix.pid_t,
 ) !void {
     var pid_buffer: [32]u8 = undefined;
-    const pid_text = try std.fmt.bufPrint(&pid_buffer, "{d}", .{pid});
+    const pid_text = try std.fmt.bufPrint(&pid_buffer, "{d}", .{compat.pidInt(pid)});
     const token = try process_provider.captureToken(
         alloc,
         pid_text,
@@ -2303,7 +2304,7 @@ fn waitLauncherChild(child: *std.process.Child) !std.process.Child.Term {
                     debug_trace.logf(
                         "terminal_host",
                         "resumed terminal child after foreground race pid={d}",
-                        .{pid},
+            .{compat.pidInt(pid)},
                     );
                 } else {
                     observe_stops = false;
@@ -2331,7 +2332,7 @@ fn requestChildTermination(child_pid: std.posix.pid_t) void {
     debug_trace.logf(
         "terminal_host",
         "tmux child group termination failed pid={d} direct_kill_succeeded={any}",
-        .{ child_pid, direct_kill_succeeded },
+        .{ compat.pidInt(child_pid), direct_kill_succeeded },
     );
 }
 
@@ -2344,7 +2345,7 @@ fn terminateAndReapChild(child: *std.process.Child) void {
 fn writeAll(fd: std.posix.fd_t, bytes: []const u8) !void {
     var offset: usize = 0;
     while (offset < bytes.len) {
-        const count = std.c.write(fd, bytes.ptr + offset, bytes.len - offset);
+        const count = compat.writeFdRaw(fd, bytes.ptr + offset, bytes.len - offset);
         if (count < 0) {
             if (std.c.errno(count) == .INTR) continue;
             return error.WriteFailed;

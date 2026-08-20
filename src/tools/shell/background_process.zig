@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const io_mod = @import("../../core/shared/io.zig");
 const builtin = @import("builtin");
 const background_process_provider = @import(
@@ -101,7 +102,7 @@ fn spawnPrepared(
     };
 
     const child_id = child.id orelse return error.SpawnFailed;
-    const pid = try std.fmt.allocPrint(alloc, "{d}", .{child_id});
+    const pid = try std.fmt.allocPrint(alloc, "{d}", .{compat.pidInt(child_id)});
     var pid_owned = true;
     errdefer if (pid_owned) alloc.free(pid);
 
@@ -261,8 +262,9 @@ fn captureToken(
     alloc: Allocator,
     pid_text: []const u8,
 ) background_process_provider.ProviderError!process_supervisor.ProcessInstanceToken {
-    const pid = std.fmt.parseInt(std.posix.pid_t, pid_text, 10) catch
+    const pid_int = std.fmt.parseInt(u64, pid_text, 10) catch
         return error.InvalidPid;
+    const pid: std.posix.pid_t = if (compat.is_windows) @ptrFromInt(pid_int) else @intCast(pid_int);
     return switch (builtin.os.tag) {
         .linux => captureLinuxToken(alloc, pid) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
@@ -343,7 +345,7 @@ fn captureLinuxToken(
     }
     if (boot_len != boot_id.len) return error.ProcessIdentityUnavailable;
 
-    const stat_path = try std.fmt.allocPrint(alloc, "/proc/{d}/stat", .{pid});
+    const stat_path = try std.fmt.allocPrint(alloc, "/proc/{d}/stat", .{compat.pidInt(pid)});
     defer alloc.free(stat_path);
     var stat_file = std.Io.Dir.openFileAbsolute(
         zio,
@@ -498,8 +500,9 @@ fn signalProcess(
         },
     }
     if (!host.current().background_processes) return error.Unsupported;
-    const pid = std.fmt.parseInt(std.posix.pid_t, pid_text, 10) catch
+    const pid_int = std.fmt.parseInt(u64, pid_text, 10) catch
         return error.InvalidPid;
+    const pid: std.posix.pid_t = if (compat.is_windows) @ptrFromInt(pid_int) else @intCast(pid_int);
     try signalPidTree(pid);
 }
 
@@ -511,7 +514,7 @@ fn signalPidTree(root_pid: std.posix.pid_t) std.posix.KillError!void {
         debug_trace.logf(
             "background",
             "could not inspect background process descendants pid={d} err={s}",
-            .{ root_pid, @errorName(err) },
+            .{ compat.pidInt(root_pid), @errorName(err) },
         );
         break :fallback &[_]std.posix.pid_t{};
     };
@@ -521,23 +524,23 @@ fn signalPidTree(root_pid: std.posix.pid_t) std.posix.KillError!void {
 
     var signaled = false;
     var first_error: ?std.posix.KillError = null;
-    sendSignal(-root_pid, std.posix.SIG.TERM, &signaled, &first_error);
+    sendSignal(compat.negPid(root_pid), compat.Sig.TERM, &signaled, &first_error);
     for (descendants) |pid| {
-        sendSignal(pid, std.posix.SIG.TERM, &signaled, &first_error);
+        sendSignal(pid, compat.Sig.TERM, &signaled, &first_error);
     }
-    sendSignal(root_pid, std.posix.SIG.TERM, &signaled, &first_error);
+    sendSignal(root_pid, compat.Sig.TERM, &signaled, &first_error);
     if (!signaled) return first_error orelse error.ProcessNotFound;
 
     waitForProcessTreeExit(root_pid, descendants, 250);
     var force_killed = false;
     for (descendants) |pid| {
         if (!isPidRunningRaw(pid)) continue;
-        sendSignal(pid, std.posix.SIG.KILL, &force_killed, &first_error);
+        sendSignal(pid, compat.Sig.KILL, &force_killed, &first_error);
     }
     if (isPidRunningRaw(root_pid)) {
         sendSignal(
             root_pid,
-            std.posix.SIG.KILL,
+            compat.Sig.KILL,
             &force_killed,
             &first_error,
         );
@@ -546,18 +549,18 @@ fn signalPidTree(root_pid: std.posix.pid_t) std.posix.KillError!void {
         debug_trace.logf(
             "background",
             "force-killed lingering background process tree pid={d}",
-            .{root_pid},
+            .{compat.pidInt(root_pid)},
         );
     }
 }
 
 fn sendSignal(
     pid: std.posix.pid_t,
-    signal: std.posix.SIG,
+    signal: u32,
     signaled: *bool,
     first_error: *?std.posix.KillError,
 ) void {
-    std.posix.kill(pid, signal) catch |err| {
+    compat.killSig(pid, signal) catch |err| {
         if (err != error.ProcessNotFound and first_error.* == null) {
             first_error.* = err;
         }
@@ -590,9 +593,9 @@ fn anyProcessTreeMemberRunning(
 }
 
 fn isPidRunningRaw(pid: std.posix.pid_t) bool {
-    std.posix.kill(pid, @enumFromInt(0)) catch |err| switch (err) {
-        error.ProcessNotFound => return false,
-        else => return true,
+    compat.killSigZero(pid) catch |err| {
+        if (err == error.ProcessNotFound) return false;
+        return true;
     };
     return true;
 }
@@ -620,16 +623,18 @@ fn collectDescendantPids(
         var fields = std.mem.tokenizeAny(u8, line, " \t\r");
         const pid_text = fields.next() orelse continue;
         const ppid_text = fields.next() orelse continue;
-        const pid = std.fmt.parseInt(
-            std.posix.pid_t,
+        const pid_raw = std.fmt.parseInt(
+            u64,
             pid_text,
             10,
         ) catch continue;
-        const ppid = std.fmt.parseInt(
-            std.posix.pid_t,
+        const ppid_raw = std.fmt.parseInt(
+            u64,
             ppid_text,
             10,
         ) catch continue;
+        const pid: std.posix.pid_t = if (compat.is_windows) @ptrFromInt(pid_raw) else @intCast(pid_raw);
+        const ppid: std.posix.pid_t = if (compat.is_windows) @ptrFromInt(ppid_raw) else @intCast(ppid_raw);
         try pairs.append(alloc, .{ .pid = pid, .ppid = ppid });
     }
 
@@ -823,9 +828,9 @@ fn processExists(pid_text: []const u8) bool {
         pid_text,
         10,
     ) catch return false;
-    std.posix.kill(pid, @enumFromInt(0)) catch |err| switch (err) {
-        error.ProcessNotFound => return false,
-        else => return true,
+    compat.killSigZero(pid) catch |err| {
+        if (err == error.ProcessNotFound) return false;
+        return true;
     };
     return true;
 }
@@ -1218,7 +1223,7 @@ test "unreleased background cleanup reaps an exited child before token liveness"
     };
     process_supervisor.process_token_match_for_test = Stub.match;
     defer process_supervisor.process_token_match_for_test = null;
-    const pid = try std.fmt.allocPrint(alloc, "{d}", .{child.id.?});
+    const pid = try std.fmt.allocPrint(alloc, "{d}", .{compat.pidInt(child.id.?)});
     const token = try process_supervisor.ProcessInstanceToken.parse(
         "linux:00112233445566778899aabbccddeeff:12345",
     );
@@ -1277,7 +1282,7 @@ test "unreleased background wrapper cleanup is bounded" {
     };
     process_supervisor.process_token_match_for_test = Stub.match;
     defer process_supervisor.process_token_match_for_test = null;
-    const pid = try std.fmt.allocPrint(alloc, "{d}", .{child.id.?});
+    const pid = try std.fmt.allocPrint(alloc, "{d}", .{compat.pidInt(child.id.?)});
     const token = try process_supervisor.ProcessInstanceToken.parse(
         "linux:00112233445566778899aabbccddeeff:12345",
     );

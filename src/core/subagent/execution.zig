@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const agent_runtime = @import("../agent/agent_runtime.zig");
 const permission_request = @import("../permissions/permission_request.zig");
@@ -6638,7 +6639,7 @@ test "process-held session lock preserves queue until explicit exactly-once retr
     var ready: [1]u8 = undefined;
     try std.testing.expectEqual(
         @as(usize, 1),
-        try std.posix.read(locker.stdout.?.handle, &ready),
+        try compat.readFd(locker.stdout.?.handle, &ready),
     );
     try std.testing.expectEqual(@as(u8, 'R'), ready[0]);
 
@@ -6736,7 +6737,7 @@ const ProcessBoundaryExecution = struct {
 fn writeExecutionProcessPipe(fd: std.c.fd_t, bytes: []const u8) !void {
     var offset: usize = 0;
     while (offset < bytes.len) {
-        const count = std.c.write(fd, bytes.ptr + offset, bytes.len - offset);
+        const count = compat.writeFdRaw(fd, bytes.ptr + offset, bytes.len - offset);
         switch (std.c.errno(count)) {
             .SUCCESS => offset += @intCast(count),
             .INTR => continue,
@@ -6748,7 +6749,7 @@ fn writeExecutionProcessPipe(fd: std.c.fd_t, bytes: []const u8) !void {
 fn readExecutionProcessPipe(fd: std.c.fd_t, bytes: []u8) !void {
     var offset: usize = 0;
     while (offset < bytes.len) {
-        const count = std.c.read(fd, bytes.ptr + offset, bytes.len - offset);
+        const count = compat.readFdRaw(fd, bytes.ptr + offset, bytes.len - offset);
         switch (std.c.errno(count)) {
             .SUCCESS => {
                 if (count == 0) return error.ProcessPipeFailed;
@@ -6970,7 +6971,7 @@ test "shutdown joins while control locking and control writes are unavailable" {
         _ = locker.wait(io_mod.getIo()) catch {};
     };
     var ready: [1]u8 = undefined;
-    try std.testing.expectEqual(@as(usize, 1), try std.posix.read(locker.stdout.?.handle, &ready));
+    try std.testing.expectEqual(@as(usize, 1), try compat.readFd(locker.stdout.?.handle, &ready));
     var write_failure = FailNthControlSync{ .fail_at = 1 };
     owner.child_store_options = .{ .replace_ops = .{
         .ctx = &write_failure,

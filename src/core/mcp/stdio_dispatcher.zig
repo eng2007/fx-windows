@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const host_target = @import("../hosts/target.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -1670,13 +1671,13 @@ fn terminateChild(child_id: std.process.Child.Id) void {
             }
         },
         .wasi => {},
-        else => std.posix.kill(-child_id, .KILL) catch |group_err| {
-            std.posix.kill(child_id, .KILL) catch |child_err| switch (child_err) {
+        else => compat.killGroup(child_id, .KILL) catch |group_err| {
+            compat.killSig(child_id, .KILL) catch |child_err| switch (child_err) {
                 error.ProcessNotFound => {},
                 else => debug_trace.logf(
                     "mcp",
                     "failed to terminate stdio child pid={d} group_err={s} child_err={s}",
-                    .{ child_id, @errorName(group_err), @errorName(child_err) },
+                    .{ compat.pidInt(child_id), @errorName(group_err), @errorName(child_err) },
                 ),
             };
         },
@@ -1869,7 +1870,7 @@ fn createShellDispatcher(script: []const u8) !struct {
 
 fn expectProcessReaped(pid: std.posix.pid_t) !void {
     for (0..100) |_| {
-        std.posix.kill(pid, @enumFromInt(0)) catch |err| switch (err) {
+        compat.killSigZero(pid) catch |err| switch (err) {
             error.ProcessNotFound => return,
             else => {},
         };

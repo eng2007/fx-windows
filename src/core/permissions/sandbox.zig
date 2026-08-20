@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("../shared/debug_trace.zig");
 const command_contract = @import("../execution/command_contract.zig");
@@ -226,13 +227,13 @@ pub fn runForegroundSessionBootstrap(args: []const [:0]const u8) !void {
     if (std.c.setsid() == -1) return error.ForegroundSessionSetupFailed;
 
     const zio = io_mod.getIo();
-    try std.Io.File.stderr().writeStreamingAll(
+    try compat.stderrFile().writeStreamingAll(
         zio,
         &.{foreground_session_ready_byte},
     );
 
     var release: [1]u8 = undefined;
-    const release_len = std.Io.File.stdin().readStreaming(
+    const release_len = compat.stdinFile().readStreaming(
         zio,
         &.{&release},
     ) catch |err| switch (err) {
@@ -251,7 +252,7 @@ pub fn runForegroundSessionBootstrap(args: []const [:0]const u8) !void {
         .mask = std.posix.sigemptyset(),
         .flags = 0,
     };
-    std.posix.sigaction(std.posix.SIG.TERM, &supervisor_action, null);
+    std.posix.sigaction(compat.Sig.TERM, &supervisor_action, null);
     if (comptime builtin.os.tag == .linux) {
         _ = try std.posix.prctl(.SET_CHILD_SUBREAPER, .{@as(usize, 1)});
     }
@@ -289,7 +290,7 @@ fn waitForForegroundTarget(
     defer descendants.deinit();
     if (comptime builtin.os.tag == .macos) {
         try descendants.refresh(target_pid);
-        try std.posix.kill(target_pid, std.posix.SIG.CONT);
+        try compat.killSig(target_pid, compat.Sig.CONT);
     }
     var termination_started_ms: ?i64 = null;
     var forced = false;
@@ -360,7 +361,7 @@ fn cleanupCompletedForegroundTarget(
         foreground_target_cleanup_wait_ms)
     {
         try refreshForegroundTargetTree(descendants, target_pid);
-        signaled += descendants.signalAll(std.posix.SIG.KILL);
+        signaled += descendants.signalAll(compat.Sig.KILL);
         if (descendants.anyAlive()) {
             empty_scans = 0;
         } else {
@@ -370,7 +371,7 @@ fn cleanupCompletedForegroundTarget(
         io_mod.sleep(std.time.ns_per_ms);
     }
     try refreshForegroundTargetTree(descendants, target_pid);
-    signaled += descendants.signalAll(std.posix.SIG.KILL);
+    signaled += descendants.signalAll(compat.Sig.KILL);
     return signaled;
 }
 
@@ -396,7 +397,7 @@ fn beginForegroundTargetTermination(
 ) void {
     termination_started_ms.* = now_ms;
     const count = descendants.signalOutsideProcessGroup(
-        std.posix.SIG.TERM,
+        compat.Sig.TERM,
         std.c.getpid(),
     );
     debug_trace.logf(
@@ -423,7 +424,7 @@ fn waitForForegroundTargetDescendants(
             forceKillForegroundTargetDescendants(descendants);
         }
         if (forced.*) {
-            _ = descendants.signalAll(std.posix.SIG.KILL);
+            _ = descendants.signalAll(compat.Sig.KILL);
         }
         if (descendants.anyAlive()) {
             empty_scans = 0;
@@ -444,7 +445,7 @@ fn waitForForegroundTargetDescendants(
 fn forceKillForegroundTargetDescendants(
     descendants: *process_tree.Tracker,
 ) void {
-    const count = descendants.signalAll(std.posix.SIG.KILL);
+    const count = descendants.signalAll(compat.Sig.KILL);
     debug_trace.logf(
         "core",
         "captured command force-killed tracked descendants count={d}",
@@ -462,16 +463,16 @@ fn writeForegroundSessionReplaceFailure(
         foreground_session_replace_failure_prefix ++ "{s}:{s}\n",
         .{ nonce, @errorName(err) },
     ) catch foreground_session_replace_failure_prefix ++ "unknown\n";
-    std.Io.File.stderr().writeStreamingAll(io_mod.getIo(), message) catch {};
+    compat.stderrFile().writeStreamingAll(io_mod.getIo(), message) catch {};
 }
 
 fn exitForegroundSessionSupervisor(term: std.process.Child.Term) noreturn {
     switch (term) {
         .exited => |code| std.process.exit(code),
         .signal => |signal| {
-            if (signal != std.posix.SIG.KILL and signal != std.posix.SIG.STOP) {
+            if (signal != compat.Sig.KILL and signal != compat.Sig.STOP) {
                 const default_action: std.posix.Sigaction = .{
-                    .handler = .{ .handler = std.posix.SIG.DFL },
+                    .handler = .{ .handler = compat.Sig.DFL },
                     .mask = std.posix.sigemptyset(),
                     .flags = 0,
                 };
@@ -479,7 +480,7 @@ fn exitForegroundSessionSupervisor(term: std.process.Child.Term) noreturn {
             }
             var signal_mask = std.posix.sigemptyset();
             std.posix.sigaddset(&signal_mask, signal);
-            std.posix.sigprocmask(std.posix.SIG.UNBLOCK, &signal_mask, null);
+            std.posix.sigprocmask(compat.Sig.UNBLOCK, &signal_mask, null);
             std.posix.raise(signal) catch {};
             std.process.exit(128 + @as(u8, @truncate(@intFromEnum(signal))));
         },
@@ -1661,24 +1662,24 @@ fn waitForForegroundSessionReady(
 
         const remaining_ms = foreground_session_setup_timeout_ms - setup_elapsed_ms;
         const poll_timeout_ms: i32 = @intCast(@min(@as(i64, 50), remaining_ms));
-        var poll_fds = [_]std.posix.pollfd{.{
+        var poll_fds = [_]compat.SocketPollFd{.{
             .fd = ready_read.handle,
-            .events = std.posix.POLL.IN,
+            .events = compat.POLL_IN,
             .revents = 0,
         }};
         if (try std.posix.poll(&poll_fds, poll_timeout_ms) == 0) continue;
 
         const revents = poll_fds[0].revents;
-        if ((revents & std.posix.POLL.IN) != 0) {
+        if ((revents & compat.POLL_IN) != 0) {
             var marker: [1]u8 = undefined;
-            const marker_len = try std.posix.read(ready_read.handle, &marker);
+            const marker_len = try compat.readFd(ready_read.handle, &marker);
             if (marker_len == 0) return error.ForegroundSessionSetupFailed;
             if (marker[0] != foreground_session_ready_byte) {
                 return error.InvalidForegroundSessionReady;
             }
             return;
         }
-        if ((revents & (std.posix.POLL.HUP | std.posix.POLL.ERR | std.posix.POLL.NVAL)) != 0) {
+        if ((revents & (compat.POLL_HUP | compat.POLL_ERR | std.posix.POLL.NVAL)) != 0) {
             return error.ForegroundSessionSetupFailed;
         }
     }
@@ -1697,7 +1698,7 @@ fn cleanupForegroundSessionChild(
         .pre_ready => pid,
         .group_ready => -pid,
     };
-    std.posix.kill(target_pid, std.posix.SIG.KILL) catch |err| switch (err) {
+    compat.killSig(target_pid, compat.Sig.KILL) catch |err| switch (err) {
         error.ProcessNotFound => {},
         else => debug_trace.logf(
             "core",
@@ -1941,7 +1942,7 @@ fn fallbackCommandArtifactDir(alloc: Allocator) ![]u8 {
 }
 
 fn currentProcessId() u64 {
-    return @intCast(std.c.getpid());
+    return @intCast(compat.getpid());
 }
 
 fn elapsedMs(started_ms: i64, finished_ms: i64) u64 {
@@ -2707,7 +2708,7 @@ fn signalChild(
 }
 
 fn signalProcessGroup(pid: std.posix.pid_t, force: bool) !void {
-    std.posix.kill(-pid, if (force) std.posix.SIG.KILL else std.posix.SIG.TERM) catch |err| switch (err) {
+    compat.killGroup(pid, if (force) compat.Sig.KILL else compat.Sig.TERM) catch |err| switch (err) {
         error.ProcessNotFound => {},
         else => return err,
     };
@@ -2726,7 +2727,7 @@ fn terminateRemainingProcessGroup(pid: std.posix.pid_t) void {
 fn remainingProcessGroupAlive(process_group_id: ?std.posix.pid_t) bool {
     if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return false;
     const pid = process_group_id orelse return false;
-    std.posix.kill(-pid, @enumFromInt(0)) catch |err| return switch (err) {
+    compat.killGroup(pid, @enumFromInt(0)) catch |err| return switch (err) {
         error.ProcessNotFound => false,
         else => true,
     };
@@ -2743,7 +2744,7 @@ fn cleanupChild(child: *std.process.Child) void {
         return;
     }
     const pid = child.id orelse return;
-    std.posix.kill(-pid, std.posix.SIG.KILL) catch |err| switch (err) {
+    compat.killGroup(pid, compat.Sig.KILL) catch |err| switch (err) {
         error.ProcessNotFound => {},
         else => debug_trace.logf("core", "command cleanup kill failed err={s}", .{@errorName(err)}),
     };
@@ -3241,7 +3242,7 @@ fn spawnForegroundSessionBootstrapForTest(
 fn expectForegroundSessionReadyForTest(child: *std.process.Child) !void {
     const ready_read = child.stderr orelse return error.TestUnexpectedResult;
     var ready: [1]u8 = undefined;
-    try std.testing.expectEqual(@as(usize, 1), try std.posix.read(ready_read.handle, &ready));
+    try std.testing.expectEqual(@as(usize, 1), try compat.readFd(ready_read.handle, &ready));
     try std.testing.expectEqual(foreground_session_ready_byte, ready[0]);
 }
 
@@ -3289,7 +3290,7 @@ fn spawnUnreadyForegroundSessionChildForTest(argv: []const []const u8) !std.proc
 
 fn expectReapedChildForTest(child: *std.process.Child, pid: std.posix.pid_t) !void {
     try std.testing.expect(child.id == null);
-    try std.testing.expectError(error.ProcessNotFound, std.posix.kill(pid, @enumFromInt(0)));
+    try std.testing.expectError(error.ProcessNotFound, compat.killSigZero(pid));
 }
 
 test "captured foreground command runs beneath a detached session supervisor" {
@@ -3668,7 +3669,7 @@ test "managed command artifact confirms an indeterminate rename target" {
     try tmp.dir.createDir(
         io_mod.getIo(),
         "session",
-        std.Io.File.Permissions.fromMode(0o700),
+        compat.filePermissionsFromMode(0o700),
     );
     const workspace = try io_mod.dirRealpathAlloc(
         alloc,
@@ -3750,7 +3751,7 @@ test "managed command artifact rejects an unconfirmed rename target" {
     try tmp.dir.createDir(
         io_mod.getIo(),
         "session",
-        std.Io.File.Permissions.fromMode(0o700),
+        compat.filePermissionsFromMode(0o700),
     );
     const workspace = try io_mod.dirRealpathAlloc(
         alloc,
@@ -4057,7 +4058,7 @@ test "cancellation preserves the termination grace in an invoked script" {
         );
         try script.setPermissions(
             io_mod.getIo(),
-            std.Io.File.Permissions.fromMode(0o700),
+            compat.filePermissionsFromMode(0o700),
         );
     }
 
@@ -4137,7 +4138,7 @@ test "cancelled managed command confirms an indeterminate artifact target" {
     try tmp.dir.createDir(
         io_mod.getIo(),
         "session",
-        std.Io.File.Permissions.fromMode(0o700),
+        compat.filePermissionsFromMode(0o700),
     );
     const workspace = try io_mod.dirRealpathAlloc(
         alloc,
@@ -4435,12 +4436,12 @@ test "timeout terminates foreground process group descendants" {
 
     const started_ms = io_mod.milliTimestamp();
     while (true) {
-        std.posix.kill(pid, @enumFromInt(0)) catch |err| switch (err) {
+        compat.killSigZero(pid) catch |err| switch (err) {
             error.ProcessNotFound => break,
             else => return err,
         };
         if (io_mod.milliTimestamp() - started_ms > 1000) {
-            std.posix.kill(pid, std.posix.SIG.KILL) catch {};
+            compat.killSig(pid, compat.Sig.KILL) catch {};
             return error.TestUnexpectedResult;
         }
         io_mod.sleep(10 * std.time.ns_per_ms);
@@ -4450,12 +4451,12 @@ test "timeout terminates foreground process group descendants" {
 fn expectProcessGone(pid: std.posix.pid_t) !void {
     const started_ms = io_mod.milliTimestamp();
     while (true) {
-        std.posix.kill(pid, @enumFromInt(0)) catch |err| switch (err) {
+        compat.killSigZero(pid) catch |err| switch (err) {
             error.ProcessNotFound => return,
             else => return err,
         };
         if (io_mod.milliTimestamp() - started_ms > 1000) {
-            std.posix.kill(pid, std.posix.SIG.KILL) catch {};
+            compat.killSig(pid, compat.Sig.KILL) catch {};
             return error.TestUnexpectedResult;
         }
         io_mod.sleep(10 * std.time.ns_per_ms);
@@ -4892,7 +4893,7 @@ test "just_bash post-spawn cancellation does not parse or execute fallback" {
         var fake = try tmp.dir.createFile(io_mod.getIo(), "workspace/fake-just-bash", .{ .truncate = true });
         defer fake.close(io_mod.getIo());
         try fake.writeStreamingAll(io_mod.getIo(), fake_script);
-        try fake.setPermissions(io_mod.getIo(), std.Io.File.Permissions.fromMode(0o700));
+        try fake.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(0o700));
     }
     const fake_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace/fake-just-bash");
     defer alloc.free(fake_path);
@@ -5025,7 +5026,7 @@ test "just_bash raw callback emits parsed inner streams without wrapper JSON" {
         var fake = try tmp.dir.createFile(io_mod.getIo(), "workspace/fake-just-bash", .{ .truncate = true });
         defer fake.close(io_mod.getIo());
         try fake.writeStreamingAll(io_mod.getIo(), script);
-        try fake.setPermissions(io_mod.getIo(), std.Io.File.Permissions.fromMode(0o700));
+        try fake.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(0o700));
     }
     const fake_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace/fake-just-bash");
     defer alloc.free(fake_path);

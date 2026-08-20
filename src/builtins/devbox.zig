@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../compat.zig");
 
 const debug_trace = @import("../core/shared/debug_trace.zig");
 const devbox_executor = @import("../core/execution/devbox_executor.zig");
@@ -43,6 +44,10 @@ pub fn executeVercel(
 }
 
 fn setVercelHttpTimeout(conn: *std.http.Client.Connection) void {
+    if (comptime compat.is_windows) {
+        if (@intFromPtr(conn.stream_writer.stream.socket.handle) != 0) return;
+        return;
+    }
     const sock = conn.stream_writer.stream.socket.handle;
     const timeout = std.posix.timeval{ .sec = vercel_http_timeout_sec, .usec = 0 };
     std.posix.setsockopt(sock, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&timeout)) catch |err| {

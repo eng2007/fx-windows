@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const io_mod = @import("../shared/io.zig");
 const output_contracts = @import("../output/output_contracts.zig");
 const helpers = @import("upgrade_helpers.zig");
@@ -322,7 +323,7 @@ fn progressDownloadUpdate(ctx: *anyopaque, downloaded: u64, total: ?u64) void {
 }
 
 fn progressWait(done: *std.atomic.Value(bool), progress: *ProgressState, worker_result: *const WorkerResult, current: []const u8) void {
-    const stderr = std.Io.File.stderr();
+    const stderr = compat.stderrFile();
     const zio = io_mod.getIo();
     var buf: [128]u8 = undefined;
     var rendered_row = false;

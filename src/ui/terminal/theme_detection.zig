@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const io_mod = @import("../../core/shared/io.zig");
 const shell_runtime = @import("../shell_runtime.zig");
@@ -37,7 +38,7 @@ pub fn detectTheme(_: std.mem.Allocator, terminal_state: *const shell_runtime.Te
 }
 
 fn queryTerminalBackground(terminal_state: *const shell_runtime.TerminalState) ?TerminalBackground {
-    var stdout_file = std.Io.File.stdout();
+    var stdout_file = compat.stdoutFile();
     stdout_file.writeStreamingAll(io_mod.getIo(), terminal_sequences.theme_background_query) catch return null;
 
     var buf: [64]u8 = undefined;

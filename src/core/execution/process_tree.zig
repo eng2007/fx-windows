@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const io_mod = @import("../shared/io.zig");
 
@@ -54,7 +55,7 @@ const SystemSignalEffects = struct {
     }
 
     fn send(pid: std.posix.pid_t, signal: std.posix.SIG) std.posix.KillError!void {
-        return std.posix.kill(pid, signal);
+        return compat.killSig(pid, signal);
     }
 };
 
@@ -625,7 +626,7 @@ test "checked signal delivery distinguishes vanished stale and failed targets" {
     }
 
     const summary = tracker.signalProcessesWith(
-        std.posix.SIG.TERM,
+        compat.Sig.TERM,
         41,
         FakeEffects,
     );
@@ -665,7 +666,7 @@ test "checked signal delivery keeps vanished stale and excluded targets complete
     }
 
     const summary = tracker.signalProcessesWith(
-        std.posix.SIG.TERM,
+        compat.Sig.TERM,
         41,
         FakeEffects,
     );
@@ -683,7 +684,7 @@ fn captureSnapshot(alloc: Allocator, pid: std.posix.pid_t) !ProcessSnapshot {
 
 fn captureLinuxSnapshot(alloc: Allocator, pid: std.posix.pid_t) !ProcessSnapshot {
     if (comptime builtin.os.tag != .linux) return error.ProcessTreeUnsupported;
-    const path = try std.fmt.allocPrint(alloc, "/proc/{d}/stat", .{pid});
+    const path = try std.fmt.allocPrint(alloc, "/proc/{d}/stat", .{compat.pidInt(pid)});
     defer alloc.free(path);
     var file = (try openLinuxProcFile(path)) orelse return error.ProcessNotFound;
     defer file.close(io_mod.getIo());

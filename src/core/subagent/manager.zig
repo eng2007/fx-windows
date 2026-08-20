@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const approval_persistence = @import("approval_persistence.zig");
 const authority = @import("authority.zig");
 const auto_classifier_context = @import("../permissions/auto_classifier_context.zig");
@@ -9860,7 +9861,7 @@ test "exact relationship replay repairs a failed resume-index marker" {
     try sessions.dir.createDir(
         io_mod.getIo(),
         "index.pending",
-        std.Io.File.Permissions.fromMode(0o700),
+        compat.filePermissionsFromMode(0o700),
     );
     var blocker_present = true;
     defer if (blocker_present) {
@@ -9905,7 +9906,7 @@ test "exact relationship replay repairs a failed resume-index marker" {
     try sessions.dir.createDir(
         io_mod.getIo(),
         "index.pending",
-        std.Io.File.Permissions.fromMode(0o700),
+        compat.filePermissionsFromMode(0o700),
     );
     blocker_present = true;
     var detach = try domain.validateCommand(alloc, .{ .relationship = .{
@@ -9956,7 +9957,7 @@ test "exact relationship replay repairs a failed resume-index marker" {
     try sessions.dir.createDir(
         io_mod.getIo(),
         "index.pending",
-        std.Io.File.Permissions.fromMode(0o700),
+        compat.filePermissionsFromMode(0o700),
     );
     blocker_present = true;
     var reparent = try domain.validateCommand(alloc, .{ .relationship = .{
@@ -10046,7 +10047,7 @@ test "control queue admission remains available while another process owns sessi
     var ready: [1]u8 = undefined;
     try std.testing.expectEqual(
         @as(usize, 1),
-        try std.posix.read(locker.stdout.?.handle, &ready),
+        try compat.readFd(locker.stdout.?.handle, &ready),
     );
     try std.testing.expectEqual(@as(u8, 'R'), ready[0]);
     const child_session_path = try std.fs.path.join(
@@ -10961,7 +10962,7 @@ fn runProcessMutation(
 fn readExactProcessFd(fd: std.c.fd_t, bytes: []u8) !void {
     var offset: usize = 0;
     while (offset < bytes.len) {
-        const read_count = std.c.read(fd, bytes.ptr + offset, bytes.len - offset);
+        const read_count = compat.readFdRaw(fd, bytes.ptr + offset, bytes.len - offset);
         switch (std.c.errno(read_count)) {
             .SUCCESS => {
                 if (read_count == 0) return error.ProcessPipeFailed;
@@ -10976,7 +10977,7 @@ fn readExactProcessFd(fd: std.c.fd_t, bytes: []u8) !void {
 fn writeExactProcessFd(fd: std.c.fd_t, bytes: []const u8) !void {
     var offset: usize = 0;
     while (offset < bytes.len) {
-        const write_count = std.c.write(fd, bytes.ptr + offset, bytes.len - offset);
+        const write_count = compat.writeFdRaw(fd, bytes.ptr + offset, bytes.len - offset);
         switch (std.c.errno(write_count)) {
             .SUCCESS => offset += @intCast(write_count),
             .INTR => continue,

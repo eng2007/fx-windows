@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const contracts = @import("contracts.zig");
 const command_environment = @import("../execution/command_environment.zig");
@@ -110,7 +111,7 @@ pub fn configuredLoginShellInto(buffer: []u8) ?[]const u8 {
     var scratch: [4096]u8 = undefined;
     var found: ?*std.c.passwd = null;
     if (std.c.getpwuid_r(
-        std.c.getuid(),
+        compat.getuid(),
         &entry,
         &scratch,
         scratch.len,

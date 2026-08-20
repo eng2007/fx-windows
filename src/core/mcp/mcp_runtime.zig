@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const atomic_value = @import("atomic_value.zig");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
@@ -15977,7 +15978,7 @@ fn expectResourceText(result: ResourceReadResult, expected: []const u8) !void {
 
 fn expectTestProcessExited(pid: std.posix.pid_t) !void {
     for (0..200) |_| {
-        std.posix.kill(pid, @enumFromInt(0)) catch |err| switch (err) {
+        compat.killSigZero(pid) catch |err| switch (err) {
             error.ProcessNotFound => return,
             else => {},
         };
@@ -15989,7 +15990,7 @@ fn expectTestProcessExited(pid: std.posix.pid_t) !void {
 
 fn testProcessIsZombie(pid: std.posix.pid_t) bool {
     var path_buf: [64]u8 = undefined;
-    const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/status", .{pid}) catch return false;
+    const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/status", .{compat.pidInt(pid)}) catch return false;
     var file = std.Io.Dir.openFileAbsolute(io_mod.getIo(), path, .{}) catch return false;
     defer file.close(io_mod.getIo());
 

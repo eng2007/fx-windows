@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../compat.zig");
 const io_mod = @import("../core/shared/io.zig");
 const host_target = @import("../core/hosts/target.zig");
 
@@ -195,12 +196,12 @@ pub const Writer = struct {
     };
 
     pub fn init() Writer {
-        return .{ .stdout = std.Io.File.stdout() };
+        return .{ .stdout = compat.stdoutFile() };
     }
 
     pub fn initCallback(context: ?*anyopaque, write_fn: WriteFn) Writer {
         return .{
-            .stdout = std.Io.File.stdout(),
+            .stdout = compat.stdoutFile(),
             .callback = .{
                 .context = context,
                 .write_fn = write_fn,
@@ -304,12 +305,12 @@ pub const Reader = struct {
     // backend and let the host's fd_read import suspend through JSPI.
     fn readStdin(_: ?*anyopaque, destination: []u8) usize {
         if (comptime host_target.is_wasm) {
-            return std.Io.File.stdin().readStreaming(
+            return compat.stdinFile().readStreaming(
                 io_mod.getIo(),
                 &.{destination},
             ) catch return 0;
         }
-        return std.posix.read(std.posix.STDIN_FILENO, destination) catch return 0;
+        return compat.readFd(compat.stdinFd(), destination) catch return 0;
     }
 
     fn readFromSource(self: *Reader) usize {

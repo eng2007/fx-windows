@@ -1,0 +1,805 @@
+const std = @import("std");
+const builtin = @import("builtin");
+
+pub const is_windows = builtin.os.tag == .windows;
+
+const win = if (is_windows) @import("win_api.zig") else struct {};
+
+pub const FilePermissions = std.Io.File.Permissions;
+pub const DirPermissions = std.Io.Dir.Permissions;
+
+pub const ModeT = if (is_windows) u32 else std.posix.mode_t;
+
+pub const Sig = struct {
+    pub const KILL: u32 = 9;
+    pub const TERM: u32 = 15;
+    pub const INT: u32 = 2;
+    pub const CONT: u32 = 18;
+};
+
+pub const AF_INET: u16 = 2;
+pub const AF_INET6: u16 = 23;
+
+pub const SocketPollError = error{ NetworkDown, SystemResources, Interrupted, Unexpected };
+
+pub fn pipeFds() ![2]fd_t {
+    if (comptime is_windows) {
+        var read_handle: win.HANDLE = undefined;
+        var write_handle: win.HANDLE = undefined;
+        if (!win.CreatePipe(&read_handle, &write_handle, null, 0).toBool()) return error.Unexpected;
+        return .{ read_handle, write_handle };
+    } else {
+        var fds: [2]std.posix.fd_t = undefined;
+        if (std.c.pipe(&fds) != 0) return error.Unexpected;
+        return fds;
+    }
+}
+
+pub fn filePermissionsFromMode(mode: u32) FilePermissions {
+    if (comptime is_windows) {
+        if (mode == 0) return @enumFromInt(0);
+        return @enumFromInt(0);
+    } else {
+        return FilePermissions.fromMode(mode);
+    }
+}
+
+pub fn filePermissionsToMode(p: FilePermissions) ModeT {
+    if (comptime is_windows) {
+        if (p == p) return 0o600;
+        return 0o600;
+    } else {
+        return p.toMode();
+    }
+}
+
+pub fn dirPermissionsFromMode(mode: u32) DirPermissions {
+    if (comptime is_windows) {
+        if (mode == 0) return @enumFromInt(0);
+        return @enumFromInt(0);
+    } else {
+        return DirPermissions.fromMode(mode);
+    }
+}
+
+pub fn dirPermissionsToMode(p: DirPermissions) ModeT {
+    if (comptime is_windows) {
+        if (p == p) return 0o700;
+        return 0o700;
+    } else {
+        return p.toMode();
+    }
+}
+
+pub const fd_t = if (is_windows) win.HANDLE else std.posix.fd_t;
+pub const pid_t = std.posix.pid_t;
+
+pub fn pidInt(pid: pid_t) u64 {
+    if (comptime is_windows) {
+        return @intFromPtr(pid);
+    } else {
+        return @intCast(pid);
+    }
+}
+
+pub fn stdinFd() fd_t {
+    if (comptime is_windows) {
+        return win.GetStdHandle(win.STD_INPUT_HANDLE);
+    } else {
+        return std.posix.STDIN_FILENO;
+    }
+}
+
+pub fn stdoutFd() fd_t {
+    if (comptime is_windows) {
+        return win.GetStdHandle(win.STD_OUTPUT_HANDLE);
+    } else {
+        return std.posix.STDOUT_FILENO;
+    }
+}
+
+pub fn stderrFd() fd_t {
+    if (comptime is_windows) {
+        return win.GetStdHandle(win.STD_ERROR_HANDLE);
+    } else {
+        return std.posix.STDERR_FILENO;
+    }
+}
+
+pub fn isatty(fd: fd_t) bool {
+    if (comptime is_windows) {
+        if (win.GetFileType(fd) != win.FILE_TYPE_CHAR) return false;
+        var mode: win.DWORD = 0;
+        return win.GetConsoleMode(fd, &mode).toBool();
+    } else {
+        return std.c.isatty(fd) != 0;
+    }
+}
+
+pub fn readFd(fd: fd_t, buf: []u8) !usize {
+    if (comptime is_windows) {
+        if (buf.len == 0) return 0;
+        var n: win.DWORD = 0;
+        const rc = win.ReadFile(fd, buf.ptr, @intCast(@min(buf.len, std.math.maxInt(win.DWORD))), &n, null);
+        if (!rc.toBool()) {
+            return switch (win.GetLastError()) {
+                232, 109 => error.BrokenPipe,
+                995 => error.OperationAborted,
+                else => error.Unexpected,
+            };
+        }
+        return n;
+    } else {
+        return std.posix.read(fd, buf);
+    }
+}
+
+pub fn readFdRaw(fd: fd_t, ptr: [*]u8, len: usize) !usize {
+    if (comptime is_windows) {
+        if (len == 0) return 0;
+        var n: win.DWORD = 0;
+        const rc = win.ReadFile(fd, ptr, @intCast(@min(len, std.math.maxInt(win.DWORD))), &n, null);
+        if (!rc.toBool()) {
+            return switch (win.GetLastError()) {
+                232, 109 => error.BrokenPipe,
+                995 => error.OperationAborted,
+                else => error.Unexpected,
+            };
+        }
+        return n;
+    } else {
+        const rc = std.c.read(fd, ptr, len);
+        if (rc < 0) return error.Unexpected;
+        return @intCast(rc);
+    }
+}
+
+pub fn writeFdRaw(fd: fd_t, ptr: [*]const u8, len: usize) !usize {
+    if (comptime is_windows) {
+        if (len == 0) return 0;
+        var written: win.DWORD = 0;
+        const rc = win.WriteFile(fd, ptr, @intCast(@min(len, std.math.maxInt(win.DWORD))), &written, null);
+        if (!rc.toBool()) return error.Unexpected;
+        return written;
+    } else {
+        const rc = std.c.write(fd, ptr, len);
+        if (rc < 0) return error.Unexpected;
+        return @intCast(rc);
+    }
+}
+
+pub fn writeFdAll(fd: fd_t, bytes: []const u8) bool {
+    if (comptime is_windows) {
+        var written: win.DWORD = 0;
+        var remaining = bytes;
+        while (remaining.len > 0) {
+            const chunk_len = @min(remaining.len, std.math.maxInt(win.DWORD));
+            const rc = win.WriteFile(fd, remaining.ptr, @intCast(chunk_len), &written, null);
+            if (!rc.toBool() or written == 0) return false;
+            remaining = remaining[written..];
+        }
+        return true;
+    } else {
+        var remaining = bytes;
+        while (remaining.len > 0) {
+            const rc = std.c.write(fd, remaining.ptr, remaining.len);
+            if (rc < 0 or rc == 0) return false;
+            remaining = remaining[@intCast(rc)..];
+        }
+        return true;
+    }
+}
+
+pub fn stdoutFile() std.Io.File {
+    if (comptime is_windows) {
+        return .{ .handle = win.GetStdHandle(win.STD_OUTPUT_HANDLE), .flags = .{ .nonblocking = false } };
+    } else {
+        return std.Io.File.stdout();
+    }
+}
+
+pub fn stdinFile() std.Io.File {
+    if (comptime is_windows) {
+        return .{ .handle = win.GetStdHandle(win.STD_INPUT_HANDLE), .flags = .{ .nonblocking = false } };
+    } else {
+        return std.Io.File.stdin();
+    }
+}
+
+pub fn stderrFile() std.Io.File {
+    if (comptime is_windows) {
+        return .{ .handle = win.GetStdHandle(win.STD_ERROR_HANDLE), .flags = .{ .nonblocking = false } };
+    } else {
+        return std.Io.File.stderr();
+    }
+}
+
+pub const Termios = if (is_windows) WinTermios else std.posix.termios;
+
+pub const WinTermios = struct {
+    saved_mode: u32 = 0,
+    is_tty: bool = false,
+};
+
+pub fn tcgetattr(fd: fd_t) !Termios {
+    if (comptime is_windows) {
+        var mode: win.DWORD = 0;
+        if (!win.GetConsoleMode(fd, &mode).toBool()) return error.NotATerminal;
+        return .{ .saved_mode = mode, .is_tty = true };
+    } else {
+        return std.posix.tcgetattr(fd);
+    }
+}
+
+pub const TcAction = enum { NOW, FLUSH };
+
+pub fn tcsetattr(fd: fd_t, action: TcAction, termios_state: Termios) !void {
+    if (comptime is_windows) {
+        if (action == .FLUSH or termios_state.is_tty) {
+            if (!win.SetConsoleMode(fd, termios_state.saved_mode).toBool()) return error.Unexpected;
+        }
+        return;
+    } else {
+        try std.posix.tcsetattr(fd, action, termios_state);
+    }
+}
+
+pub fn enableRaw(fd: fd_t) !void {
+    if (comptime is_windows) {
+        var mode: win.DWORD = 0;
+        if (!win.GetConsoleMode(fd, &mode).toBool()) return error.NotATerminal;
+        const cleared = mode & ~(win.ENABLE_ECHO_INPUT | win.ENABLE_LINE_INPUT | win.ENABLE_PROCESSED_INPUT | win.ENABLE_QUICK_EDIT_MODE | win.ENABLE_INSERT_MODE);
+        if (!win.SetConsoleMode(fd, cleared | win.ENABLE_VIRTUAL_TERMINAL_INPUT).toBool()) return error.Unexpected;
+        return;
+    } else {
+        var raw = try std.posix.tcgetattr(fd);
+        raw.iflag.BRKINT = false;
+        raw.iflag.ICRNL = false;
+        raw.iflag.INPCK = false;
+        raw.iflag.ISTRIP = false;
+        raw.iflag.IXON = false;
+        raw.iflag.IXOFF = false;
+        raw.cflag.CSIZE = .CS8;
+        raw.lflag.ECHO = false;
+        raw.lflag.ICANON = false;
+        raw.lflag.IEXTEN = false;
+        raw.lflag.ISIG = false;
+        const vmin_idx: usize = switch (builtin.os.tag) {
+            .linux => 6,
+            else => 16,
+        };
+        const vtime_idx: usize = switch (builtin.os.tag) {
+            .linux => 5,
+            else => 17,
+        };
+        if (vmin_idx < raw.cc.len and vtime_idx < raw.cc.len) {
+            raw.cc[vmin_idx] = 1;
+            raw.cc[vtime_idx] = 0;
+        }
+        try std.posix.tcsetattr(fd, .FLUSH, raw);
+    }
+}
+
+pub const Layout = struct {
+    rows: u16,
+    cols: u16,
+    xpixel: u16,
+    ypixel: u16,
+};
+
+pub fn queryLayout(fd: fd_t, _: u32) !Layout {
+    if (comptime is_windows) {
+        var csbi: win.CONSOLE_SCREEN_BUFFER_INFO = undefined;
+        if (!win.GetConsoleScreenBufferInfo(fd, &csbi).toBool()) return error.NotATerminal;
+        const rows: i32 = @as(i32, csbi.srWindow.Bottom) - @as(i32, csbi.srWindow.Top) + 1;
+        const cols: i32 = @as(i32, csbi.srWindow.Right) - @as(i32, csbi.srWindow.Left) + 1;
+        return .{
+            .rows = @intCast(@max(rows, 0)),
+            .cols = @intCast(@max(cols, 0)),
+            .xpixel = 0,
+            .ypixel = 0,
+        };
+    } else {
+        var ws: std.posix.winsize = std.mem.zeroes(std.posix.winsize);
+        const rc = std.c.ioctl(fd, std.T.TIOCGWINSZ, &ws);
+        if (rc < 0) return error.NotATerminal;
+        return .{
+            .rows = ws.row,
+            .cols = ws.col,
+            .xpixel = ws.xpixel,
+            .ypixel = ws.ypixel,
+        };
+    }
+}
+
+pub fn pipe() !struct { read_end: fd_t, write_end: fd_t } {
+    if (comptime is_windows) {
+        var read_handle: win.HANDLE = undefined;
+        var write_handle: win.HANDLE = undefined;
+        if (!win.CreatePipe(&read_handle, &write_handle, null, 0).toBool()) return error.Unexpected;
+        return .{ .read_end = read_handle, .write_end = write_handle };
+    } else {
+        var fds: [2]std.posix.fd_t = undefined;
+        if (std.c.pipe(&fds) != 0) return error.Unexpected;
+        return .{ .read_end = fds[0], .write_end = fds[1] };
+    }
+}
+
+pub fn closeFd(fd: fd_t) void {
+    if (comptime is_windows) {
+        _ = win.CloseHandle(fd);
+    } else {
+        _ = std.c.close(fd);
+    }
+}
+
+pub fn getuid() u32 {
+    if (comptime is_windows) {
+        return 0;
+    } else {
+        return std.c.getuid();
+    }
+}
+
+pub fn getpid() u64 {
+    if (comptime is_windows) {
+        return win.GetCurrentProcessId();
+    } else {
+        return @intCast(std.c.getpid());
+    }
+}
+
+pub fn exitProcess(code: u8) noreturn {
+    if (comptime is_windows) {
+        win.ExitProcess(code);
+    } else {
+        std.c._exit(code);
+    }
+}
+
+const still_active: win.DWORD = 259;
+
+pub fn processExists(pid: pid_t) bool {
+    if (comptime is_windows) {
+        if (@intFromPtr(pid) == 0) return false;
+        var code: win.DWORD = 0;
+        if (!win.GetExitCodeProcess(pid, &code).toBool()) return false;
+        return code == still_active;
+    } else {
+        std.posix.kill(pid, 0) catch return false;
+        return true;
+    }
+}
+
+pub fn killProcess(pid: pid_t) !void {
+    if (comptime is_windows) {
+        if (@intFromPtr(pid) == 0) return error.ProcessNotFound;
+        if (!win.TerminateProcess(pid, 1).toBool()) return error.PermissionDenied;
+        return;
+    } else {
+        try std.posix.kill(pid, @enumFromInt(Sig.KILL));
+    }
+}
+
+pub fn waitpidBlock(pid: pid_t) !u8 {
+    if (comptime is_windows) {
+        if (@intFromPtr(pid) == 0) return error.ProcessNotFound;
+        _ = win.WaitForSingleObject(pid, win.INFINITE);
+        var code: win.DWORD = 0;
+        if (!win.GetExitCodeProcess(pid, &code).toBool()) return error.Unexpected;
+        return @truncate(code);
+    } else {
+        var status: c_int = 0;
+        while (true) {
+            const waited = std.c.waitpid(pid, &status, 0);
+            switch (std.c.errno(waited)) {
+                .SUCCESS => {
+                    if (waited != pid or (status & 0x7f) != 0) return error.ProcessWaitFailed;
+                    return @intCast((status >> 8) & 0xff);
+                },
+                .INTR => continue,
+                else => return error.ProcessWaitFailed,
+            }
+        }
+    }
+}
+
+pub fn waitpidNohang(pid: pid_t) ?u8 {
+    if (comptime is_windows) {
+        if (@intFromPtr(pid) == 0) return 0;
+        if (win.WaitForSingleObject(pid, 0) != win.WAIT_OBJECT_0) return null;
+        var code: win.DWORD = 0;
+        if (!win.GetExitCodeProcess(pid, &code).toBool()) return null;
+        return @truncate(code);
+    } else {
+        const waited = std.c.waitpid(pid, null, std.c.W.NOHANG);
+        if (waited == pid) return 0;
+        return null;
+    }
+}
+
+pub fn killSig(pid: pid_t, sig: anytype) !void {
+    if (comptime is_windows) {
+        if (comptime @TypeOf(sig) == @TypeOf(0)) {
+            if (sig == 0) {
+                if (!processExists(pid)) return error.ProcessNotFound;
+                return;
+            }
+        }
+        return killProcess(pid);
+    } else {
+        try std.posix.kill(pid, sig);
+    }
+}
+
+pub fn killSigZero(pid: pid_t) !void {
+    if (comptime is_windows) {
+        if (!processExists(pid)) return error.ProcessNotFound;
+    } else {
+        try std.posix.kill(pid, @enumFromInt(0));
+    }
+}
+
+pub fn killGroup(pid: pid_t, sig: anytype) !void {
+    if (comptime is_windows) {
+        if (comptime @TypeOf(sig) == @TypeOf(0)) {
+            if (sig == 0) {
+                if (!processExists(pid)) return error.ProcessNotFound;
+                return;
+            }
+        }
+        return killProcess(pid);
+    } else {
+        try std.posix.kill(-pid, sig);
+    }
+}
+
+pub fn negPid(pid: pid_t) pid_t {
+    if (comptime is_windows) {
+        return pid;
+    } else {
+        return -pid;
+    }
+}
+
+pub fn pollStdinReady(fd: fd_t) !bool {
+    if (comptime is_windows) {
+        if (isatty(fd)) {
+            var events: win.DWORD = 0;
+            if (!win.GetNumberOfConsoleInputEvents(fd, &events).toBool()) return error.Unexpected;
+            return events > 0;
+        }
+        var avail: win.DWORD = 0;
+        if (!win.PeekNamedPipe(fd, null, 0, null, &avail, null).toBool()) return error.Unexpected;
+        return avail > 0;
+    } else {
+        var fds = [_]std.posix.pollfd{.{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 }};
+        const rc = std.posix.poll(&fds, 0) catch return error.Unexpected;
+        return rc > 0 and (fds[0].revents & std.posix.POLL.IN) != 0;
+    }
+}
+
+pub const SocketPollFd = struct {
+    fd: fd_t,
+    events: i16,
+    revents: i16,
+};
+
+pub const SockaddrBuffer = struct {
+    bytes: [128]u8 align(8) = undefined,
+};
+
+var wsa_started: if (is_windows) bool else void = if (is_windows) false else {};
+
+pub fn socketEnsureInit() void {
+    if (comptime is_windows) {
+        if (wsa_started) return;
+        var data: win.WSADATA = undefined;
+        _ = win.WSAStartup(0x0202, &data);
+        wsa_started = true;
+    }
+}
+
+pub fn socketCreate(family: u16) !fd_t {
+    if (comptime is_windows) {
+        socketEnsureInit();
+        const s = win.WSASocketW(@intCast(family), win.SOCK_STREAM, win.IPPROTO_TCP, null, 0, 0);
+        if (@intFromPtr(s) == 0) return error.SocketOpenFailed;
+        return @ptrCast(s);
+    } else {
+        const rc = std.posix.system.socket(family, std.posix.SOCK.STREAM, 0);
+        switch (std.posix.errno(rc)) {
+            .SUCCESS => return @intCast(rc),
+            .INTR => return error.SocketOpenFailed,
+            .AFNOSUPPORT => return error.AddressFamilyUnsupported,
+            .MFILE => return error.ProcessFdQuotaExceeded,
+            .NFILE => return error.SystemFdQuotaExceeded,
+            .NOBUFS, .NOMEM => return error.SystemResources,
+            else => return error.SocketOpenFailed,
+        }
+    }
+}
+
+pub fn socketConnect(fd: fd_t, addr: *const SockaddrBuffer) !void {
+    if (comptime is_windows) {
+        const rc = win.connect(@ptrCast(fd), @ptrCast(@alignCast(&addr.bytes)), @sizeOf(win.sockaddr));
+        if (rc != 0) {
+            const err = win.WSAGetLastError();
+            return switch (err) {
+                win.WSAEINTR => error.ConnectInterrupted,
+                win.WSAEINPROGRESS, win.WSAEALREADY => error.ConnectInProgress,
+                win.WSAEAFNOSUPPORT => error.AddressFamilyUnsupported,
+                win.WSAECONNREFUSED => error.ConnectionRefused,
+                win.WSAENETUNREACH, win.WSAEHOSTUNREACH => error.NetworkUnreachable,
+                win.WSAETIMEDOUT => error.ConnectionTimedOut,
+                win.WSAEADDRNOTAVAIL => error.AddressNotAvailable,
+                win.WSAEISCONN => return,
+                else => error.ConnectionFailed,
+            };
+        }
+        return;
+    } else {
+        const rc = std.posix.system.connect(fd, @ptrCast(@alignCast(&addr.bytes)), 128);
+        switch (std.posix.errno(rc)) {
+            .SUCCESS => return,
+            .INTR => return error.ConnectInterrupted,
+            .INPROGRESS, .ALREADY => return error.ConnectInProgress,
+            .AFNOSUPPORT => return error.AddressFamilyUnsupported,
+            .CONNREFUSED => return error.ConnectionRefused,
+            .NETUNREACH, .HOSTUNREACH => return error.NetworkUnreachable,
+            .TIMEDOUT => return error.ConnectionTimedOut,
+            .ADDRNOTAVAIL => return error.AddressNotAvailable,
+            .ISCONN => return,
+            else => return error.ConnectionFailed,
+        }
+    }
+}
+
+pub fn socketRead(fd: fd_t, buf: []u8) !usize {
+    if (comptime is_windows) {
+        if (buf.len == 0) return 0;
+        const rc = win.recv(@ptrCast(fd), buf.ptr, @intCast(@min(buf.len, std.math.maxInt(c_int))), 0);
+        if (rc < 0) {
+            const err = win.WSAGetLastError();
+            return switch (err) {
+                win.WSAEWOULDBLOCK => error.WouldBlock,
+                win.WSAEINTR => error.Interrupted,
+                win.WSAECONNRESET => error.ConnectionResetByPeer,
+                else => error.InputOutput,
+            };
+        }
+        return @intCast(rc);
+    } else {
+        const rc = std.posix.system.read(fd, buf.ptr, buf.len);
+        switch (std.posix.errno(rc)) {
+            .SUCCESS => return @intCast(rc),
+            .AGAIN => return error.WouldBlock,
+            .INTR => return error.Interrupted,
+            .CONNRESET => return error.ConnectionResetByPeer,
+            else => return error.InputOutput,
+        }
+    }
+}
+
+pub fn socketWrite(fd: fd_t, buf: []const u8) !usize {
+    if (comptime is_windows) {
+        if (buf.len == 0) return 0;
+        const rc = win.send(@ptrCast(fd), buf.ptr, @intCast(@min(buf.len, std.math.maxInt(c_int))), 0);
+        if (rc < 0) {
+            const err = win.WSAGetLastError();
+            return switch (err) {
+                win.WSAEWOULDBLOCK => error.WouldBlock,
+                win.WSAEINTR => error.Interrupted,
+                win.WSAECONNRESET => error.ConnectionResetByPeer,
+                else => error.InputOutput,
+            };
+        }
+        return @intCast(rc);
+    } else {
+        const rc = std.posix.system.write(fd, buf.ptr, buf.len);
+        switch (std.posix.errno(rc)) {
+            .SUCCESS => return @intCast(rc),
+            .AGAIN => return error.WouldBlock,
+            .INTR => return error.Interrupted,
+            .PIPE => return error.BrokenPipe,
+            else => return error.InputOutput,
+        }
+    }
+}
+
+pub fn socketClose(fd: fd_t) void {
+    if (comptime is_windows) {
+        _ = win.closesocket(@ptrCast(fd));
+    } else {
+        _ = std.posix.system.close(fd);
+    }
+}
+
+pub fn socketSetNonblocking(fd: fd_t) !void {
+    if (comptime is_windows) {
+        var one: win.ULONG = 1;
+        if (win.ioctlsocket(@ptrCast(fd), @bitCast(win.FIONBIO), &one) != 0) return error.Unexpected;
+        return;
+    } else {
+        while (true) {
+            const flags = std.posix.system.fcntl(fd, std.posix.F.GETFL, @as(usize, 0));
+            switch (std.posix.errno(flags)) {
+                .SUCCESS => {
+                    const next = flags | std.posix.O.NONBLOCK;
+                    _ = std.posix.system.fcntl(fd, std.posix.F.SETFL, next);
+                    return;
+                },
+                .INTR => continue,
+                else => return error.Unexpected,
+            }
+        }
+    }
+}
+
+pub fn socketSetCloexec(fd: fd_t) !void {
+    if (comptime is_windows) {
+        if (@intFromPtr(fd) == 0) return error.Unexpected;
+        return;
+    } else {
+        while (true) {
+            const rc = std.posix.system.fcntl(fd, std.posix.F.SETFD, @as(usize, std.posix.FD_CLOEXEC));
+            switch (std.posix.errno(rc)) {
+                .SUCCESS => return,
+                .INTR => continue,
+                else => return error.Unexpected,
+            }
+        }
+    }
+}
+
+pub const POLL_IN: i16 = 1;
+pub const POLL_OUT: i16 = 4;
+pub const POLL_ERR: i16 = 8;
+pub const POLL_HUP: i16 = 16;
+pub const POLL_NVAL: i16 = 32;
+
+pub fn pollFds(fds: []SocketPollFd, timeout_ms: i32) !usize {
+    if (comptime is_windows) {
+        const start: u64 = win.GetTickCount64();
+        while (true) {
+            var ready: usize = 0;
+            for (fds) |*f| {
+                const readable = pollStdinReady(f.fd) catch false;
+                if (readable) {
+                    f.revents = POLL_IN;
+                    ready += 1;
+                }
+            }
+            if (ready > 0) return ready;
+            if (timeout_ms >= 0 and win.GetTickCount64() - start >= @as(u64, @intCast(timeout_ms))) return 0;
+            if (comptime is_windows) {
+                win.Sleep(5);
+            } else {
+                std.Thread.sleep(5 * std.time.ns_per_ms);
+            }
+        }
+    } else {
+        var pfds: [64]std.posix.pollfd = undefined;
+        if (fds.len > pfds.len) return error.SystemResources;
+        for (fds, 0..) |f, i| {
+            pfds[i] = .{ .fd = f.fd, .events = f.events, .revents = 0 };
+        }
+        const rc = std.posix.poll(&pfds, @intCast(fds.len), timeout_ms) catch |err| switch (err) {
+            error.NetworkDown => return error.NetworkDown,
+            error.SystemResources => return error.SystemResources,
+            error.Unexpected => return error.Unexpected,
+        };
+        var ready: usize = 0;
+        for (fds, 0..) |*f, i| {
+            f.revents = pfds[i].revents;
+            if (pfds[i].revents != 0) ready += 1;
+        }
+        _ = rc;
+        return ready;
+    }
+}
+
+pub fn socketPoll(fds: []SocketPollFd, timeout_ms: i32) !usize {
+    if (comptime is_windows) {
+        if (fds.len == 0) return 0;
+        var wfds: [64]win.WSAPOLLFD = undefined;
+        for (fds, 0..) |f, i| {
+            wfds[i] = .{ .fd = @ptrCast(f.fd), .events = f.events, .revents = 0 };
+        }
+        const rc = win.WSAPoll(&wfds, @intCast(fds.len), timeout_ms);
+        if (rc < 0) return error.Unexpected;
+        var ready: usize = 0;
+        for (fds, 0..) |*f, i| {
+            f.revents = wfds[i].revents;
+            if (wfds[i].revents != 0) ready += 1;
+        }
+        return ready;
+    } else {
+        var pfds: [64]std.posix.pollfd = undefined;
+        for (fds, 0..) |f, i| {
+            pfds[i] = .{ .fd = f.fd, .events = f.events, .revents = 0 };
+        }
+        const rc = std.posix.system.poll(&pfds, @intCast(fds.len), timeout_ms);
+        switch (std.posix.errno(rc)) {
+            .SUCCESS => {
+                var ready: usize = 0;
+                for (fds, 0..) |*f, i| {
+                    f.revents = pfds[i].revents;
+                    if (pfds[i].revents != 0) ready += 1;
+                }
+                return ready;
+            },
+            .INTR => return 0,
+            else => return error.Unexpected,
+        }
+    }
+}
+
+pub fn addrBuildV4(storage: *SockaddrBuffer, port: u16, addr: [4]u8) usize {
+    if (comptime is_windows) {
+        const sa: *win.sockaddr_in = @ptrCast(@alignCast(&storage.bytes));
+        sa.* = .{
+            .sin_family = win.AF_INET,
+            .sin_port = std.mem.nativeToBig(u16, port),
+            .sin_addr = .{ .S_un = .{ .S_addr = std.mem.readInt(u32, &addr, .little) } },
+            .sin_zero = [_]u8{0} ** 8,
+        };
+        return @sizeOf(win.sockaddr_in);
+    } else {
+        const sa: *std.posix.sockaddr.in = @ptrCast(@alignCast(&storage.bytes));
+        sa.* = .{
+            .port = std.mem.nativeToBig(u16, port),
+            .addr = @bitCast(addr),
+        };
+        return @sizeOf(std.posix.sockaddr.in);
+    }
+}
+
+pub fn addrBuildV6(storage: *SockaddrBuffer, port: u16, addr: [16]u8, scope_id: u32) usize {
+    if (comptime is_windows) {
+        const sa: *win.sockaddr_in6 = @ptrCast(@alignCast(&storage.bytes));
+        sa.* = .{
+            .sin6_family = win.AF_INET6,
+            .sin6_port = std.mem.nativeToBig(u16, port),
+            .sin6_flowinfo = 0,
+            .sin6_addr = .{ .u = addr },
+            .sin6_scope_id = scope_id,
+        };
+        return @sizeOf(win.sockaddr_in6);
+    } else {
+        const sa: *std.posix.sockaddr.in6 = @ptrCast(@alignCast(&storage.bytes));
+        sa.* = .{
+            .port = std.mem.nativeToBig(u16, port),
+            .flowinfo = 0,
+            .addr = addr,
+            .scope_id = scope_id,
+        };
+        return @sizeOf(std.posix.sockaddr.in6);
+    }
+}
+
+pub fn dirPathFromHandle(handle: fd_t) ![]u8 {
+    if (comptime is_windows) {
+        var buf: [4096]u16 = undefined;
+        const n = win.GetFinalPathNameByHandleW(handle, @ptrCast(&buf), buf.len, 0);
+        if (n == 0 or n > buf.len) return error.FileNotFound;
+        var bytes: [4096 * 2]u8 = undefined;
+        var out_len: usize = 0;
+        for (buf[0..n]) |unit| {
+            bytes[out_len] = @truncate(unit & 0x7f);
+            out_len += 1;
+            if (unit >= 0x80) {
+                bytes[out_len] = @truncate(0x80 | ((unit >> 7) & 0x3f));
+                out_len += 1;
+            }
+        }
+        return std.heap.page_allocator.dupe(u8, bytes[0..out_len]);
+    } else {
+        var fd_path_buf: [64:0]u8 = undefined;
+        _ = std.fmt.bufPrintZ(&fd_path_buf, "/proc/self/fd/{d}", .{handle}) catch return error.FileNotFound;
+        var link_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const rc = std.c.readlink(&fd_path_buf, &link_buf, link_buf.len);
+        if (rc < 0) return error.FileNotFound;
+        return std.heap.page_allocator.dupe(u8, link_buf[0..@intCast(rc)]);
+    }
+}

@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const std_builtin = @import("builtin");
 const command_admission = @import("../permissions/command_admission.zig");
 const agent_runtime = @import("../agent/agent_runtime.zig");
@@ -129,7 +130,7 @@ const headless_interrupt = if (supports_headless_interrupt) struct {
 
     fn exitCode() u8 {
         return switch (@as(std.posix.SIG, @enumFromInt(requested_signal.load(.seq_cst)))) {
-            std.posix.SIG.TERM => headless_termination_exit_code,
+            compat.Sig.TERM => headless_termination_exit_code,
             else => headless_interrupt_exit_code,
         };
     }
@@ -156,8 +157,8 @@ const headless_interrupt = if (supports_headless_interrupt) struct {
             if (std_builtin.is_test) {
                 if (test_after_reset_before_install) |hook| hook();
             }
-            std.posix.sigaction(std.posix.SIG.INT, &action, &scope.old_sigint_action);
-            std.posix.sigaction(std.posix.SIG.TERM, &action, &scope.old_sigterm_action);
+            std.posix.sigaction(compat.Sig.INT, &action, &scope.old_sigint_action);
+            std.posix.sigaction(compat.Sig.TERM, &action, &scope.old_sigterm_action);
             coordinator_active = true;
             scope.installed = true;
             return scope;
@@ -168,8 +169,8 @@ const headless_interrupt = if (supports_headless_interrupt) struct {
             coordinator_mutex.lockUncancelable(io_mod.getIo());
             defer coordinator_mutex.unlock(io_mod.getIo());
             std.debug.assert(coordinator_active);
-            std.posix.sigaction(std.posix.SIG.INT, &self.old_sigint_action, null);
-            std.posix.sigaction(std.posix.SIG.TERM, &self.old_sigterm_action, null);
+            std.posix.sigaction(compat.Sig.INT, &self.old_sigint_action, null);
+            std.posix.sigaction(compat.Sig.TERM, &self.old_sigterm_action, null);
             if (std_builtin.is_test) {
                 if (test_after_restore) |hook| hook();
             }
@@ -3132,7 +3133,7 @@ fn readAskTerminalLine(
 
 fn readOwnedStdinLine(alloc: Allocator) anyerror![]u8 {
     var read_buffer: [64 * 1024]u8 = undefined;
-    var reader = std.Io.File.stdin().reader(io_mod.getIo(), &read_buffer);
+    var reader = compat.stdinFile().reader(io_mod.getIo(), &read_buffer);
     const line = try reader.interface.takeDelimiter('\n') orelse return error.EndOfStream;
     return alloc.dupe(u8, line);
 }
@@ -3383,7 +3384,7 @@ fn readPromptFromStdinSourceWithLimit(
 ) ![]u8 {
     const input = switch (stdin) {
         .real => blk: {
-            if (try std.Io.File.stdin().isTty(io_mod.getIo())) return error.MissingPrompt;
+            if (try compat.stdinFile().isTty(io_mod.getIo())) return error.MissingPrompt;
             break :blk try readPromptFromStdin(alloc, resource_byte_limit);
         },
         .tty => return error.MissingPrompt,
@@ -3407,7 +3408,7 @@ fn readPromptFromStdinSourceWithLimit(
 fn readPromptFromStdin(alloc: Allocator, resource_byte_limit: usize) ![]u8 {
     const zio = io_mod.getIo();
     var read_buf: [8192]u8 = undefined;
-    var r = std.Io.File.stdin().reader(zio, &read_buf);
+    var r = compat.stdinFile().reader(zio, &read_buf);
     return readPromptFromReader(alloc, &r.interface, resource_byte_limit);
 }
 
@@ -3598,7 +3599,7 @@ fn promptRealPermissionApproval(
     notify_attention: NotifyAttentionFn,
 ) !PermissionApprovalPromptResult {
     const zio = io_mod.getIo();
-    const stdin_tty = std.Io.File.stdin().isTty(zio) catch false;
+    const stdin_tty = compat.stdinFile().isTty(zio) catch false;
     if (!stdin_tty) return .unavailable;
 
     try write_stderr(stderr_ctx, "fx wants to run:\n  ");
@@ -3607,7 +3608,7 @@ fn promptRealPermissionApproval(
     notify_attention(attention_ctx);
 
     var read_buf: [256]u8 = undefined;
-    var reader = std.Io.File.stdin().reader(zio, &read_buf);
+    var reader = compat.stdinFile().reader(zio, &read_buf);
     const line = reader.interface.takeDelimiter('\n') catch return .deny;
     const answer = std.mem.trim(u8, line orelse "", " \t\r\n");
     if (answer.len == 1 and (answer[0] == 'y' or answer[0] == 'Y')) return .approve;
@@ -3615,23 +3616,23 @@ fn promptRealPermissionApproval(
 }
 
 fn realStderrIsTty(_: ?*anyopaque) bool {
-    return std.Io.File.stderr().isTty(io_mod.getIo()) catch false;
+    return compat.stderrFile().isTty(io_mod.getIo()) catch false;
 }
 
 fn realStdinIsTty(_: ?*anyopaque) bool {
-    return std.Io.File.stdin().isTty(io_mod.getIo()) catch false;
+    return compat.stdinFile().isTty(io_mod.getIo()) catch false;
 }
 
 fn realStdoutIsTty(_: ?*anyopaque) bool {
-    return std.Io.File.stdout().isTty(io_mod.getIo()) catch false;
+    return compat.stdoutFile().isTty(io_mod.getIo()) catch false;
 }
 
 fn writeRealStdout(_: ?*anyopaque, text: []const u8) !void {
-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
+    try compat.stdoutFile().writeStreamingAll(io_mod.getIo(), text);
 }
 
 fn writeRealStderr(_: ?*anyopaque, text: []const u8) !void {
-    try std.Io.File.stderr().writeStreamingAll(io_mod.getIo(), text);
+    try compat.stderrFile().writeStreamingAll(io_mod.getIo(), text);
 }
 
 const TestCapture = struct {
@@ -5290,7 +5291,7 @@ test "headless ask SIGINT sets process-lifetime cancellation storage" {
     var scope = try headless_interrupt.Scope.install(true);
     defer scope.deinit();
 
-    _ = std.c.raise(std.posix.SIG.INT);
+    _ = std.c.raise(compat.Sig.INT);
 
     try std.testing.expect(headless_interrupt.cancel_requested.load(.seq_cst));
 }
@@ -5317,7 +5318,7 @@ fn testProcessQueuedPromptRaisesSigintAndSucceeds(
     job: worker_runtime.QueuedPrompt,
 ) !void {
     if (comptime supports_headless_interrupt) {
-        _ = std.c.raise(std.posix.SIG.INT);
+        _ = std.c.raise(compat.Sig.INT);
     }
     try testProcessQueuedPrompt(
         deps,
@@ -5343,7 +5344,7 @@ var test_startup_cancellation_process_calls: usize = 0;
 
 fn requestTestHeadlessInterrupt() void {
     if (comptime supports_headless_interrupt) {
-        headless_interrupt.handle(std.posix.SIG.INT);
+        headless_interrupt.handle(compat.Sig.INT);
     }
 }
 
@@ -5419,12 +5420,12 @@ fn testProcessQueuedPromptAfterStartupCancellation(
 }
 
 fn testRaiseSigintAtInstallBoundary() void {
-    _ = std.c.raise(std.posix.SIG.INT);
+    _ = std.c.raise(compat.Sig.INT);
 }
 
 fn testRaiseSigintAtTeardownBoundary() void {
     headless_interrupt.cancel_requested.store(false, .seq_cst);
-    _ = std.c.raise(std.posix.SIG.INT);
+    _ = std.c.raise(compat.Sig.INT);
 }
 
 const CrossThreadSigintState = struct {
@@ -5441,7 +5442,7 @@ fn sendRequestedSigints(state: *CrossThreadSigintState) void {
             std.Thread.yield() catch std.atomic.spinLoopHint();
             continue;
         }
-        std.posix.kill(std.c.getpid(), std.posix.SIG.INT) catch {
+        compat.killSig(std.c.getpid(), compat.Sig.INT) catch {
             state.failed.store(true, .seq_cst);
         };
         state.sent.store(true, .seq_cst);
@@ -5477,7 +5478,7 @@ test "headless ask rejects concurrent and nested interrupt scopes without overwr
     thread.join();
     try std.testing.expectEqual(@as(u8, 1), result.load(.seq_cst));
 
-    _ = std.c.raise(std.posix.SIG.INT);
+    _ = std.c.raise(compat.Sig.INT);
     try std.testing.expect(headless_interrupt.cancel_requested.load(.seq_cst));
 }
 
@@ -5490,17 +5491,17 @@ test "headless ask restores the exact previous SIGINT handler" {
         .flags = 0,
     };
     var original_action: std.posix.Sigaction = undefined;
-    std.posix.sigaction(std.posix.SIG.INT, &previous_action, &original_action);
-    defer std.posix.sigaction(std.posix.SIG.INT, &original_action, null);
+    std.posix.sigaction(compat.Sig.INT, &previous_action, &original_action);
+    defer std.posix.sigaction(compat.Sig.INT, &original_action, null);
     test_previous_sigint_count.store(0, .seq_cst);
 
     var scope = try headless_interrupt.Scope.install(true);
-    _ = std.c.raise(std.posix.SIG.INT);
+    _ = std.c.raise(compat.Sig.INT);
     try std.testing.expect(headless_interrupt.cancel_requested.load(.seq_cst));
     try std.testing.expectEqual(@as(usize, 0), test_previous_sigint_count.load(.seq_cst));
     scope.deinit();
 
-    _ = std.c.raise(std.posix.SIG.INT);
+    _ = std.c.raise(compat.Sig.INT);
     try std.testing.expectEqual(@as(usize, 1), test_previous_sigint_count.load(.seq_cst));
 }
 
@@ -5513,13 +5514,13 @@ test "headless ask redelivers consumed SIGINT after restoring the previous handl
         .flags = 0,
     };
     var original_action: std.posix.Sigaction = undefined;
-    std.posix.sigaction(std.posix.SIG.INT, &previous_action, &original_action);
-    defer std.posix.sigaction(std.posix.SIG.INT, &original_action, null);
+    std.posix.sigaction(compat.Sig.INT, &previous_action, &original_action);
+    defer std.posix.sigaction(compat.Sig.INT, &original_action, null);
     test_previous_sigint_count.store(0, .seq_cst);
 
     var scope = try headless_interrupt.Scope.install(true);
     defer scope.deinit();
-    _ = std.c.raise(std.posix.SIG.INT);
+    _ = std.c.raise(compat.Sig.INT);
     try std.testing.expect(headless_interrupt.cancel_requested.load(.seq_cst));
     try std.testing.expectEqual(@as(usize, 0), test_previous_sigint_count.load(.seq_cst));
 
@@ -5537,8 +5538,8 @@ test "headless ask returns nonzero when the restored SIGINT handler returns" {
         .flags = 0,
     };
     var original_action: std.posix.Sigaction = undefined;
-    std.posix.sigaction(std.posix.SIG.INT, &previous_action, &original_action);
-    defer std.posix.sigaction(std.posix.SIG.INT, &original_action, null);
+    std.posix.sigaction(compat.Sig.INT, &previous_action, &original_action);
+    defer std.posix.sigaction(compat.Sig.INT, &original_action, null);
     test_previous_sigint_count.store(0, .seq_cst);
 
     const alloc = std.testing.allocator;
@@ -5574,8 +5575,8 @@ test "headless ask startup cancellation prevents later hooks" {
         .flags = 0,
     };
     var original_action: std.posix.Sigaction = undefined;
-    std.posix.sigaction(std.posix.SIG.INT, &previous_action, &original_action);
-    defer std.posix.sigaction(std.posix.SIG.INT, &original_action, null);
+    std.posix.sigaction(compat.Sig.INT, &previous_action, &original_action);
+    defer std.posix.sigaction(compat.Sig.INT, &original_action, null);
 
     const cases = [_]struct {
         stage: StartupCancellationStage,
@@ -5629,11 +5630,11 @@ test "headless ask resets signal-visible cancellation state for each scope" {
     if (comptime !supports_headless_interrupt) return error.SkipZigTest;
 
     var scope = try headless_interrupt.Scope.install(true);
-    headless_interrupt.handle(std.posix.SIG.INT);
+    headless_interrupt.handle(compat.Sig.INT);
     try std.testing.expect(headless_interrupt.cancel_requested.load(.seq_cst));
     scope.deinit();
 
-    headless_interrupt.handle(std.posix.SIG.INT);
+    headless_interrupt.handle(compat.Sig.INT);
     try std.testing.expect(headless_interrupt.cancel_requested.load(.seq_cst));
 
     var next = try headless_interrupt.Scope.install(true);
@@ -5650,8 +5651,8 @@ test "headless ask preserves signal ordering during install and teardown" {
         .flags = 0,
     };
     var original_action: std.posix.Sigaction = undefined;
-    std.posix.sigaction(std.posix.SIG.INT, &previous_action, &original_action);
-    defer std.posix.sigaction(std.posix.SIG.INT, &original_action, null);
+    std.posix.sigaction(compat.Sig.INT, &previous_action, &original_action);
+    defer std.posix.sigaction(compat.Sig.INT, &original_action, null);
     test_previous_sigint_count.store(0, .seq_cst);
 
     headless_interrupt.test_after_reset_before_install = testRaiseSigintAtInstallBoundary;
@@ -5678,8 +5679,8 @@ test "headless ask cross-thread SIGINT teardown and reuse target only the active
         .flags = 0,
     };
     var original_action: std.posix.Sigaction = undefined;
-    std.posix.sigaction(std.posix.SIG.INT, &previous_action, &original_action);
-    defer std.posix.sigaction(std.posix.SIG.INT, &original_action, null);
+    std.posix.sigaction(compat.Sig.INT, &previous_action, &original_action);
+    defer std.posix.sigaction(compat.Sig.INT, &original_action, null);
 
     var state = CrossThreadSigintState{};
     const sender = try std.Thread.spawn(.{}, sendRequestedSigints, .{&state});
@@ -5702,7 +5703,7 @@ test "headless ask cross-thread SIGINT teardown and reuse target only the active
             std.Thread.yield() catch std.atomic.spinLoopHint();
         }
         try std.testing.expect(!headless_interrupt.cancel_requested.load(.seq_cst));
-        _ = std.c.raise(std.posix.SIG.INT);
+        _ = std.c.raise(compat.Sig.INT);
         try std.testing.expect(headless_interrupt.cancel_requested.load(.seq_cst));
         next.deinit();
     }
@@ -5718,14 +5719,14 @@ test "disabled headless ask scope leaves the interactive SIGINT handler untouche
         .flags = 0,
     };
     var original_action: std.posix.Sigaction = undefined;
-    std.posix.sigaction(std.posix.SIG.INT, &previous_action, &original_action);
-    defer std.posix.sigaction(std.posix.SIG.INT, &original_action, null);
+    std.posix.sigaction(compat.Sig.INT, &previous_action, &original_action);
+    defer std.posix.sigaction(compat.Sig.INT, &original_action, null);
     test_previous_sigint_count.store(0, .seq_cst);
 
     headless_interrupt.cancel_requested.store(false, .seq_cst);
     var scope = try headless_interrupt.Scope.install(false);
     defer scope.deinit();
-    _ = std.c.raise(std.posix.SIG.INT);
+    _ = std.c.raise(compat.Sig.INT);
 
     try std.testing.expect(!headless_interrupt.cancel_requested.load(.seq_cst));
     try std.testing.expectEqual(@as(usize, 1), test_previous_sigint_count.load(.seq_cst));
@@ -7509,7 +7510,7 @@ test "saved ask ignores existing legacy task files" {
         tasks_path,
         .{
             .truncate = true,
-            .permissions = std.Io.File.Permissions.fromMode(0o600),
+            .permissions = compat.filePermissionsFromMode(0o600),
         },
     );
     tasks_file.close(io_mod.getIo());

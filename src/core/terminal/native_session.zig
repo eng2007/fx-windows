@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const contracts = @import("contracts.zig");
 const monitor_core = @import("monitor.zig");
@@ -40,7 +41,7 @@ const marker_ack_timeout_ms: i64 = tmux_session.marker_acknowledgement_timeout_m
 const command_release_byte: u8 = 2;
 const control_nonce_len: usize = 32;
 const marker_frame_len: usize = control_nonce_len + 1;
-const private_file_permissions = std.Io.File.Permissions.fromMode(0o600);
+const private_file_permissions = compat.filePermissionsFromMode(0o600);
 const default_dimensions: contracts.Dimensions = .{
     .rows = 24,
     .columns = 80,
@@ -98,7 +99,7 @@ const LauncherWatchdog = struct {
 
     fn run(self: *LauncherWatchdog) void {
         var poll_fds = [_]std.posix.pollfd{.{
-            .fd = std.posix.STDIN_FILENO,
+            .fd = compat.stdinFd(),
             .events = std.posix.POLL.IN,
             .revents = 0,
         }};
@@ -111,7 +112,7 @@ const LauncherWatchdog = struct {
             };
             if (poll_fds[0].revents == 0) continue;
             var byte: [1]u8 = undefined;
-            const count = std.posix.read(std.posix.STDIN_FILENO, &byte) catch 0;
+            const count = compat.readFd(compat.stdinFd(), &byte) catch 0;
             if (count != 0) {
                 if (byte[0] == command_release_byte) {
                     self.command_released.store(true, .release);
@@ -206,13 +207,13 @@ const LauncherControl = struct {
         switch (kind) {
             .shell_ready => {
                 if (self.phase != .awaiting_shell) return false;
-                setEcho(std.posix.STDOUT_FILENO, true) catch {};
+                setEcho(compat.stdoutFd(), true) catch {};
                 std.Io.Dir.deleteFileAbsolute(
                     io_mod.getIo(),
                     self.bootstrap_path,
                 ) catch {};
                 try writeControlFd(
-                    std.posix.STDERR_FILENO,
+                    compat.stderrFd(),
                     .shell_ready,
                     @intCast(self.child_pid),
                 );
@@ -226,7 +227,7 @@ const LauncherControl = struct {
                     self.command_path.?,
                 ) catch {};
                 try writeControlFd(
-                    std.posix.STDERR_FILENO,
+                    compat.stderrFd(),
                     .command_started,
                     @intCast(self.child_pid),
                 );
@@ -384,14 +385,14 @@ pub fn runLauncher(alloc: Allocator) !void {
     if (comptime !isSupported()) return error.TerminalHostUnsupported;
 
     var length_bytes: [4]u8 = undefined;
-    try readExactFd(std.posix.STDIN_FILENO, &length_bytes);
+    try readExactFd(compat.stdinFd(), &length_bytes);
     const config_len = std.mem.readInt(u32, &length_bytes, .little);
     if (config_len == 0 or config_len > launcher_config_bytes) {
         return error.InvalidLauncherConfig;
     }
     const config_bytes = try alloc.alloc(u8, config_len);
     defer alloc.free(config_bytes);
-    try readExactFd(std.posix.STDIN_FILENO, config_bytes);
+    try readExactFd(compat.stdinFd(), config_bytes);
     var parsed = try std.json.parseFromSlice(
         LauncherConfig,
         alloc,
@@ -456,19 +457,19 @@ pub fn runLauncher(alloc: Allocator) !void {
 
     if (std.c.setsid() < 0) return error.SessionCreationFailed;
     if (std.c.ioctl(
-        std.posix.STDOUT_FILENO,
+        compat.stdoutFd(),
         ioctl_set_controlling_terminal,
         @as(c_int, 0),
     ) < 0) return error.ControllingTerminalFailed;
-    try resizeFd(std.posix.STDOUT_FILENO, parsed.value.dimensions);
-    try writeControlFd(std.posix.STDERR_FILENO, .prepared, 0);
+    try resizeFd(compat.stdoutFd(), parsed.value.dimensions);
+    try writeControlFd(compat.stderrFd(), .prepared, 0);
 
     var release: [1]u8 = undefined;
-    try readExactFd(std.posix.STDIN_FILENO, &release);
+    try readExactFd(compat.stdinFd(), &release);
     if (release[0] != 1) return error.InvalidLauncherRelease;
 
     const terminal_file = std.Io.File{
-        .handle = std.posix.STDOUT_FILENO,
+        .handle = compat.stdoutFd(),
         .flags = .{ .nonblocking = false },
     };
     var child = std.process.spawn(io_mod.getIo(), .{
@@ -480,7 +481,7 @@ pub fn runLauncher(alloc: Allocator) !void {
         .pgid = 0,
     }) catch {
         try writeControlFd(
-            std.posix.STDERR_FILENO,
+            compat.stderrFd(),
             .startup_failed,
             @intFromEnum(StartupFailure.shell_unavailable),
         );
@@ -489,7 +490,7 @@ pub fn runLauncher(alloc: Allocator) !void {
     var child_running = true;
     errdefer if (child_running) child.kill(io_mod.getIo());
     const child_pid = child.id orelse return error.ChildIdentityMissing;
-    if (tcsetpgrp(std.posix.STDOUT_FILENO, child_pid) != 0) {
+    if (tcsetpgrp(compat.stdoutFd(), child_pid) != 0) {
         return error.ForegroundProcessGroupFailed;
     }
     var watchdog = LauncherWatchdog{ .child_pid = child_pid };
@@ -532,10 +533,10 @@ pub fn runLauncher(alloc: Allocator) !void {
     control.done.store(true, .release);
     watchdog_thread.join();
     control_thread.join();
-    closeFd(std.posix.STDOUT_FILENO);
+    closeFd(compat.stdoutFd());
     if (control.failed) {
         try writeControlFd(
-            std.posix.STDERR_FILENO,
+            compat.stderrFd(),
             .startup_failed,
             @intFromEnum(StartupFailure.control_failed),
         );
@@ -545,7 +546,7 @@ pub fn runLauncher(alloc: Allocator) !void {
         (control.phase == .shell_ready and parsed.value.command == null);
     if (!trusted_term) {
         try writeControlFd(
-            std.posix.STDERR_FILENO,
+            compat.stderrFd(),
             .startup_failed,
             @intFromEnum(StartupFailure.profile_failed),
         );
@@ -553,17 +554,17 @@ pub fn runLauncher(alloc: Allocator) !void {
     }
     switch (term) {
         .exited => |code| try writeControlFd(
-            std.posix.STDERR_FILENO,
+            compat.stderrFd(),
             .command_exited,
             code,
         ),
         .signal => |signal| try writeControlFd(
-            std.posix.STDERR_FILENO,
+            compat.stderrFd(),
             .command_signal,
             @intFromEnum(signal),
         ),
         .stopped, .unknown => try writeControlFd(
-            std.posix.STDERR_FILENO,
+            compat.stderrFd(),
             .invalid_term,
             0,
         ),
@@ -631,7 +632,7 @@ fn waitLauncherChild(child: *std.process.Child) !std.process.Child.Term {
                     debug_trace.logf(
                         "terminal_host",
                         "resumed terminal child after foreground race pid={d}",
-                        .{pid},
+            .{compat.pidInt(pid)},
                     );
                 } else {
                     observe_stops = false;
@@ -4469,7 +4470,7 @@ const Session = struct {
             return;
         };
         var pid_buffer: [32]u8 = undefined;
-        const pid_text = std.fmt.bufPrint(&pid_buffer, "{d}", .{pid}) catch {
+        const pid_text = std.fmt.bufPrint(&pid_buffer, "{d}", .{compat.pidInt(pid)}) catch {
             self.failClosed(.session_lost);
             return;
         };
@@ -4490,7 +4491,7 @@ const Session = struct {
             debug_trace.logf(
                 "terminal_host",
                 "tmux recovered child identity unavailable id={s} pid={d}",
-                .{ self.id, pid },
+                .{ self.id, compat.pidInt(pid) },
             );
             self.failClosed(.process_identity_unavailable);
             return;
@@ -5727,9 +5728,9 @@ fn resizeFd(fd: std.posix.fd_t, dimensions: contracts.Dimensions) !void {
 }
 
 fn setEcho(fd: std.posix.fd_t, enabled: bool) !void {
-    var termios = try std.posix.tcgetattr(fd);
+    var termios = try compat.tcgetattr(fd);
     termios.lflag.ECHO = enabled;
-    try std.posix.tcsetattr(fd, .NOW, termios);
+    try compat.tcsetattr(fd, .NOW, termios);
 }
 
 fn closeFd(fd: std.posix.fd_t) void {
@@ -5742,7 +5743,7 @@ fn closeFd(fd: std.posix.fd_t) void {
 fn readExactFd(fd: std.posix.fd_t, destination: []u8) !void {
     var offset: usize = 0;
     while (offset < destination.len) {
-        const count = try std.posix.read(fd, destination[offset..]);
+        const count = try compat.readFd(fd, destination[offset..]);
         if (count == 0) return error.EndOfStream;
         offset += count;
     }
@@ -6059,7 +6060,7 @@ fn readOutputChunk(
             if (total == 0) return error.EndOfStream;
             break;
         }
-        const count = std.posix.read(fd, buffer[total..]) catch |err| {
+        const count = compat.readFd(fd, buffer[total..]) catch |err| {
             if (err == error.WouldBlock) break;
             if (total != 0) break;
             return err;
@@ -6258,14 +6259,14 @@ test "terminal outcomes preserve exact exit and signal status" {
         outcomeFromTerm(.{ .exited = 23 }).?,
     );
     try std.testing.expectEqual(
-        contracts.ReturnOutcome{ .signal = @intFromEnum(std.posix.SIG.TERM) },
+        contracts.ReturnOutcome{ .signal = @intFromEnum(compat.Sig.TERM) },
         outcomeFromTerm(.{ .signal = .TERM }).?,
     );
     try std.testing.expect(outcomeFromTerm(.{ .unknown = 1 }) == null);
     try std.testing.expect(outcomeFromTerm(.{ .stopped = .STOP }) == null);
     try std.testing.expectEqual(
-        std.posix.SIG.SEGV,
-        signalFromInt(@intFromEnum(std.posix.SIG.SEGV)).?,
+        compat.Sig.SEGV,
+        signalFromInt(@intFromEnum(compat.Sig.SEGV)).?,
     );
     try std.testing.expect(signalFromInt(0) == null);
     try std.testing.expect(signalFromInt(256) == null);

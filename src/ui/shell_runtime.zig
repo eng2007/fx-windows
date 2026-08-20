@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../compat.zig");
 const activity_runtime = @import("../core/output/activity_runtime.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("../core/shared/debug_trace.zig");
@@ -37,6 +38,8 @@ extern "c" fn ptsname(fd: c_int) ?[*:0]u8;
 pub const supports_resize_signal = resize_runtime.supports_resize_signal;
 pub const ResizeHandler = if (builtin.os.tag == .wasi)
     *const fn () callconv(.c) void
+else if (compat.is_windows)
+    *const fn () callconv(.c) void
 else
     std.posix.Sigaction.handler_fn;
 pub const ResizeApprovalInterlock = resize_runtime.ResizeApprovalInterlock;
@@ -64,14 +67,18 @@ pub const AlternateScreenOwner = enum {
 };
 
 pub const TerminalState = struct {
-    stdin_fd: std.posix.fd_t = std.posix.STDIN_FILENO,
-    original_termios: std.posix.termios = undefined,
+    stdin_fd: ?std.posix.fd_t = if (compat.is_windows) null else compat.stdinFd(),
+    original_termios: compat.Termios = undefined,
     raw_enabled: bool = false,
     alternate_screen_owner: AlternateScreenOwner = .none,
     alternate_frame_layout: frame_layout.CommittedLayoutSnapshot = .{},
     alternate_mouse_tracking_active: bool = false,
     signal_handler_installed: bool = false,
     old_winch_action: ?std.posix.Sigaction = null,
+
+    fn stdinHandle(self: *const TerminalState) std.posix.fd_t {
+        return self.stdin_fd orelse compat.stdinFd();
+    }
 
     pub fn fileApprovalScreenActive(self: TerminalState) bool {
         return self.alternate_screen_owner == .file_approval;
@@ -95,14 +102,14 @@ pub const TerminalState = struct {
 
     pub fn ensureInteractive(self: TerminalState) !void {
         if (comptime builtin.os.tag == .wasi) return;
-        if (std.c.isatty(self.stdin_fd) == 0 or std.c.isatty(std.posix.STDOUT_FILENO) == 0) {
+        if (!compat.isatty(self.stdinHandle()) or !compat.isatty(compat.stdoutFd())) {
             return error.NotATerminal;
         }
     }
 
     pub fn captureOriginalTermios(self: *TerminalState) !void {
         if (comptime builtin.os.tag == .wasi) return;
-        self.original_termios = try std.posix.tcgetattr(self.stdin_fd);
+        self.original_termios = try compat.tcgetattr(self.stdinHandle());
     }
 
     pub fn enableRawMode(self: *TerminalState) !void {
@@ -110,37 +117,14 @@ pub const TerminalState = struct {
             self.raw_enabled = true;
             return;
         }
-        var raw = self.original_termios;
-
-        raw.iflag.BRKINT = false;
-        raw.iflag.ICRNL = false;
-        raw.iflag.INPCK = false;
-        raw.iflag.ISTRIP = false;
-        raw.iflag.IXON = false;
-        raw.iflag.IXOFF = false;
-
-        raw.cflag.CSIZE = .CS8;
-
-        raw.lflag.ECHO = false;
-        raw.lflag.ICANON = false;
-        raw.lflag.IEXTEN = false;
-        raw.lflag.ISIG = false;
-
-        const vmin_idx = vminIndex();
-        const vtime_idx = vtimeIndex();
-        if (vmin_idx < raw.cc.len and vtime_idx < raw.cc.len) {
-            raw.cc[vmin_idx] = 1;
-            raw.cc[vtime_idx] = 0;
-        }
-
-        try std.posix.tcsetattr(self.stdin_fd, .NOW, raw);
+        try compat.enableRaw(self.stdinHandle());
         self.raw_enabled = true;
     }
 
     pub fn disableRawMode(self: *TerminalState) void {
         if (!self.raw_enabled) return;
         if (comptime builtin.os.tag != .wasi) {
-            std.posix.tcsetattr(self.stdin_fd, .FLUSH, self.original_termios) catch {};
+            compat.tcsetattr(self.stdinHandle(), .FLUSH, self.original_termios) catch {};
         }
         self.raw_enabled = false;
     }
@@ -155,7 +139,7 @@ pub const TerminalState = struct {
         };
 
         var old: std.posix.Sigaction = undefined;
-        std.posix.sigaction(std.posix.SIG.WINCH, &act, &old);
+        std.posix.sigaction(compat.Sig.WINCH, &act, &old);
         self.old_winch_action = old;
         self.signal_handler_installed = true;
     }
@@ -163,7 +147,7 @@ pub const TerminalState = struct {
     pub fn uninstallResizeSignal(self: *TerminalState) void {
         if (!supports_resize_signal or !self.signal_handler_installed) return;
         if (self.old_winch_action) |old| {
-            std.posix.sigaction(std.posix.SIG.WINCH, &old, null);
+            std.posix.sigaction(compat.Sig.WINCH, &old, null);
         }
         self.signal_handler_installed = false;
     }
@@ -172,7 +156,7 @@ pub const TerminalState = struct {
         return if (comptime builtin.os.tag == .wasi)
             wasm_terminal.queryLayout(footer_rows)
         else
-            ui_terminal.queryLayout(self.stdin_fd, footer_rows);
+            ui_terminal.queryLayout(self.stdinHandle(), footer_rows);
     }
 
     pub fn queryCursorPosition(self: TerminalState) !CursorPosition {
@@ -181,7 +165,7 @@ pub const TerminalState = struct {
             // existing shell viewport, so there are no launch rows to preserve.
             return .{ .row = 1, .col = 1 };
         }
-        var stdout_file = std.Io.File.stdout();
+        var stdout_file = compat.stdoutFile();
         try stdout_file.writeStreamingAll(io_mod.getIo(), "\x1b[6n");
 
         var buf: [64]u8 = undefined;
@@ -210,7 +194,7 @@ pub const TerminalState = struct {
         if (io_mod.getenv("TMUX") == null) return;
         const pane = io_mod.getenv("TMUX_PANE") orelse return;
 
-        var stdout_file = std.Io.File.stdout();
+        var stdout_file = compat.stdoutFile();
         stdout_file.writeStreamingAll(io_mod.getIo(), "\x1b[0m\x1b[3J\x1b[2J\x1b[H") catch |err| {
             debug_trace.logf("resize", "tmux_clear_screen_failed pane={s} err={s}", .{ pane, @errorName(err) });
             return;
@@ -223,35 +207,35 @@ pub const TerminalState = struct {
         _: TerminalState,
         protocol: cursor_probe.Protocol,
     ) !void {
-        var stdout_file = std.Io.File.stdout();
+        var stdout_file = compat.stdoutFile();
         try stdout_file.writeStreamingAll(io_mod.getIo(), cursor_probe.queryBytes(protocol));
     }
 
     pub fn enableThemeNotifications(_: TerminalState) !void {
-        var stdout_file = std.Io.File.stdout();
+        var stdout_file = compat.stdoutFile();
         try stdout_file.writeStreamingAll(io_mod.getIo(), ui_terminal.theme_notification_enable_sequence);
     }
 
     pub fn requestThemeColorScheme(_: TerminalState) !void {
-        var stdout_file = std.Io.File.stdout();
+        var stdout_file = compat.stdoutFile();
         try stdout_file.writeStreamingAll(io_mod.getIo(), ui_terminal.theme_color_scheme_query);
     }
 
     pub fn requestThemeResponseFence(_: TerminalState) !void {
-        var stdout_file = std.Io.File.stdout();
+        var stdout_file = compat.stdoutFile();
         try stdout_file.writeStreamingAll(io_mod.getIo(), ui_terminal.theme_response_fence_query);
     }
 
     pub fn requestThemeBackground(_: TerminalState) !void {
-        var stdout_file = std.Io.File.stdout();
+        var stdout_file = compat.stdoutFile();
         try stdout_file.writeStreamingAll(io_mod.getIo(), ui_terminal.theme_background_query_with_fence);
     }
 
     pub fn read(self: TerminalState, out: []u8) !usize {
         if (comptime builtin.os.tag == .wasi) {
-            return std.Io.File.stdin().readStreaming(io_mod.getIo(), &.{out});
+            return compat.stdinFile().readStreaming(io_mod.getIo(), &.{out});
         }
-        return std.posix.read(self.stdin_fd, out);
+        return compat.readFd(self.stdinHandle(), out);
     }
 
     pub fn pollInput(self: TerminalState, timeout_ms: i32) !PollResult {
@@ -262,18 +246,18 @@ pub const TerminalState = struct {
                 else => .{},
             };
         }
-        var fds = [_]std.posix.pollfd{.{
-            .fd = self.stdin_fd,
-            .events = std.posix.POLL.IN,
+        var fds = [_]compat.SocketPollFd{.{
+            .fd = self.stdinHandle(),
+            .events = compat.POLL_IN,
             .revents = 0,
         }};
 
-        _ = try std.posix.poll(&fds, timeout_ms);
+        _ = try compat.pollFds(&fds, timeout_ms);
         const revents = fds[0].revents;
         return .{
-            .readable = (revents & std.posix.POLL.IN) != 0,
-            .hung_up = (revents & std.posix.POLL.HUP) != 0,
-            .has_error = (revents & std.posix.POLL.ERR) != 0,
+            .readable = (revents & compat.POLL_IN) != 0,
+            .hung_up = (revents & compat.POLL_HUP) != 0,
+            .has_error = (revents & compat.POLL_ERR) != 0,
         };
     }
 };
@@ -598,7 +582,7 @@ test "enableRawMode preserves already queued input" {
     const pty = try TestPty.open();
     defer pty.close();
 
-    var original = try std.posix.tcgetattr(pty.slave);
+    var original = try compat.tcgetattr(pty.slave);
     original.lflag.ECHO = false;
     original.lflag.ICANON = false;
     original.lflag.ISIG = false;
@@ -608,7 +592,7 @@ test "enableRawMode preserves already queued input" {
         original.cc[vmin_idx] = 1;
         original.cc[vtime_idx] = 0;
     }
-    try std.posix.tcsetattr(pty.slave, .NOW, original);
+    try compat.tcsetattr(pty.slave, .NOW, original);
 
     var terminal = TerminalState{ .stdin_fd = pty.slave };
     try terminal.captureOriginalTermios();
@@ -622,16 +606,16 @@ test "enableRawMode preserves already queued input" {
     try terminal.enableRawMode();
     defer terminal.disableRawMode();
 
-    var fds = [_]std.posix.pollfd{.{
+    var fds = [_]compat.SocketPollFd{.{
         .fd = pty.slave,
-        .events = std.posix.POLL.IN,
+        .events = compat.POLL_IN,
         .revents = 0,
     }};
-    try std.testing.expectEqual(@as(usize, 1), try std.posix.poll(&fds, 100));
-    try std.testing.expect((fds[0].revents & std.posix.POLL.IN) != 0);
+    try std.testing.expectEqual(@as(usize, 1), try compat.pollFds(&fds, 100));
+    try std.testing.expect((fds[0].revents & compat.POLL_IN) != 0);
 
     var buf: [1]u8 = undefined;
-    try std.testing.expectEqual(@as(usize, 1), try std.posix.read(pty.slave, &buf));
+    try std.testing.expectEqual(@as(usize, 1), try compat.readFd(pty.slave, &buf));
     try std.testing.expectEqual(@as(u8, 3), buf[0]);
 }
 

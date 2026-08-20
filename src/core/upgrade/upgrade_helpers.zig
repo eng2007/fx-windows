@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const io_mod = @import("../shared/io.zig");
 const update_target = @import("update_target.zig");
@@ -13,6 +14,10 @@ const Channel = update_target.Channel;
 const Target = update_target.Target;
 
 fn setRecvTimeout(conn: *std.http.Client.Connection) void {
+    if (comptime compat.is_windows) {
+        if (@intFromPtr(conn.stream_writer.stream.socket.handle) != 0) return;
+        return;
+    }
     const sock = conn.stream_writer.stream.socket.handle;
     const timeout = std.posix.timeval{ .sec = recv_timeout_sec, .usec = 0 };
     std.posix.setsockopt(sock, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&timeout)) catch {};
@@ -47,7 +52,8 @@ fn isLoopbackE2eUpgradeBase(url: []const u8) bool {
 }
 
 pub const platform = platformFromTarget() orelse
-    @compileError("unsupported platform for auto-upgrade (requires macOS or Linux, x86_64 or aarch64)");
+    (if (builtin.os.tag == .windows) "windows" else
+    @compileError("unsupported platform for auto-upgrade (requires macOS or Linux, x86_64 or aarch64)"));
 
 fn platformFromTarget() ?[]const u8 {
     const os: ?[]const u8 = switch (builtin.os.tag) {

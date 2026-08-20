@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const debug_trace = @import("../../core/shared/debug_trace.zig");
 const io_mod = @import("../../core/shared/io.zig");
 const url_policy = @import("url_policy.zig");
@@ -1223,28 +1224,32 @@ fn readChunkedTrailers(reader: *BodyReader, alloc: Allocator) !void {
 
 fn connectPinned(address: IpAddress, options: FetchOptions) !posix.fd_t {
     try checkControl(options);
-    const family: posix.sa_family_t = switch (address) {
-        .ip4 => posix.AF.INET,
-        .ip6 => posix.AF.INET6,
+    const family: u16 = switch (address) {
+        .ip4 => compat.AF_INET,
+        .ip6 => compat.AF_INET6,
     };
     const fd = try openSocket(family);
     errdefer closeFd(fd);
 
-    var storage: PosixAddress = undefined;
-    const len = addressToPosix(address, &storage);
-    while (true) switch (posix.errno(posix.system.connect(fd, &storage.any, len))) {
-        .SUCCESS => return fd,
-        .INTR => {
-            try checkControl(options);
-            continue;
-        },
-        .INPROGRESS, .AGAIN, .ALREADY => {
-            try pollFd(fd, posix.POLL.OUT, options);
-            try checkSocketError(fd);
-            return fd;
-        },
-        else => |err| return classifyConnectErrno(err),
-    };
+    var storage: compat.SockaddrBuffer = .{};
+    switch (address) {
+        .ip4 => |ip4| _ = compat.addrBuildV4(&storage, ip4.port, ip4.bytes),
+        .ip6 => |ip6| _ = compat.addrBuildV6(&storage, ip6.port, ip6.bytes, ip6.interface.index),
+    }
+    while (true) {
+        compat.socketConnect(fd, &storage) catch |err| switch (err) {
+            error.ConnectInterrupted => {
+                try checkControl(options);
+                continue;
+            },
+            error.ConnectInProgress => {
+                try pollFd(fd, compat.POLL_OUT, options);
+                try checkSocketError(fd);
+                return fd;
+            },
+            else => |root| return root,
+        };
+    }
 }
 
 fn classifyConnectErrno(err: posix.E) anyerror {
@@ -1290,19 +1295,8 @@ fn addressToPosix(address: IpAddress, storage: *PosixAddress) posix.socklen_t {
     };
 }
 
-fn openSocket(family: posix.sa_family_t) !posix.fd_t {
-    const fd = while (true) {
-        const rc = posix.system.socket(family, posix.SOCK.STREAM, 0);
-        switch (posix.errno(rc)) {
-            .SUCCESS => break @as(posix.fd_t, @intCast(rc)),
-            .INTR => continue,
-            .AFNOSUPPORT => return error.AddressFamilyUnsupported,
-            .MFILE => return error.ProcessFdQuotaExceeded,
-            .NFILE => return error.SystemFdQuotaExceeded,
-            .NOBUFS, .NOMEM => return error.SystemResources,
-            else => return error.SocketOpenFailed,
-        }
-    };
+fn openSocket(family: u16) !posix.fd_t {
+    const fd = try compat.socketCreate(family);
     errdefer closeFd(fd);
     try setCloexec(fd);
     try setNonblocking(fd);
@@ -1310,30 +1304,11 @@ fn openSocket(family: posix.sa_family_t) !posix.fd_t {
 }
 
 fn setCloexec(fd: posix.fd_t) !void {
-    while (true) switch (posix.errno(posix.system.fcntl(fd, posix.F.SETFD, @as(usize, posix.FD_CLOEXEC)))) {
-        .SUCCESS => return,
-        .INTR => continue,
-        else => return error.SocketOptionFailed,
-    };
+    return compat.socketSetCloexec(fd);
 }
 
 fn setNonblocking(fd: posix.fd_t) !void {
-    const current = while (true) {
-        const rc = posix.system.fcntl(fd, posix.F.GETFL, @as(usize, 0));
-        switch (posix.errno(rc)) {
-            .SUCCESS => break rc,
-            .INTR => continue,
-            else => return error.SocketOptionFailed,
-        }
-    };
-    const current_flags: usize = @intCast(current);
-    const nonblock_flag: usize = @as(usize, 1) << @bitOffsetOf(posix.O, "NONBLOCK");
-    const next: usize = current_flags | nonblock_flag;
-    while (true) switch (posix.errno(posix.system.fcntl(fd, posix.F.SETFL, next))) {
-        .SUCCESS => return,
-        .INTR => continue,
-        else => return error.SocketOptionFailed,
-    };
+    return compat.socketSetNonblocking(fd);
 }
 
 fn checkSocketError(fd: posix.fd_t) !void {
@@ -1489,25 +1464,15 @@ fn DeadlineWriter(comptime buffer_len: usize) type {
     };
 }
 
-const PollError = posix.PollError || error{Interrupted};
+const PollError = compat.SocketPollError;
 
 const Poller = struct {
     ctx: ?*anyopaque,
-    poll_fn: *const fn (?*anyopaque, []posix.pollfd, i32) PollError!usize,
+    poll_fn: *const fn (?*anyopaque, []compat.SocketPollFd, i32) PollError!usize,
 };
 
-fn pollDefault(_: ?*anyopaque, fds: []posix.pollfd, timeout_ms: i32) PollError!usize {
-    const fds_count = std.math.cast(posix.nfds_t, fds.len) orelse
-        return error.SystemResources;
-    const rc = posix.system.poll(fds.ptr, fds_count, timeout_ms);
-    return switch (posix.errno(rc)) {
-        .SUCCESS => @intCast(rc),
-        .INTR => error.Interrupted,
-        .NOMEM => error.SystemResources,
-        .NETDOWN => error.NetworkDown,
-        .FAULT, .INVAL => unreachable,
-        else => |err| posix.unexpectedErrno(err),
-    };
+fn pollDefault(_: ?*anyopaque, fds: []compat.SocketPollFd, timeout_ms: i32) PollError!usize {
+    return compat.socketPoll(fds, timeout_ms);
 }
 
 const default_poller: Poller = .{
@@ -1587,7 +1552,7 @@ fn rawReadWith(
     syscall: ReadSyscall,
 ) !usize {
     while (true) {
-        try pollFdWith(fd, posix.POLL.IN, options, poller);
+        try pollFdWith(fd, compat.POLL_IN, options, poller);
         switch (syscall.read_fn(syscall.ctx, fd, buf)) {
             .count => |count| return count,
             .failure => |err| switch (classifyReadErrno(err)) {
@@ -1608,22 +1573,22 @@ fn rawWriteAll(fd: posix.fd_t, bytes: []const u8, options: FetchOptions) !void {
 fn rawWriteAllWith(fd: posix.fd_t, bytes: []const u8, options: FetchOptions, poller: Poller) !void {
     var written: usize = 0;
     while (written < bytes.len) {
-        try pollFdWith(fd, posix.POLL.OUT, options, poller);
-        const rc = std.c.send(
-            fd,
-            bytes[written..].ptr,
-            bytes.len - written,
-            @intCast(posix.MSG.NOSIGNAL),
-        );
-        const errno = posix.errno(rc);
-        if (errno != .SUCCESS) switch (classifyWriteErrno(errno)) {
-            .retry => {
-                if (errno == .INTR) try checkControl(options);
-                continue;
-            },
-            .failure => |root| return root,
+        try pollFdWith(fd, compat.POLL_OUT, options, poller);
+        const n = compat.socketWrite(fd, bytes[written..]) catch |err| {
+            const e: posix.E = switch (err) {
+                error.WouldBlock => .AGAIN,
+                error.Interrupted => .INTR,
+                error.ConnectionResetByPeer => .CONNRESET,
+                else => .IO,
+            };
+            switch (classifyWriteErrno(e)) {
+                .retry => {
+                    if (e == .INTR) try checkControl(options);
+                    continue;
+                },
+                .failure => |root| return root,
+            }
         };
-        const n: usize = @intCast(rc);
         if (n == 0) return error.UnexpectedClose;
         written += n;
     }
@@ -1635,7 +1600,7 @@ fn pollFd(fd: posix.fd_t, events: i16, options: FetchOptions) !void {
 
 fn pollFdWith(fd: posix.fd_t, events: i16, options: FetchOptions, poller: Poller) !void {
     while (true) {
-        var fds = [_]posix.pollfd{.{
+        var fds = [_]compat.SocketPollFd{.{
             .fd = fd,
             .events = events,
             .revents = 0,
@@ -1657,11 +1622,11 @@ fn pollFdWith(fd: posix.fd_t, events: i16, options: FetchOptions, poller: Poller
 }
 
 fn classifyPollEvents(fd: posix.fd_t, events: i16, revents: i16) !void {
-    if ((revents & posix.POLL.NVAL) != 0) return error.InvalidDescriptor;
+    if ((revents & compat.POLL_NVAL) != 0) return error.InvalidDescriptor;
     if ((revents & events) != 0) return;
-    if (events == posix.POLL.IN and (revents & posix.POLL.HUP) != 0) return;
-    if ((revents & posix.POLL.ERR) != 0) return pollSocketError(fd);
-    if ((revents & posix.POLL.HUP) != 0) return error.UnexpectedClose;
+    if (events == compat.POLL_IN and (revents & compat.POLL_HUP) != 0) return;
+    if ((revents & compat.POLL_ERR) != 0) return pollSocketError(fd);
+    if ((revents & compat.POLL_HUP) != 0) return error.UnexpectedClose;
     return error.UnexpectedClose;
 }
 
@@ -2508,7 +2473,7 @@ fn pipeBackedTlsBoundaryReader(
     errdefer closeFd(fds[0]);
     errdefer closeFd(fds[1]);
 
-    const written = std.c.write(fds[1], payload.ptr, payload.len);
+    const written = compat.writeFdRaw(fds[1], payload.ptr, payload.len);
     if (written < 0 or @as(usize, @intCast(written)) != payload.len) return error.PipeWriteFailed;
     closeFd(fds[1]);
 
@@ -2659,7 +2624,7 @@ test "web_fetch TLS deadline reader fills internal buffer for zero length readVe
     defer closeFd(fds[1]);
 
     const payload = "HTTP";
-    const written = std.c.write(fds[1], payload.ptr, payload.len);
+    const written = compat.writeFdRaw(fds[1], payload.ptr, payload.len);
     if (written < 0) return error.PipeWriteFailed;
     try std.testing.expectEqual(payload.len, @as(usize, @intCast(written)));
 
@@ -3624,17 +3589,17 @@ const ScriptedPoller = struct {
 };
 
 test "web_fetch poll events preserve requested readiness and hangup semantics" {
-    try classifyPollEvents(-1, posix.POLL.IN, posix.POLL.IN | posix.POLL.HUP);
-    try classifyPollEvents(-1, posix.POLL.IN, posix.POLL.IN | posix.POLL.ERR);
-    try classifyPollEvents(-1, posix.POLL.OUT, posix.POLL.OUT | posix.POLL.HUP);
-    try classifyPollEvents(-1, posix.POLL.IN, posix.POLL.HUP);
+    try classifyPollEvents(-1, compat.POLL_IN, compat.POLL_IN | compat.POLL_HUP);
+    try classifyPollEvents(-1, compat.POLL_IN, compat.POLL_IN | compat.POLL_ERR);
+    try classifyPollEvents(-1, compat.POLL_OUT, compat.POLL_OUT | compat.POLL_HUP);
+    try classifyPollEvents(-1, compat.POLL_IN, compat.POLL_HUP);
     try std.testing.expectError(
         error.UnexpectedClose,
-        classifyPollEvents(-1, posix.POLL.OUT, posix.POLL.HUP),
+        classifyPollEvents(-1, compat.POLL_OUT, compat.POLL_HUP),
     );
     try std.testing.expectError(
         error.InvalidDescriptor,
-        classifyPollEvents(-1, posix.POLL.IN, posix.POLL.NVAL),
+        classifyPollEvents(-1, compat.POLL_IN, compat.POLL_NVAL),
     );
 
     var sockets: [2]std.c.fd_t = undefined;
@@ -3644,44 +3609,44 @@ test "web_fetch poll events preserve requested readiness and hangup semantics" {
     defer closeFd(sockets[1]);
     try std.testing.expectError(
         error.UnexpectedClose,
-        classifyPollEvents(sockets[0], posix.POLL.IN, posix.POLL.ERR),
+        classifyPollEvents(sockets[0], compat.POLL_IN, compat.POLL_ERR),
     );
 }
 
 test "web_fetch injected poll failures and arguments remain exact" {
     var interrupted = ScriptedPoller{
         .result = .interrupted_once,
-        .revents = posix.POLL.IN,
+        .revents = compat.POLL_IN,
     };
     try pollFdWith(
         42,
-        posix.POLL.IN,
+        compat.POLL_IN,
         .{ .deadline = .{ .deadline_ms = monotonicMillis() + 1000 } },
         interrupted.poller(),
     );
     try std.testing.expectEqual(@as(usize, 2), interrupted.calls);
-    try std.testing.expectEqual(posix.POLL.IN, interrupted.observed_events);
+    try std.testing.expectEqual(compat.POLL_IN, interrupted.observed_events);
 
     var resources = ScriptedPoller{ .result = .system_resources };
     try std.testing.expectError(error.SystemResources, pollFdWith(
         42,
-        posix.POLL.IN,
+        compat.POLL_IN,
         .{},
         resources.poller(),
     ));
     try std.testing.expectEqual(@as(usize, 1), resources.calls);
-    try std.testing.expectEqual(posix.POLL.IN, resources.observed_events);
+    try std.testing.expectEqual(compat.POLL_IN, resources.observed_events);
     try std.testing.expectEqual(@as(i32, 1000), resources.observed_timeout_ms);
 
     var network_down = ScriptedPoller{ .result = .network_down };
     try std.testing.expectError(error.NetworkDown, pollFdWith(
         42,
-        posix.POLL.OUT,
+        compat.POLL_OUT,
         .{},
         network_down.poller(),
     ));
     try std.testing.expectEqual(@as(usize, 1), network_down.calls);
-    try std.testing.expectEqual(posix.POLL.OUT, network_down.observed_events);
+    try std.testing.expectEqual(compat.POLL_OUT, network_down.observed_events);
 }
 
 fn noOpSignalHandler(_: posix.SIG) callconv(.c) void {}
@@ -3732,7 +3697,7 @@ test "web_fetch poll deadline is not extended by interrupted syscalls" {
 
     try std.testing.expectError(error.Timeout, pollFd(
         fds[0],
-        posix.POLL.IN,
+        compat.POLL_IN,
         .{ .deadline = .{ .deadline_ms = deadline_ms } },
     ));
     const elapsed_ms = monotonicMillis() - started_ms;
@@ -3794,7 +3759,7 @@ const InterruptingRead = struct {
 
 test "web_fetch interrupted socket read rechecks cancellation before retry" {
     var cancel_flag: std.atomic.Value(bool) = .init(false);
-    var poller = ScriptedPoller{ .revents = posix.POLL.IN };
+    var poller = ScriptedPoller{ .revents = compat.POLL_IN };
     var read = InterruptingRead{ .cancel_flag = &cancel_flag };
     var buf: [1]u8 = undefined;
 
@@ -3815,7 +3780,7 @@ test "web_fetch deadline reader drains bytes after hangup and then returns eof" 
     defer closeFd(fds[0]);
 
     const payload = "final bytes";
-    const written = std.c.write(fds[1], payload.ptr, payload.len);
+    const written = compat.writeFdRaw(fds[1], payload.ptr, payload.len);
     if (written < 0) return error.PipeWriteFailed;
     try std.testing.expectEqual(payload.len, @as(usize, @intCast(written)));
     closeFd(fds[1]);
@@ -3869,7 +3834,7 @@ test "web_fetch closed peer write returns a cause without terminating process" {
         return error.SocketShutdownFailed;
     closeFd(sockets[1]);
 
-    var poller = ScriptedPoller{ .revents = posix.POLL.OUT | posix.POLL.HUP };
+    var poller = ScriptedPoller{ .revents = compat.POLL_OUT | compat.POLL_HUP };
     rawWriteAllWith(
         sockets[0],
         "x",

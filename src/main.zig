@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("compat.zig");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
 const io_mod = @import("core/shared/io.zig");
@@ -461,7 +462,8 @@ const App = struct {
     }
 
     pub fn terminalTitle(self: *const Self) host.TerminalTitle {
-        return ui_render.terminalTitleFor(&self.shell.stdout_file);
+        const stdout_for_title = self.shell.outputFile();
+        return ui_render.terminalTitleFor(&stdout_for_title);
     }
 
     alloc: Allocator,
@@ -871,7 +873,7 @@ const App = struct {
         };
 
         const io = io_mod.getIo();
-        try std.Io.File.stdout().writeStreamingAll(io, "\n");
+        try compat.stdoutFile().writeStreamingAll(io, "\n");
         var child = std.process.spawn(io, .{
             .argv = argv,
             .stdin = .inherit,
@@ -879,7 +881,7 @@ const App = struct {
             .stderr = .inherit,
         }) catch return error.ExternalInteractiveFailed;
         const term = child.wait(io) catch return error.ExternalInteractiveFailed;
-        try std.Io.File.stdout().writeStreamingAll(io, "\n");
+        try compat.stdoutFile().writeStreamingAll(io, "\n");
 
         try self.terminal.captureOriginalTermios();
         try self.terminal.enableRawMode();
@@ -2928,10 +2930,46 @@ fn rawArgs(c_argc: c_int, c_argv: [*][*:0]c_char) []const [*:0]const u8 {
 }
 
 fn argsFromRaw(raw_args: []const [*:0]const u8) std.process.Args {
+    if (comptime builtin.os.tag == .windows) {
+        const gpa = std.heap.page_allocator;
+        var out = std.ArrayList(u16).empty;
+        for (raw_args, 0..) |arg, i| {
+            if (i > 0) out.append(gpa, ' ') catch unreachable;
+            const s = std.mem.span(arg);
+            const needs_quotes = std.mem.indexOfAny(u8, s, " \t\n\"") != null;
+            if (needs_quotes) out.append(gpa, '"') catch unreachable;
+            var backslashes: usize = 0;
+            for (s) |c| {
+                if (c == '\\') {
+                    backslashes += 1;
+                    continue;
+                }
+                if (c == '"') {
+                    var j: usize = 0;
+                    while (j < backslashes * 2 + 1) : (j += 1) out.append(gpa, '\\') catch unreachable;
+                    out.append(gpa, '"') catch unreachable;
+                    backslashes = 0;
+                    continue;
+                }
+                var j: usize = 0;
+                while (j < backslashes) : (j += 1) out.append(gpa, '\\') catch unreachable;
+                backslashes = 0;
+                out.append(gpa, @intCast(c)) catch unreachable;
+            }
+            var j: usize = 0;
+            while (j < backslashes * 2) : (j += 1) out.append(gpa, '\\') catch unreachable;
+            if (needs_quotes) out.append(gpa, '"') catch unreachable;
+        }
+        return .{ .vector = out.items };
+    }
     return .{ .vector = raw_args };
 }
 
 fn environBlockFromRaw(raw_env: RawEnviron) std.process.Environ.Block {
+    if (comptime builtin.os.tag == .windows) {
+        if (raw_env[0] != null) return .{ .use_global = true };
+        return .{ .use_global = true };
+    }
     var count: usize = 0;
     while (raw_env[count] != null) : (count += 1) {}
     return .{ .slice = raw_env[0..count :null] };
@@ -2988,7 +3026,7 @@ fn topLevelHelpStyleForValues(is_terminal: bool, no_color: bool, dumb_terminal: 
 
 fn stdoutIsTerminal() bool {
     if (comptime builtin.os.tag == .windows or !builtin.link_libc) return false;
-    return std.c.isatty(std.posix.STDOUT_FILENO) != 0;
+    return compat.isatty(compat.stdoutFd());
 }
 
 fn stdoutTerminalColumns() ?usize {
@@ -2996,7 +3034,7 @@ fn stdoutTerminalColumns() ?usize {
 
     var ws: std.posix.winsize = .{ .row = 0, .col = 0, .xpixel = 0, .ypixel = 0 };
     const req: c_int = @intCast(std.c.T.IOCGWINSZ);
-    const rc = std.c.ioctl(std.posix.STDOUT_FILENO, req, &ws);
+    const rc = std.c.ioctl(compat.stdoutFd(), req, &ws);
     if (rc == -1 or ws.col == 0) return null;
     return @intCast(ws.col);
 }
@@ -3040,13 +3078,13 @@ fn writeStdoutFast(text: []const u8) !void {
     if (comptime builtin.os.tag != .windows) {
         var remaining = text;
         while (remaining.len > 0) {
-            const written = std.c.write(std.posix.STDOUT_FILENO, remaining.ptr, remaining.len);
+            const written = compat.writeFdRaw(compat.stdoutFd(), remaining.ptr, remaining.len);
             if (written <= 0) return error.WriteFailed;
             remaining = remaining[@intCast(written)..];
         }
         return;
     }
-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
+    try compat.stdoutFile().writeStreamingAll(io_mod.getIo(), text);
 }
 
 fn writeStderrFast(text: []const u8) !void {
@@ -3054,13 +3092,13 @@ fn writeStderrFast(text: []const u8) !void {
     if (comptime builtin.os.tag != .windows) {
         var remaining = text;
         while (remaining.len > 0) {
-            const written = std.c.write(std.posix.STDERR_FILENO, remaining.ptr, remaining.len);
+            const written = compat.writeFdRaw(compat.stderrFd(), remaining.ptr, remaining.len);
             if (written <= 0) return error.WriteFailed;
             remaining = remaining[@intCast(written)..];
         }
         return;
     }
-    try std.Io.File.stderr().writeStreamingAll(io_mod.getIo(), text);
+    try compat.stderrFile().writeStreamingAll(io_mod.getIo(), text);
 }
 
 fn exitFast(code: u8) noreturn {
@@ -3308,7 +3346,7 @@ fn handleSigWinchWeb() callconv(.c) void {
     resize_interlock.noteResizeSignal();
 }
 
-const handle_sigwinch: app_lifecycle.ResizeHandler = if (host_target.is_wasm)
+const handle_sigwinch: app_lifecycle.ResizeHandler = if (host_target.is_wasm or compat.is_windows)
     handleSigWinchWeb
 else
     handleSigWinchNative;

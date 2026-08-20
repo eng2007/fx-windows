@@ -1,7 +1,8 @@
 const std = @import("std");
+const compat = @import("../compat.zig");
 const io_mod = @import("../core/shared/io.zig");
 
-const private_file_permissions = std.Io.File.Permissions.fromMode(0o600);
+const private_file_permissions = compat.filePermissionsFromMode(0o600);
 
 const Controls = struct {
     terminal_ready_path: []const u8,

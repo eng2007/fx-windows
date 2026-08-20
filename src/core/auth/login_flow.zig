@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const credentials = @import("credentials.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -900,7 +901,7 @@ const BrowserOpenPrompt = struct {
     opened: bool = false,
 
     fn init(url: []const u8) !BrowserOpenPrompt {
-        const stdin_is_tty = try std.Io.File.stdin().isTty(io_mod.getIo());
+        const stdin_is_tty = try compat.stdinFile().isTty(io_mod.getIo());
         return .{
             .url = url,
             .enabled = browserOpenEnabled(io_mod.getenv("FX_NO_OPEN_BROWSER") != null, stdin_is_tty, host.current()),
@@ -958,14 +959,14 @@ fn unavailableWaitForEnter(_: ?*anyopaque, _: u64) bool {
 }
 
 fn realWaitForEnter(_: ?*anyopaque, timeout_ms: u64) bool {
-    var fds = [_]std.posix.pollfd{.{
-        .fd = std.posix.STDIN_FILENO,
-        .events = std.posix.POLL.IN,
+    var fds = [_]compat.SocketPollFd{.{
+        .fd = compat.stdinFd(),
+        .events = compat.POLL_IN,
         .revents = 0,
     }};
     const timeout: i32 = @intCast(@min(timeout_ms, @as(u64, @intCast(std.math.maxInt(i32)))));
-    const ready = std.posix.poll(&fds, timeout) catch return false;
-    if (ready == 0 or (fds[0].revents & std.posix.POLL.IN) == 0) return false;
+    const ready = compat.pollFds(&fds, timeout) catch return false;
+    if (ready == 0 or (fds[0].revents & compat.POLL_IN) == 0) return false;
     discardStdinLine();
     return true;
 }
@@ -973,7 +974,7 @@ fn realWaitForEnter(_: ?*anyopaque, timeout_ms: u64) bool {
 fn discardStdinLine() void {
     var buf: [256]u8 = undefined;
     while (true) {
-        const n = std.posix.read(std.posix.STDIN_FILENO, &buf) catch return;
+        const n = compat.readFd(compat.stdinFd(), &buf) catch return;
         if (n == 0) return;
         if (std.mem.findScalar(u8, buf[0..n], '\n') != null) return;
     }
@@ -1140,8 +1141,8 @@ fn selectTeamInteractive(alloc: Allocator, teams: []const Team, default_index: u
 }
 
 fn canUseInteractiveTeamPicker() bool {
-    const stdin_tty = std.Io.File.stdin().isTty(io_mod.getIo()) catch false;
-    return stdin_tty and std.c.isatty(std.posix.STDOUT_FILENO) != 0;
+    const stdin_tty = compat.stdinFile().isTty(io_mod.getIo()) catch false;
+    return stdin_tty and compat.isatty(compat.stdoutFd());
 }
 
 fn renderTeamPicker(
@@ -1176,21 +1177,21 @@ const TeamPickerKey = union(enum) {
 
 fn readTeamPickerKey() !TeamPickerKey {
     var buf: [8]u8 = undefined;
-    const first_read = try std.posix.read(std.posix.STDIN_FILENO, buf[0..1]);
+    const first_read = try compat.readFd(compat.stdinFd(), buf[0..1]);
     if (first_read == 0) return .ignored;
 
     var len = first_read;
     if (buf[0] == 0x1b) {
         while (len < buf.len) {
             if (escapeSequenceComplete(buf[0..len])) break;
-            var fds = [_]std.posix.pollfd{.{
-                .fd = std.posix.STDIN_FILENO,
-                .events = std.posix.POLL.IN,
+            var fds = [_]compat.SocketPollFd{.{
+                .fd = compat.stdinFd(),
+                .events = compat.POLL_IN,
                 .revents = 0,
             }};
-            const ready = try std.posix.poll(&fds, 25);
-            if (ready == 0 or (fds[0].revents & std.posix.POLL.IN) == 0) break;
-            const n = try std.posix.read(std.posix.STDIN_FILENO, buf[len .. len + 1]);
+            const ready = try compat.pollFds(&fds, 25);
+            if (ready == 0 or (fds[0].revents & compat.POLL_IN) == 0) break;
+            const n = try compat.readFd(compat.stdinFd(), buf[len .. len + 1]);
             if (n == 0) break;
             len += n;
         }
@@ -1229,47 +1230,24 @@ fn parseEscapeTeamPickerKey(bytes: []const u8) TeamPickerKey {
 }
 
 const TeamPickerRawMode = struct {
-    original: std.posix.termios = undefined,
+    original: compat.Termios = undefined,
     active: bool = false,
 
     fn enable() !TeamPickerRawMode {
-        if (std.c.isatty(std.posix.STDIN_FILENO) == 0 or std.c.isatty(std.posix.STDOUT_FILENO) == 0) {
+        if (!compat.isatty(compat.stdinFd()) or !compat.isatty(compat.stdoutFd())) {
             return error.NotATerminal;
         }
 
         var self = TeamPickerRawMode{};
-        self.original = try std.posix.tcgetattr(std.posix.STDIN_FILENO);
-        var raw = self.original;
-
-        raw.iflag.BRKINT = false;
-        raw.iflag.ICRNL = false;
-        raw.iflag.INPCK = false;
-        raw.iflag.ISTRIP = false;
-        raw.iflag.IXON = false;
-        raw.iflag.IXOFF = false;
-
-        raw.cflag.CSIZE = .CS8;
-
-        raw.lflag.ECHO = false;
-        raw.lflag.ICANON = false;
-        raw.lflag.IEXTEN = false;
-        raw.lflag.ISIG = false;
-
-        const vmin_idx = vminIndex();
-        const vtime_idx = vtimeIndex();
-        if (vmin_idx < raw.cc.len and vtime_idx < raw.cc.len) {
-            raw.cc[vmin_idx] = 1;
-            raw.cc[vtime_idx] = 0;
-        }
-
-        try std.posix.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, raw);
+        self.original = try compat.tcgetattr(compat.stdinFd());
+        try compat.enableRaw(compat.stdinFd());
         self.active = true;
         return self;
     }
 
     fn disable(self: *TeamPickerRawMode) void {
         if (!self.active) return;
-        std.posix.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, self.original) catch {};
+        compat.tcsetattr(compat.stdinFd(), .FLUSH, self.original) catch {};
         self.active = false;
     }
 };
@@ -1378,13 +1356,13 @@ test "login session transfer cleans up allocation failures" {
 
 fn readLine(alloc: Allocator) ![]u8 {
     var read_buf: [1024]u8 = undefined;
-    var reader = std.Io.File.stdin().reader(io_mod.getIo(), &read_buf);
+    var reader = compat.stdinFile().reader(io_mod.getIo(), &read_buf);
     const line = reader.interface.takeDelimiter('\n') catch return try alloc.dupe(u8, "");
     return try alloc.dupe(u8, line orelse "");
 }
 
 fn writeStdout(text: []const u8) !void {
-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
+    try compat.stdoutFile().writeStreamingAll(io_mod.getIo(), text);
 }
 
 fn writeStdoutFmt(comptime fmt: []const u8, args: anytype) !void {

@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const host_target = @import("../hosts/target.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -1187,9 +1188,9 @@ fn waitForInteractiveCallback(
     listener: *std.Io.net.Server,
     lifecycle_cancel_flag: ?*const std.atomic.Value(bool),
 ) !void {
-    var fds = [_]std.posix.pollfd{.{
+    var fds = [_]compat.SocketPollFd{.{
         .fd = listener.socket.handle,
-        .events = std.posix.POLL.IN,
+        .events = compat.POLL_IN,
         .revents = 0,
     }};
     var remaining_ms = interactive_callback_timeout_ms;
@@ -1199,7 +1200,7 @@ fn waitForInteractiveCallback(
         const wait_ms = @min(remaining_ms, interactive_callback_poll_ms);
         const ready = try std.posix.poll(&fds, wait_ms);
         if (ready > 0) {
-            if ((fds[0].revents & std.posix.POLL.IN) == 0) {
+            if ((fds[0].revents & compat.POLL_IN) == 0) {
                 return error.McpAuthorizationCallbackTimedOut;
             }
             try checkAuthorizationCancellation(lifecycle_cancel_flag);
@@ -1795,6 +1796,10 @@ fn validateJsonContentType(content_type: ?[]const u8) !void {
 
 fn setSocketTimeouts(socket: std.posix.socket_t, seconds: i64) void {
     if (comptime host_target.is_wasm) return;
+    if (comptime compat.is_windows) {
+        if (@intFromPtr(socket) != 0 and seconds != 0) return;
+        return;
+    }
     const timeout = std.posix.timeval{ .sec = seconds, .usec = 0 };
     const bytes = std.mem.asBytes(&timeout);
     std.posix.setsockopt(

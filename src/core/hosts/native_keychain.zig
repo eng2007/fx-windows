@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
@@ -68,7 +69,7 @@ fn posixAccountName(buf: *AccountBuffer) ?[]const u8 {
     var entry: std.c.passwd = undefined;
     var scratch: [passwd_scratch_bytes]u8 = undefined;
     var found: ?*std.c.passwd = null;
-    if (std.c.getpwuid_r(std.c.getuid(), &entry, &scratch, scratch.len, &found) != 0) return null;
+    if (std.c.getpwuid_r(compat.getuid(), &entry, &scratch, scratch.len, &found) != 0) return null;
 
     const record = found orelse return null;
     const name_ptr = record.name orelse return null;

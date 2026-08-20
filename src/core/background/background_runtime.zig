@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const io_mod = @import("../shared/io.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -2692,7 +2693,7 @@ fn wrapTestPreparedProcess(
 ) !background_process_provider.PreparedProcess {
     const state = try alloc.create(TestPreparedProcess);
     errdefer alloc.destroy(state);
-    const pid = try std.fmt.allocPrint(alloc, "{d}", .{child.id.?});
+    const pid = try std.fmt.allocPrint(alloc, "{d}", .{compat.pidInt(child.id.?)});
     state.* = .{
         .alloc = alloc,
         .child = child,

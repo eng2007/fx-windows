@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const command_effect = @import("../shell_command/command_effect.zig");
 const command_contract = @import("../execution/command_contract.zig");
@@ -739,7 +740,7 @@ fn deadlineExpired(cfg: sandbox.Config) bool {
 fn signalGroup(group_id: ?std.posix.pid_t, force: bool) void {
     if (builtin.os.tag == .windows or builtin.os.tag == .wasi) return;
     const pid = group_id orelse return;
-    std.posix.kill(-pid, if (force) std.posix.SIG.KILL else std.posix.SIG.TERM) catch |err| switch (err) {
+    compat.killGroup(pid, if (force) compat.Sig.KILL else compat.Sig.TERM) catch |err| switch (err) {
         error.ProcessNotFound => {},
         else => debug_trace.logf("core", "direct command signal failed err={s}", .{@errorName(err)}),
     };
@@ -1374,12 +1375,12 @@ test "direct executor reaps partial spawn and output-limit process groups" {
         fn expectReaped(self: *const @This()) !void {
             const pid = self.pid.?;
             defer {
-                std.posix.kill(-pid, std.posix.SIG.KILL) catch {};
+                compat.killGroup(pid, compat.Sig.KILL) catch {};
                 _ = std.c.waitpid(pid, null, 0);
             }
             try std.testing.expectError(
                 error.ProcessNotFound,
-                std.posix.kill(pid, @enumFromInt(0)),
+                compat.killSigZero(pid),
             );
         }
     };
@@ -1492,12 +1493,12 @@ test "direct executor cleans up cancellation after the first pipeline spawn" {
 
     const pid = test_control.pid.?;
     defer {
-        std.posix.kill(-pid, std.posix.SIG.KILL) catch {};
+        compat.killGroup(pid, compat.Sig.KILL) catch {};
         _ = std.c.waitpid(pid, null, 0);
     }
     try std.testing.expectError(
         error.ProcessNotFound,
-        std.posix.kill(pid, @enumFromInt(0)),
+        compat.killSigZero(pid),
     );
 }
 

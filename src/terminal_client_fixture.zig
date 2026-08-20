@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("compat.zig");
 const builtin = @import("builtin");
 const background_process = @import("tools/shell/background_process.zig");
 const background_process_provider = @import("core/execution/background_process_provider.zig");
@@ -794,7 +795,7 @@ fn writeCompletionJson(alloc: Allocator, completion: client.Completion) !void {
         }
     }
     try output.writer.writeAll("}\n");
-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), output.written());
+    try compat.stdoutFile().writeStreamingAll(io_mod.getIo(), output.written());
 }
 
 fn writeJson(alloc: Allocator, value: anytype) !void {
@@ -802,5 +803,5 @@ fn writeJson(alloc: Allocator, value: anytype) !void {
     defer output.deinit();
     try std.json.Stringify.value(value, .{}, &output.writer);
     try output.writer.writeByte('\n');
-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), output.written());
+    try compat.stdoutFile().writeStreamingAll(io_mod.getIo(), output.written());
 }

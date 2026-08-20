@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const io_mod = @import("../shared/io.zig");
 const agent_steps = @import("../config/agent_steps.zig");
 const config_runtime = @import("../config/config_runtime.zig");
@@ -54,14 +55,14 @@ var old_sighup_action: ?std.posix.Sigaction = null;
 /// Must remain async-signal-safe: only `write(2)`, `sigaction(2)`, and `raise(3)`.
 fn abnormalExitHandlerWithRestore(comptime restore: []const u8, sig: std.posix.SIG) void {
     // Signal context cannot recover from a failed async-signal-safe write.
-    _ = std.c.write(
-        std.posix.STDOUT_FILENO,
+    _ = compat.writeFdRaw(
+        compat.stdoutFd(),
         restore.ptr,
         restore.len,
     );
 
     const default_action: std.posix.Sigaction = .{
-        .handler = .{ .handler = std.posix.SIG.DFL },
+        .handler = .{ .handler = compat.Sig.DFL },
         .mask = std.posix.sigemptyset(),
         .flags = 0,
     };
@@ -94,11 +95,11 @@ pub fn installAbnormalExitHandlers(tmux: ?[]const u8) void {
     };
 
     var old_term: std.posix.Sigaction = undefined;
-    std.posix.sigaction(std.posix.SIG.TERM, &act, &old_term);
+    std.posix.sigaction(compat.Sig.TERM, &act, &old_term);
     old_sigterm_action = old_term;
 
     var old_hup: std.posix.Sigaction = undefined;
-    std.posix.sigaction(std.posix.SIG.HUP, &act, &old_hup);
+    std.posix.sigaction(compat.Sig.HUP, &act, &old_hup);
     old_sighup_action = old_hup;
 }
 
@@ -106,11 +107,11 @@ pub fn uninstallAbnormalExitHandlers() void {
     if (!shell_runtime.supports_resize_signal) return;
 
     if (old_sigterm_action) |old| {
-        std.posix.sigaction(std.posix.SIG.TERM, &old, null);
+        std.posix.sigaction(compat.Sig.TERM, &old, null);
         old_sigterm_action = null;
     }
     if (old_sighup_action) |old| {
-        std.posix.sigaction(std.posix.SIG.HUP, &old, null);
+        std.posix.sigaction(compat.Sig.HUP, &old, null);
         old_sighup_action = null;
     }
 }
@@ -604,7 +605,7 @@ pub fn suspendToJobControl(
     if (!shell_runtime.supports_resize_signal) return;
 
     suspendTerminalForJobControl(terminal, shell, metrics);
-    _ = std.c.raise(std.posix.SIG.TSTP);
+    _ = std.c.raise(compat.Sig.TSTP);
     try resumeTerminalAfterJobControl(terminal, shell, metrics, footer_rows);
 }
 
@@ -1056,7 +1057,7 @@ fn emitShutdownCleanupAndResume(shell: *TranscriptRuntime, metrics: *Metrics) vo
 }
 
 pub fn writeLifecycleTerminalBytes(shell: *TranscriptRuntime, metrics: *Metrics, bytes: []const u8) !void {
-    try shell.stdout_file.writeStreamingAll(io_mod.getIo(), bytes);
+    try shell.outputFile().writeStreamingAll(io_mod.getIo(), bytes);
     if (shell.shadow_vt) |grid| {
         grid.feed(bytes) catch |err| debug_trace.logf(
             "render",
@@ -1278,7 +1279,7 @@ test "lifecycle terminal writer updates bytes metrics and shadow" {
 
     var metrics = Metrics{};
     try writeLifecycleTerminalBytes(&shell, &metrics, "x");
-    shell.stdout_file.close(io_mod.getIo());
+    shell.outputFile().close(io_mod.getIo());
 
     var read_file = try tmp.dir.openFile(io_mod.getIo(), out_path, .{});
     defer read_file.close(io_mod.getIo());
@@ -1323,7 +1324,7 @@ test "approval alternate screen lifecycle restores the shadow terminal once" {
     try writeLifecycleTerminalBytes(&shell, &metrics, "approval");
     try leaveApprovalScreen(&terminal, &shell, &metrics);
     try leaveApprovalScreen(&terminal, &shell, &metrics);
-    shell.stdout_file.close(io_mod.getIo());
+    shell.outputFile().close(io_mod.getIo());
 
     var read_file = try tmp.dir.openFile(io_mod.getIo(), out_path, .{});
     defer read_file.close(io_mod.getIo());
@@ -1388,7 +1389,7 @@ test "approval hands its alternate screen to subagent manager without buffer swa
     terminal.alternate_mouse_tracking_active = true;
     terminal.alternate_frame_layout.layout_id = 52;
     try handoffApprovalToSubagentManager(&terminal, &shell, &metrics);
-    shell.stdout_file.close(io_mod.getIo());
+    shell.outputFile().close(io_mod.getIo());
 
     var read_file = try tmp.dir.openFile(io_mod.getIo(), out_path, .{});
     defer read_file.close(io_mod.getIo());
@@ -1415,7 +1416,7 @@ test "approval hands its alternate screen to subagent manager without buffer swa
     );
     var failure_shell = TranscriptRuntime{ .stdout_file = failure_file };
     defer failure_shell.deinit(alloc);
-    failure_shell.stdout_file.close(io_mod.getIo());
+    failure_shell.outputFile().close(io_mod.getIo());
     var failed_terminal = TerminalState{
         .alternate_screen_owner = .file_approval,
         .alternate_mouse_tracking_active = true,
@@ -1468,7 +1469,7 @@ test "full transcript alternate screen lifecycle restores the shadow terminal on
     try leaveFullTranscriptScreen(&terminal, &shell, &metrics);
     try std.testing.expectEqual(@as(u64, 0), terminal.alternate_frame_layout.layout_id);
     try leaveFullTranscriptScreen(&terminal, &shell, &metrics);
-    shell.stdout_file.close(io_mod.getIo());
+    shell.outputFile().close(io_mod.getIo());
 
     var read_file = try tmp.dir.openFile(io_mod.getIo(), out_path, .{});
     defer read_file.close(io_mod.getIo());
@@ -1514,7 +1515,7 @@ test "skills menu alternate screen lifecycle restores the shadow terminal once" 
     try writeLifecycleTerminalBytes(&shell, &metrics, "skills");
     try leaveCatalogMenuScreen(&terminal, &shell, &metrics);
     try leaveCatalogMenuScreen(&terminal, &shell, &metrics);
-    shell.stdout_file.close(io_mod.getIo());
+    shell.outputFile().close(io_mod.getIo());
 
     var read_file = try tmp.dir.openFile(io_mod.getIo(), out_path, .{});
     defer read_file.close(io_mod.getIo());
@@ -1577,7 +1578,7 @@ test "full transcript handoff to approval reuses the alternate screen" {
     try std.testing.expect(terminal.alternate_mouse_tracking_active);
     try writeLifecycleTerminalBytes(&shell, &metrics, "approval");
     try leaveApprovalScreen(&terminal, &shell, &metrics);
-    shell.stdout_file.close(io_mod.getIo());
+    shell.outputFile().close(io_mod.getIo());
 
     var read_file = try tmp.dir.openFile(io_mod.getIo(), out_path, .{});
     defer read_file.close(io_mod.getIo());
@@ -1675,7 +1676,7 @@ test "full transcript transitions own terminal and projection together" {
     try std.testing.expect(shell.transcript_band_dirty);
     try std.testing.expect(shell.render_requests.hasReason(.transcript));
 
-    shell.stdout_file.close(io_mod.getIo());
+    shell.outputFile().close(io_mod.getIo());
     var read_file = try tmp.dir.openFile(io_mod.getIo(), out_path, .{});
     defer read_file.close(io_mod.getIo());
     const bytes = try io_mod.readFileToEnd(alloc, &read_file, 512);
@@ -1727,7 +1728,7 @@ test "full transcript drift recovery is explicit and scoped to lifecycle" {
         FullTranscriptLifecycleState.inactive,
         fullTranscriptLifecycleState(&terminal_only, &terminal_only_shell),
     );
-    terminal_only_shell.stdout_file.close(io_mod.getIo());
+    terminal_only_shell.outputFile().close(io_mod.getIo());
 
     var terminal_only_read = try tmp.dir.openFile(io_mod.getIo(), terminal_only_path, .{});
     defer terminal_only_read.close(io_mod.getIo());
@@ -1766,7 +1767,7 @@ test "full transcript drift recovery is explicit and scoped to lifecycle" {
         FullTranscriptLifecycleState.inactive,
         fullTranscriptLifecycleState(&projection_only, &projection_only_shell),
     );
-    projection_only_shell.stdout_file.close(io_mod.getIo());
+    projection_only_shell.outputFile().close(io_mod.getIo());
 
     var projection_only_read = try tmp.dir.openFile(io_mod.getIo(), projection_only_path, .{});
     defer projection_only_read.close(io_mod.getIo());
@@ -1832,7 +1833,7 @@ test "launch scrollback push creates top-of-viewport space" {
 
     var metrics = Metrics{};
     try pushLaunchRowsIntoScrollback(&shell, &metrics, 3);
-    shell.stdout_file.close(io_mod.getIo());
+    shell.outputFile().close(io_mod.getIo());
 
     var read_file = try tmp.dir.openFile(io_mod.getIo(), out_path, .{});
     defer read_file.close(io_mod.getIo());
@@ -1866,7 +1867,7 @@ test "prepare startup viewport uses scrollback setting for launch push only" {
     var metrics = Metrics{};
     var enabled_launch_row: u16 = 6;
     const enabled_reservation = try prepareStartupViewport(&enabled_shell, &metrics, &enabled_launch_row, 11, true);
-    enabled_shell.stdout_file.close(io_mod.getIo());
+    enabled_shell.outputFile().close(io_mod.getIo());
 
     var enabled_read = try tmp.dir.openFile(io_mod.getIo(), enabled_path, .{});
     defer enabled_read.close(io_mod.getIo());
@@ -1887,7 +1888,7 @@ test "prepare startup viewport uses scrollback setting for launch push only" {
 
     var disabled_launch_row: u16 = 6;
     const disabled_reservation = try prepareStartupViewport(&disabled_shell, &metrics, &disabled_launch_row, 11, false);
-    disabled_shell.stdout_file.close(io_mod.getIo());
+    disabled_shell.outputFile().close(io_mod.getIo());
 
     var disabled_read = try tmp.dir.openFile(io_mod.getIo(), disabled_path, .{});
     defer disabled_read.close(io_mod.getIo());
@@ -1934,7 +1935,7 @@ test "shutdown cleanup erases from footer frame top after frame commit" {
 
     var metrics = Metrics{};
     emitShutdownCleanupAndResume(&shell, &metrics);
-    shell.stdout_file.close(io_mod.getIo());
+    shell.outputFile().close(io_mod.getIo());
 
     var read_file = try tmp.dir.openFile(io_mod.getIo(), out_path, .{});
     defer read_file.close(io_mod.getIo());
@@ -2275,7 +2276,7 @@ test "subagent manager lifecycle restores exact normal screen and cursor across 
         try leaveSubagentManagerScreen(&terminal, &shell, &metrics);
     }
     try writeLifecycleTerminalBytes(&shell, &metrics, "X");
-    shell.stdout_file.close(io_mod.getIo());
+    shell.outputFile().close(io_mod.getIo());
 
     var read_file = try tmp.dir.openFile(io_mod.getIo(), out_path, .{});
     defer read_file.close(io_mod.getIo());
@@ -2309,7 +2310,7 @@ test "terminal takeover leaves manager before entry and hands the alternate buff
     try handoffTerminalSessionToSubagentManager(&terminal, &shell, &metrics);
     try std.testing.expect(terminal.subagentManagerScreenActive());
     try leaveSubagentManagerScreen(&terminal, &shell, &metrics);
-    shell.stdout_file.close(io_mod.getIo());
+    shell.outputFile().close(io_mod.getIo());
 
     var read_file = try tmp.dir.openFile(
         io_mod.getIo(),
@@ -2365,7 +2366,7 @@ test "failed terminal takeover leave and manager handoff keep physical ownership
     );
     var leave_shell = TranscriptRuntime{ .stdout_file = leave_file };
     defer leave_shell.deinit(alloc);
-    leave_shell.stdout_file.close(io_mod.getIo());
+    leave_shell.outputFile().close(io_mod.getIo());
     var leave_terminal = TerminalState{
         .alternate_screen_owner = .terminal_session,
     };
@@ -2382,7 +2383,7 @@ test "failed terminal takeover leave and manager handoff keep physical ownership
     );
     var handoff_shell = TranscriptRuntime{ .stdout_file = handoff_file };
     defer handoff_shell.deinit(alloc);
-    handoff_shell.stdout_file.close(io_mod.getIo());
+    handoff_shell.outputFile().close(io_mod.getIo());
     var handoff_terminal = TerminalState{
         .alternate_screen_owner = .terminal_session,
     };

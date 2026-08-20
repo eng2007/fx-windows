@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const io_mod = @import("../shared/io.zig");
 const app_lifecycle = @import("../app/app_lifecycle.zig");
@@ -1522,8 +1523,8 @@ fn runPasteSetup(
 }
 
 fn setupTerminalAvailableDefault(_: ?*anyopaque) bool {
-    return std.c.isatty(std.posix.STDIN_FILENO) != 0 and
-        std.c.isatty(std.posix.STDERR_FILENO) != 0;
+    return compat.isatty(compat.stdinFd()) and
+        compat.isatty(compat.stderrFd());
 }
 
 fn readMaskedKeyDefault(
@@ -1542,7 +1543,7 @@ fn readMaskedKeyDefault(
 
     while (input.items.len < 8 * 1024) {
         var byte: [1]u8 = undefined;
-        if (try std.posix.read(std.posix.STDIN_FILENO, &byte) == 0) return error.SetupCancelled;
+        if (try compat.readFd(compat.stdinFd(), &byte) == 0) return error.SetupCancelled;
         switch (byte[0]) {
             '\r', '\n' => {
                 if (input.items.len == 0) continue;
@@ -1570,50 +1571,26 @@ fn readMaskedKeyDefault(
 }
 
 const MaskedKeyRawMode = struct {
-    original: std.posix.termios = undefined,
+    original: compat.Termios = undefined,
     active: bool = false,
 
     fn enable() !MaskedKeyRawMode {
-        if (std.c.isatty(std.posix.STDIN_FILENO) == 0 or
-            std.c.isatty(std.posix.STDERR_FILENO) == 0)
+        if (!compat.isatty(compat.stdinFd()) or
+            !compat.isatty(compat.stderrFd()))
         {
             return error.NotATerminal;
         }
 
         var self: MaskedKeyRawMode = .{};
-        self.original = try std.posix.tcgetattr(std.posix.STDIN_FILENO);
-        var raw = self.original;
-        raw.iflag.BRKINT = false;
-        raw.iflag.ICRNL = false;
-        raw.iflag.INPCK = false;
-        raw.iflag.ISTRIP = false;
-        raw.iflag.IXON = false;
-        raw.iflag.IXOFF = false;
-        raw.cflag.CSIZE = .CS8;
-        raw.lflag.ECHO = false;
-        raw.lflag.ICANON = false;
-        raw.lflag.IEXTEN = false;
-        raw.lflag.ISIG = false;
-        const vmin_idx = switch (builtin.os.tag) {
-            .linux => 6,
-            else => 16,
-        };
-        const vtime_idx = switch (builtin.os.tag) {
-            .linux => 5,
-            else => 17,
-        };
-        if (vmin_idx < raw.cc.len and vtime_idx < raw.cc.len) {
-            raw.cc[vmin_idx] = 1;
-            raw.cc[vtime_idx] = 0;
-        }
-        try std.posix.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, raw);
+        self.original = try compat.tcgetattr(compat.stdinFd());
+        try compat.enableRaw(compat.stdinFd());
         self.active = true;
         return self;
     }
 
     fn disable(self: *MaskedKeyRawMode) void {
         if (!self.active) return;
-        std.posix.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, self.original) catch {};
+        compat.tcsetattr(compat.stdinFd(), .FLUSH, self.original) catch {};
         self.active = false;
     }
 };
@@ -1743,23 +1720,23 @@ fn doctorSnapshotFromRuntime(snapshot: doctor_runtime.Snapshot) output_contracts
 
 fn writeRealStdout(_: ?*anyopaque, text: []const u8) !void {
     if (comptime builtin.os.tag != .windows) {
-        return writeFdAll(std.posix.STDOUT_FILENO, text);
+        return writeFdAll(compat.stdoutFd(), text);
     }
-    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
+    try compat.stdoutFile().writeStreamingAll(io_mod.getIo(), text);
 }
 
 fn writeRealStderr(_: ?*anyopaque, text: []const u8) !void {
     if (comptime builtin.os.tag != .windows) {
-        return writeFdAll(std.posix.STDERR_FILENO, text);
+        return writeFdAll(compat.stderrFd(), text);
     }
-    try std.Io.File.stderr().writeStreamingAll(io_mod.getIo(), text);
+    try compat.stderrFile().writeStreamingAll(io_mod.getIo(), text);
 }
 
 fn writeFdAll(fd: std.posix.fd_t, text: []const u8) !void {
     @setRuntimeSafety(false);
     var remaining = text;
     while (remaining.len > 0) {
-        const written = std.c.write(fd, remaining.ptr, remaining.len);
+        const written = compat.writeFdRaw(fd, remaining.ptr, remaining.len);
         if (written <= 0) return error.WriteFailed;
         remaining = remaining[@intCast(written)..];
     }

@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 
 var wrapped_vtable: std.Io.VTable = undefined;
@@ -60,9 +61,9 @@ fn process_spawn(
     defer _ = std.c.posix_spawn_file_actions_destroy(&actions);
 
     try add_cwd_action(&actions, options.cwd, arena);
-    try add_stdio_action(&actions, options.stdin, stdin_pipe, std.posix.STDIN_FILENO, true);
-    try add_stdio_action(&actions, options.stdout, stdout_pipe, std.posix.STDOUT_FILENO, false);
-    try add_stdio_action(&actions, options.stderr, stderr_pipe, std.posix.STDERR_FILENO, false);
+    try add_stdio_action(&actions, options.stdin, stdin_pipe, compat.stdinFd(), true);
+    try add_stdio_action(&actions, options.stdout, stdout_pipe, compat.stdoutFd(), false);
+    try add_stdio_action(&actions, options.stderr, stderr_pipe, compat.stderrFd(), false);
     if (progress_pipe) |pipe| {
         try add_inherit_or_dup(&actions, pipe[1], progress_fileno);
     }
@@ -549,7 +550,7 @@ test "Darwin spawn reports launch errors and preserves wait and kill" {
     });
     defer if (signaled.id != null) signaled.kill(io);
     switch (try signaled.wait(io)) {
-        .signal => |signal| try std.testing.expectEqual(std.posix.SIG.TERM, signal),
+        .signal => |signal| try std.testing.expectEqual(compat.Sig.TERM, signal),
         else => return error.UnexpectedTermination,
     }
 

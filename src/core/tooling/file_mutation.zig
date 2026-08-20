@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const diff_mod = @import("../output/diff.zig");
 const file_mutation_contract = @import("file_mutation_contract.zig");
@@ -1001,9 +1002,9 @@ fn validatePreimage(
             const expected_identity = prepared.policy_targets.items[0].expected_identity orelse
                 break :blk .stale;
             if (!identityEql(actual_identity, expected_identity)) break :blk .stale;
-            if (stat.permissions.toMode() & 0o222 == 0) break :blk .io_failure;
+            if (compat.filePermissionsToMode(stat.permissions) & 0o222 == 0) break :blk .io_failure;
             if (expected_permissions) |permissions| {
-                if (stat.permissions.toMode() != permissions.toMode()) break :blk .stale;
+                if (compat.filePermissionsToMode(stat.permissions) != compat.filePermissionsToMode(permissions)) break :blk .stale;
             }
 
             var hasher = std.crypto.hash.sha2.Sha256.init(.{});
@@ -3258,7 +3259,7 @@ test "apply preserves the existing destination mode" {
         defer file.close(std.testing.io);
         try file.setPermissions(
             std.testing.io,
-            std.Io.File.Permissions.fromMode(0o640),
+            compat.filePermissionsFromMode(0o640),
         );
     }
     var call_arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -3291,7 +3292,7 @@ test "apply preserves the existing destination mode" {
     );
     try std.testing.expectEqual(
         @as(std.posix.mode_t, 0o640),
-        stat.permissions.toMode() & 0o777,
+        compat.filePermissionsToMode(stat.permissions) & 0o777,
     );
 }
 

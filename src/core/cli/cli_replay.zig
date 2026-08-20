@@ -4,6 +4,7 @@
 //! the top-level CLI dispatch.
 
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
 const output_contracts = @import("../output/output_contracts.zig");
@@ -452,11 +453,11 @@ fn argsContainJson(args: []const [:0]const u8) bool {
 
 const ProcessOutput = struct {
     fn writeStdout(_: *@This(), text: []const u8) !void {
-        try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
+        try compat.stdoutFile().writeStreamingAll(io_mod.getIo(), text);
     }
 
     fn writeStderr(_: *@This(), text: []const u8) !void {
-        try std.Io.File.stderr().writeStreamingAll(io_mod.getIo(), text);
+        try compat.stderrFile().writeStreamingAll(io_mod.getIo(), text);
     }
 };
 

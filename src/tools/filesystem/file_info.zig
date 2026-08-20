@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const io_mod = @import("../../core/shared/io.zig");
 const pathing = @import("../../core/workspace/pathing.zig");
 const tool_dispatch = @import("../../core/tooling/tool_dispatch.zig");
@@ -262,7 +263,7 @@ fn writeTempFileWithMtime(alloc: Allocator, tmp: *std.testing.TmpDir, sub_path: 
 }
 
 fn setMode(path: []const u8, mode: std.posix.mode_t) !void {
-    try std.Io.Dir.cwd().setFilePermissions(io_mod.getIo(), path, std.Io.File.Permissions.fromMode(mode), .{});
+    try std.Io.Dir.cwd().setFilePermissions(io_mod.getIo(), path, compat.filePermissionsFromMode(mode), .{});
 }
 
 fn expectNoExtension(body: []const u8) !void {

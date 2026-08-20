@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const contracts = @import("contracts.zig");
 const protocol = @import("protocol.zig");
@@ -203,7 +204,7 @@ pub const Paths = struct {
             alloc,
             builtin.os.tag,
             home,
-            std.c.getuid(),
+            compat.getuid(),
         );
         var selection_owned = true;
         errdefer if (selection_owned) selection.deinit(alloc);
@@ -229,7 +230,7 @@ pub const Paths = struct {
         if (selection.uses_fallback) {
             transport_dir = try openRuntimeTransportDir(
                 selection.transport_root,
-                std.c.getuid(),
+                compat.getuid(),
             );
         }
         selection_owned = false;
@@ -290,7 +291,7 @@ fn openVerifiedPrivateRuntimeDir(
             parent.createDir(
                 zio,
                 name,
-                std.Io.File.Permissions.fromMode(0o700),
+                compat.filePermissionsFromMode(0o700),
             ) catch |create_err| switch (create_err) {
                 error.PathAlreadyExists => {},
                 else => return create_err,
@@ -362,7 +363,7 @@ fn validatePrivateRuntimeDir(
 ) !void {
     if (stat.kind != .directory) return error.RuntimeDirectoryUnsafe;
     if (owner_uid != uid) return error.RuntimeDirectoryOwnerMismatch;
-    if (stat.permissions.toMode() & 0o777 != 0o700) {
+    if (compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
         return error.PrivateStatePermissionsUnsupported;
     }
 }
@@ -457,7 +458,7 @@ fn runSupported(alloc: Allocator, config: Config) !void {
     debug_trace.logf(
         "terminal_host",
         "host listening pid={d} protocol={d}-{d}",
-        .{ std.c.getpid(), config.hello.range.minimum, config.hello.range.current },
+        .{ compat.getpid(), config.hello.range.minimum, config.hello.range.current },
     );
 
     while (!state.stopping.load(.acquire)) {
@@ -1182,7 +1183,7 @@ fn peerMatchesCurrentUser(handle: std.Io.net.Socket.Handle) bool {
             ) c_int;
         };
         if (Peer.getpeereid(handle, &peer_uid, &peer_gid) != 0) return false;
-        return peer_uid == std.c.getuid();
+        return peer_uid == compat.getuid();
     }
     if (comptime builtin.os.tag == .linux) {
         const UCred = extern struct {
@@ -1200,7 +1201,7 @@ fn peerMatchesCurrentUser(handle: std.Io.net.Socket.Handle) bool {
             &credentials_len,
         ) != 0) return false;
         return credentials_len == @sizeOf(UCred) and
-            credentials.uid == std.c.getuid();
+            credentials.uid == compat.getuid();
     }
     return false;
 }
@@ -1245,7 +1246,7 @@ fn peerProcessOwner(
     } else return error.TerminalHostUnsupported;
 
     var pid_buffer: [32]u8 = undefined;
-    const pid_text = try std.fmt.bufPrint(&pid_buffer, "{d}", .{pid});
+    const pid_text = try std.fmt.bufPrint(&pid_buffer, "{d}", .{compat.pidInt(pid)});
     const token = try process_provider.captureToken(
         alloc,
         pid_text,
@@ -1364,7 +1365,7 @@ fn verifyEndpointPermissions(host_dir: *io_mod.VerifiedDir) !void {
         .{ .follow_symlinks = false },
     );
     if (stat.kind != .unix_domain_socket or
-        stat.permissions.toMode() & 0o777 != 0o600)
+        compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600)
     {
         return error.PrivateEndpointPermissionsUnsupported;
     }
@@ -1623,32 +1624,32 @@ test "runtime transport directories reject symlinks non-private modes and foreig
     var private = try openVerifiedPrivateRuntimeDir(
         tmp.dir,
         "private",
-        std.c.getuid(),
+        compat.getuid(),
     );
     defer private.close();
     const private_stat = try private.dir.stat(std.testing.io);
     try std.testing.expectEqual(
         @as(std.posix.mode_t, 0o700),
-        private_stat.permissions.toMode() & 0o777,
+        compat.filePermissionsToMode(private_stat.permissions) & 0o777,
     );
     try std.testing.expectError(
         error.RuntimeDirectoryOwnerMismatch,
         validatePrivateRuntimeDir(
             private_stat,
-            std.c.getuid() + 1,
-            std.c.getuid(),
+            compat.getuid() + 1,
+            compat.getuid(),
         ),
     );
 
     try tmp.dir.createDir(
         std.testing.io,
         "public",
-        std.Io.File.Permissions.fromMode(0o755),
+        compat.filePermissionsFromMode(0o755),
     );
     try tmp.dir.setFilePermissions(
         std.testing.io,
         "public",
-        std.Io.File.Permissions.fromMode(0o755),
+        compat.filePermissionsFromMode(0o755),
         .{ .follow_symlinks = false },
     );
     const public_stat = try tmp.dir.statFile(
@@ -1658,11 +1659,11 @@ test "runtime transport directories reject symlinks non-private modes and foreig
     );
     try std.testing.expectEqual(
         @as(std.posix.mode_t, 0o755),
-        public_stat.permissions.toMode() & 0o777,
+        compat.filePermissionsToMode(public_stat.permissions) & 0o777,
     );
     try std.testing.expectError(
         error.PrivateStatePermissionsUnsupported,
-        openVerifiedPrivateRuntimeDir(tmp.dir, "public", std.c.getuid()),
+        openVerifiedPrivateRuntimeDir(tmp.dir, "public", compat.getuid()),
     );
 
     try tmp.dir.symLink(
@@ -1673,6 +1674,6 @@ test "runtime transport directories reject symlinks non-private modes and foreig
     );
     try std.testing.expectError(
         error.RuntimeDirectoryUnsafe,
-        openVerifiedPrivateRuntimeDir(tmp.dir, "linked", std.c.getuid()),
+        openVerifiedPrivateRuntimeDir(tmp.dir, "linked", compat.getuid()),
     );
 }

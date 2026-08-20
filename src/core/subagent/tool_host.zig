@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const approval_persistence = @import("approval_persistence.zig");
 const approval_registry = @import("approval_registry.zig");
@@ -2450,7 +2451,7 @@ const AlwaysBusyControlLock = struct {
 fn readIdentityProcessFd(fd: std.c.fd_t, bytes: []u8) !void {
     var offset: usize = 0;
     while (offset < bytes.len) {
-        const read_count = std.c.read(fd, bytes.ptr + offset, bytes.len - offset);
+        const read_count = compat.readFdRaw(fd, bytes.ptr + offset, bytes.len - offset);
         switch (std.c.errno(read_count)) {
             .SUCCESS => {
                 if (read_count == 0) return error.ProcessPipeFailed;
@@ -2465,7 +2466,7 @@ fn readIdentityProcessFd(fd: std.c.fd_t, bytes: []u8) !void {
 fn writeIdentityProcessFd(fd: std.c.fd_t, bytes: []const u8) !void {
     var offset: usize = 0;
     while (offset < bytes.len) {
-        const write_count = std.c.write(fd, bytes.ptr + offset, bytes.len - offset);
+        const write_count = compat.writeFdRaw(fd, bytes.ptr + offset, bytes.len - offset);
         switch (std.c.errno(write_count)) {
             .SUCCESS => offset += @intCast(write_count),
             .INTR => continue,

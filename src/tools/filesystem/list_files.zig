@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const io_mod = @import("../../core/shared/io.zig");
 const list_files_listing = @import("../../core/workspace/list_files_listing.zig");
@@ -243,7 +244,7 @@ fn isSymlinkPermissionError(err: anyerror) bool {
 }
 
 fn setMode(path: []const u8, mode: std.posix.mode_t) !void {
-    try std.Io.Dir.cwd().setFilePermissions(io_mod.getIo(), path, std.Io.File.Permissions.fromMode(mode), .{});
+    try std.Io.Dir.cwd().setFilePermissions(io_mod.getIo(), path, compat.filePermissionsFromMode(mode), .{});
 }
 
 fn restoreMode(path: []const u8, mode: std.posix.mode_t) void {
