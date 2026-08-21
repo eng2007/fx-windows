@@ -235,6 +235,51 @@ pub extern "kernel32" fn GetFinalPathNameByHandleW(
     dwFlags: DWORD,
 ) callconv(.winapi) DWORD;
 
+pub extern "kernel32" fn GetFullPathNameW(
+    lpFileName: LPCWSTR,
+    nBufferLength: DWORD,
+    lpBuffer: LPWSTR,
+    lpFilePart: ?*LPWSTR,
+) callconv(.winapi) DWORD;
+
+pub const OVERLAPPED = extern struct {
+    Internal: usize = 0,
+    InternalHigh: usize = 0,
+    Offset: u32 = 0,
+    OffsetHigh: u32 = 0,
+    hEvent: ?HANDLE = null,
+};
+
+pub extern "kernel32" fn CreateEventW(
+    lpEventAttributes: ?*anyopaque,
+    bManualReset: BOOL,
+    bInitialState: BOOL,
+    lpName: ?LPCWSTR,
+) callconv(.winapi) ?HANDLE;
+
+pub extern "kernel32" fn GetOverlappedResult(
+    hFile: HANDLE,
+    lpOverlapped: *OVERLAPPED,
+    lpNumberOfBytesTransferred: *DWORD,
+    bWait: BOOL,
+) callconv(.winapi) BOOL;
+
+pub fn overlappedIoCompleted(overlapped: *const OVERLAPPED) bool {
+    return overlapped.Internal != 0x8000_0000_0000_0000;
+}
+
+pub extern "kernel32" fn WideCharToMultiByte(
+    CodePage: UINT,
+    dwFlags: DWORD,
+    lpWideCharStr: [*]const u16,
+    cchWideChar: c_int,
+    lpMultiByteStr: [*]u8,
+    cbMultiByte: c_int,
+    lpDefaultChar: ?[*]const u8,
+    lpUsedDefaultChar: ?*BOOL,
+) callconv(.winapi) c_int;
+
+
 pub extern "ws2_32" fn WSAStartup(wVersionRequested: WORD, lpWSAData: *WSADATA) callconv(.winapi) c_int;
 pub extern "ws2_32" fn WSACleanup() callconv(.winapi) c_int;
 pub extern "ws2_32" fn WSAGetLastError() callconv(.winapi) c_int;

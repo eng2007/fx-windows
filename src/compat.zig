@@ -134,6 +134,36 @@ pub fn readFd(fd: fd_t, buf: []u8) !usize {
     }
 }
 
+pub fn readFileHandle(fd: fd_t, buf: []u8, offset: *u64) !usize {
+    if (comptime is_windows) {
+        if (buf.len == 0) return 0;
+        const event = win.CreateEventW(null, win.BOOL.fromBool(false), win.BOOL.fromBool(false), null);
+        if (event == null) return error.Unexpected;
+        defer _ = win.CloseHandle(event.?);
+        var overlapped: win.OVERLAPPED = .{
+            .Offset = @truncate(offset.*),
+            .OffsetHigh = @truncate(offset.* >> 32),
+            .hEvent = event,
+        };
+        var n: win.DWORD = 0;
+        const rc = win.ReadFile(fd, buf.ptr, @intCast(@min(buf.len, std.math.maxInt(win.DWORD))), &n, &overlapped);
+        if (!rc.toBool()) {
+            if (win.GetLastError() != 997) return error.Unexpected;
+            _ = win.WaitForSingleObject(event.?, win.INFINITE);
+            var transferred: win.DWORD = 0;
+            if (!win.GetOverlappedResult(fd, &overlapped, &transferred, win.BOOL.fromBool(true)).toBool()) {
+                if (win.GetLastError() == 38) return 0;
+                return error.Unexpected;
+            }
+            n = transferred;
+        }
+        offset.* += n;
+        return n;
+    } else {
+        return std.posix.read(fd, buf);
+    }
+}
+
 pub fn readFdRaw(fd: fd_t, ptr: [*]u8, len: usize) !usize {
     if (comptime is_windows) {
         if (len == 0) return 0;
@@ -778,22 +808,24 @@ pub fn addrBuildV6(storage: *SockaddrBuffer, port: u16, addr: [16]u8, scope_id: 
     }
 }
 
-pub fn dirPathFromHandle(handle: fd_t) ![]u8 {
+ pub fn dirPathFromHandle(handle: fd_t) ![]u8 {
     if (comptime is_windows) {
         var buf: [4096]u16 = undefined;
         const n = win.GetFinalPathNameByHandleW(handle, @ptrCast(&buf), buf.len, 0);
         if (n == 0 or n > buf.len) return error.FileNotFound;
-        var bytes: [4096 * 2]u8 = undefined;
-        var out_len: usize = 0;
-        for (buf[0..n]) |unit| {
-            bytes[out_len] = @truncate(unit & 0x7f);
-            out_len += 1;
-            if (unit >= 0x80) {
-                bytes[out_len] = @truncate(0x80 | ((unit >> 7) & 0x3f));
-                out_len += 1;
-            }
-        }
-        return std.heap.page_allocator.dupe(u8, bytes[0..out_len]);
+        var out: [4096 * 2]u8 = undefined;
+        const written = win.WideCharToMultiByte(
+            65001,
+            0,
+            buf[0..n].ptr,
+            @intCast(n),
+            @ptrCast(&out),
+            @intCast(out.len),
+            null,
+            null,
+        );
+        if (written == 0) return error.Unexpected;
+        return std.heap.page_allocator.dupe(u8, out[0..@intCast(written)]);
     } else {
         var fd_path_buf: [64:0]u8 = undefined;
         _ = std.fmt.bufPrintZ(&fd_path_buf, "/proc/self/fd/{d}", .{handle}) catch return error.FileNotFound;
@@ -803,3 +835,23 @@ pub fn dirPathFromHandle(handle: fd_t) ![]u8 {
         return std.heap.page_allocator.dupe(u8, link_buf[0..@intCast(rc)]);
     }
 }
+
+pub fn windowsFullPath(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
+    if (comptime is_windows) {
+        const path_w = try std.unicode.utf8ToUtf16LeAllocZ(std.heap.page_allocator, path);
+        defer std.heap.page_allocator.free(path_w);
+        var buf: [4096:0]u16 = undefined;
+        const n = win.GetFullPathNameW(path_w.ptr, buf.len, @ptrCast(&buf), null);
+        if (n == 0) return error.FileNotFound;
+        if (n > buf.len) return error.NameTooLong;
+        const resolved_w = buf[0..n];
+        return std.unicode.utf16LeToUtf8Alloc(alloc, resolved_w);
+    } else {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path_z = try std.fmt.bufPrintZ(&buf, "{s}", .{path});
+        var result_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const ptr = std.c.realpath(path_z, &result_buf) orelse return error.FileNotFound;
+        return alloc.dupe(u8, std.mem.sliceTo(ptr, 0));
+    }
+}
+

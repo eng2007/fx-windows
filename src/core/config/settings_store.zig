@@ -363,17 +363,19 @@ pub const Store = struct {
 
         if (mode == .writable) {
             durable_home.setPermissions(zio, compat.filePermissionsFromMode(0o700)) catch {
-                return error.PrivateStatePermissionsUnsupported;
+                if (!compat.is_windows) return error.PrivateStatePermissionsUnsupported;
             };
         }
-        const stat = try durable_home.stat(zio);
-        if (stat.kind != .directory) return error.DurablePathUnsafe;
-        const durable_mode = compat.filePermissionsToMode(stat.permissions) & 0o777;
-        if (mode == .writable and durable_mode != 0o700) {
-            return error.PrivateStatePermissionsUnsupported;
-        }
-        if (mode == .read_only and durableModeWritableByGroupOrOther(durable_mode)) {
-            return error.PrivateStatePermissionsUnsupported;
+        if (comptime !compat.is_windows) {
+            const stat = try durable_home.stat(zio);
+            if (stat.kind != .directory) return error.DurablePathUnsafe;
+            const durable_mode = compat.filePermissionsToMode(stat.permissions) & 0o777;
+            if (mode == .writable and durable_mode != 0o700) {
+                return error.PrivateStatePermissionsUnsupported;
+            }
+            if (mode == .read_only and durableModeWritableByGroupOrOther(durable_mode)) {
+                return error.PrivateStatePermissionsUnsupported;
+            }
         }
 
         return .{

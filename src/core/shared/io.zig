@@ -351,6 +351,19 @@ fn getenvFromLibc(key: []const u8) ?[]const u8 {
 }
 
 pub fn readFileToEnd(alloc: std.mem.Allocator, file: *std.Io.File, max_bytes: usize) ![]u8 {
+    if (comptime builtin.os.tag == .windows) {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(alloc);
+        var buf: [8192]u8 = undefined;
+        var offset: u64 = 0;
+        while (true) {
+            const n = try compat.readFileHandle(file.handle, &buf, &offset);
+            if (n == 0) break;
+            if (out.items.len + n > max_bytes) return error.StreamTooLong;
+            try out.appendSlice(alloc, buf[0..n]);
+        }
+        return out.toOwnedSlice(alloc);
+    }
     const zio = getIo();
     var read_buf: [8192]u8 = undefined;
     var r = file.reader(zio, &read_buf);
@@ -602,10 +615,11 @@ pub fn durableReplaceVerifiedWithOps(
     const final_stat = dir.dir.statFile(getIo(), name, .{ .follow_symlinks = false }) catch {
         return error.DurableReplacePostRenameFailed;
     };
-    if (final_stat.kind != .file or final_stat.nlink != 1 or
-        compat.filePermissionsToMode(final_stat.permissions) & 0o777 != 0o600)
-    {
-        return error.DurableReplacePostRenameFailed;
+    if (final_stat.kind != .file) return error.DurableReplacePostRenameFailed;
+    if (comptime builtin.os.tag != .windows) {
+        if (final_stat.nlink != 1 or compat.filePermissionsToMode(final_stat.permissions) & 0o777 != 0o600) {
+            return error.DurableReplacePostRenameFailed;
+        }
     }
     ops.sync_dir(ops.ctx, dir.dir) catch return error.DurableReplacePostRenameFailed;
 }
@@ -794,11 +808,7 @@ pub fn makeDirRecursive(path: []const u8) !void {
 
 pub fn realpathAlloc(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
     if (comptime builtin.os.tag == .windows) {
-        std.Io.Dir.cwd().access(getIo(), path, .{}) catch |err| switch (err) {
-            error.FileNotFound => return error.FileNotFound,
-            else => {},
-        };
-        return std.fs.path.resolve(alloc, &.{path});
+        return compat.windowsFullPath(alloc, path);
     }
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const path_z = try std.fmt.bufPrintZ(&buf, "{s}", .{path});
@@ -833,8 +843,9 @@ pub fn dirRealpathAlloc(alloc: std.mem.Allocator, dir: std.Io.Dir, sub_path: []c
     } else if (comptime builtin.os.tag == .windows) {
         const dir_path = try compat.dirPathFromHandle(dir.handle);
         defer std.heap.page_allocator.free(dir_path);
-        if (sub_path.len == 0) return alloc.dupe(u8, dir_path);
-        return std.fs.path.join(alloc, &.{ dir_path, sub_path });
+        if (sub_path.len == 0 or std.mem.eql(u8, sub_path, ".")) return alloc.dupe(u8, dir_path);
+        const joined = try std.fmt.allocPrint(alloc, "{s}\\{s}", .{ dir_path, sub_path });
+        return joined;
     } else if (comptime builtin.os.tag == .wasi) {
         if (std.fs.path.isAbsolute(sub_path)) return alloc.dupe(u8, sub_path);
         return std.fs.path.resolve(alloc, &.{sub_path});
