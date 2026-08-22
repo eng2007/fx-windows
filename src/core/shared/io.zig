@@ -370,6 +370,24 @@ pub fn readFileToEnd(alloc: std.mem.Allocator, file: *std.Io.File, max_bytes: us
     return r.interface.allocRemaining(alloc, std.Io.Limit.limited(max_bytes));
 }
 
+/// Reads up to `buffer.len` bytes at `offset`, returning fewer bytes at EOF.
+/// On Windows, `std.Io.Threaded` may open no-follow files with asynchronous
+/// handles. Its positional read path assumes synchronous handles, so use the
+/// explicit OVERLAPPED implementation from the compatibility layer instead.
+pub fn readFilePositionalAll(file: *std.Io.File, buffer: []u8, offset: u64) !usize {
+    if (comptime builtin.os.tag == .windows) {
+        var read_offset = offset;
+        var total: usize = 0;
+        while (total < buffer.len) {
+            const read = try compat.readFileHandle(file.handle, buffer[total..], &read_offset);
+            if (read == 0) break;
+            total += read;
+        }
+        return total;
+    }
+    return file.readPositionalAll(getIo(), buffer, offset);
+}
+
 pub fn readFileToEndZ(alloc: std.mem.Allocator, file: *std.Io.File, max_bytes: usize) ![:0]u8 {
     const data = try readFileToEnd(alloc, file, max_bytes);
     errdefer alloc.free(data);
