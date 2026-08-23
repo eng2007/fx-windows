@@ -172,6 +172,8 @@ pub const WSAENOMEM: c_int = 8;
 pub extern "kernel32" fn GetStdHandle(nStdHandle: DWORD) callconv(.winapi) HANDLE;
 pub extern "kernel32" fn GetConsoleMode(hConsoleHandle: HANDLE, lpMode: *DWORD) callconv(.winapi) BOOL;
 pub extern "kernel32" fn SetConsoleMode(hConsoleHandle: HANDLE, dwMode: DWORD) callconv(.winapi) BOOL;
+pub extern "kernel32" fn SetConsoleCP(wCodePageID: UINT) callconv(.winapi) BOOL;
+pub extern "kernel32" fn SetConsoleOutputCP(wCodePageID: UINT) callconv(.winapi) BOOL;
 pub extern "kernel32" fn ReadFile(
     hFile: HANDLE,
     lpBuffer: [*]u8,
@@ -278,7 +280,6 @@ pub extern "kernel32" fn WideCharToMultiByte(
     lpDefaultChar: ?[*]const u8,
     lpUsedDefaultChar: ?*BOOL,
 ) callconv(.winapi) c_int;
-
 
 pub extern "ws2_32" fn WSAStartup(wVersionRequested: WORD, lpWSAData: *WSADATA) callconv(.winapi) c_int;
 pub extern "ws2_32" fn WSACleanup() callconv(.winapi) c_int;

@@ -116,6 +116,18 @@ pub fn isatty(fd: fd_t) bool {
     }
 }
 
+/// Switches an attached Windows Console to UTF-8 so raw UTF-8 terminal output
+/// (including box-drawing characters) is not decoded through an OEM code page.
+/// Redirection is intentionally left untouched.
+pub fn enableUtf8Console() void {
+    if (comptime is_windows) {
+        const stdout = stdoutFd();
+        if (isatty(stdout)) _ = win.SetConsoleOutputCP(65001);
+        const stdin = stdinFd();
+        if (isatty(stdin)) _ = win.SetConsoleCP(65001);
+    }
+}
+
 pub fn readFd(fd: fd_t, buf: []u8) !usize {
     if (comptime is_windows) {
         if (buf.len == 0) return 0;
@@ -808,7 +820,7 @@ pub fn addrBuildV6(storage: *SockaddrBuffer, port: u16, addr: [16]u8, scope_id: 
     }
 }
 
- pub fn dirPathFromHandle(handle: fd_t) ![]u8 {
+pub fn dirPathFromHandle(handle: fd_t) ![]u8 {
     if (comptime is_windows) {
         var buf: [4096]u16 = undefined;
         const n = win.GetFinalPathNameByHandleW(handle, @ptrCast(&buf), buf.len, 0);
@@ -854,4 +866,3 @@ pub fn windowsFullPath(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
         return alloc.dupe(u8, std.mem.sliceTo(ptr, 0));
     }
 }
-

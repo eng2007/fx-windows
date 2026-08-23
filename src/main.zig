@@ -2943,6 +2943,7 @@ fn runNonBenchmark(raw_args: []const [*:0]const u8, raw_env: RawEnviron, cli_arg
             defer owned_launch.deinit(alloc);
             defer debug_trace.shutdown();
 
+            compat.enableUtf8Console();
             const outcome = try app_entry_runtime.runInteractive(App, alloc, &owned_launch);
             switch (outcome) {
                 .returned => return,
