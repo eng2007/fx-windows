@@ -1399,17 +1399,15 @@ fn verifyAndReadPreimage(
         return .{ .semantic_failure = identity_changed_message };
     }
 
-    var read_buf: [8192]u8 = undefined;
-    var reader = file.reader(zio, &read_buf);
-    const content = reader.interface.allocRemaining(
+    const content = io_mod.readFileToEnd(
         alloc,
-        .limited(max_content_bytes + 1),
+        &file,
+        max_content_bytes + 1,
     ) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.StreamTooLong => return .{ .semantic_failure = "file mutation preparation failed: preimage exceeds the 4 MiB preparation limit" },
-        error.ReadFailed => {
-            const root = reader.err orelse return error.Unexpected;
-            if (operationalError(root)) |operational| return operational;
+        else => {
+            if (operationalError(err)) |operational| return operational;
             return .{ .semantic_failure = "file mutation preparation failed: unable to read the approved preimage" };
         },
     };

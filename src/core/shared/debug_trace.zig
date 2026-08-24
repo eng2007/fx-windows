@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const io_mod = @import("io.zig");
 const profile_paths = @import("profile_paths.zig");
 
@@ -374,11 +375,19 @@ fn writeLine(line: []const u8) void {
 fn appendLineToFile(zio: std.Io, path: []const u8, line: []const u8) void {
     var file = std.Io.Dir.createFileAbsolute(zio, path, .{
         .truncate = false,
-        .lock = .exclusive,
+        .lock = if (comptime @import("builtin").os.tag == .windows) .none else .exclusive,
     }) catch return;
     defer file.close(zio);
-    _ = std.c.lseek(file.handle, 0, std.posix.SEEK.END);
-    file.writeStreamingAll(zio, line) catch {};
+    if (comptime @import("builtin").os.tag == .windows) {
+        const locked = compat.tryExclusiveFileLock(file.handle) catch return;
+        if (!locked) return;
+        defer compat.unlockExclusiveFile(file.handle);
+        const end_offset = compat.fileEndOffset(file.handle) catch return;
+        io_mod.writeFilePositionalAll(&file, line, end_offset) catch {};
+    } else {
+        _ = std.c.lseek(file.handle, 0, std.posix.SEEK.END);
+        file.writeStreamingAll(zio, line) catch {};
+    }
 }
 
 fn loadOptionsFromEnv(alloc: Allocator, workspace_root: []const u8) !Options {

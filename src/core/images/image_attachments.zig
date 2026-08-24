@@ -928,10 +928,25 @@ fn validateSnapshotPathComponent(component: []const u8) !void {
     }
 }
 
-fn openDirectoryNoFollow(path: []const u8) !std.Io.Dir {
-    if (!std.fs.path.isAbsolute(path)) return error.ImageSnapshotPathUnsafe;
+fn snapshotPathForStdIo(path: []const u8) []const u8 {
+    if (comptime builtin.os.tag == .windows) {
+        if (path.len >= 7 and
+            std.mem.startsWith(u8, path, "\\\\?\\") and
+            std.ascii.isAlphabetic(path[4]) and
+            path[5] == ':' and
+            (path[6] == '\\' or path[6] == '/'))
+        {
+            return path[4..];
+        }
+    }
+    return path;
+}
 
-    var components = std.fs.path.componentIterator(path);
+fn openDirectoryNoFollow(path: []const u8) !std.Io.Dir {
+    const io_path = snapshotPathForStdIo(path);
+    if (!std.fs.path.isAbsolute(io_path)) return error.ImageSnapshotPathUnsafe;
+
+    var components = std.fs.path.componentIterator(io_path);
     const root = components.root() orelse return error.ImageSnapshotPathUnsafe;
     var dir = std.Io.Dir.openDirAbsolute(io_mod.getIo(), root, .{
         .follow_symlinks = false,
@@ -958,9 +973,10 @@ const snapshot_dir_open_options: std.Io.Dir.OpenOptions = .{
 };
 
 fn openOrCreateSnapshotDirectoryNoFollow(path: []const u8) !std.Io.Dir {
-    if (!std.fs.path.isAbsolute(path)) return error.ImageSnapshotPathUnsafe;
-    const parent_path = std.fs.path.dirname(path) orelse return error.ImageSnapshotPathUnsafe;
-    const name = std.fs.path.basename(path);
+    const io_path = snapshotPathForStdIo(path);
+    if (!std.fs.path.isAbsolute(io_path)) return error.ImageSnapshotPathUnsafe;
+    const parent_path = std.fs.path.dirname(io_path) orelse return error.ImageSnapshotPathUnsafe;
+    const name = std.fs.path.basename(io_path);
     try validateSnapshotPathComponent(name);
 
     var parent = try openDirectoryNoFollow(parent_path);
@@ -1025,12 +1041,11 @@ pub fn loadVerifiedSnapshot(
     var bytes: std.ArrayList(u8) = .empty;
     errdefer bytes.deinit(alloc);
     try bytes.ensureTotalCapacity(alloc, size);
-    var read_buf: [8192]u8 = undefined;
-    var reader = file.readerStreaming(io_mod.getIo(), &read_buf);
     var transfer_buf: [transfer_buffer_bytes]u8 = undefined;
+    var read_offset: u64 = 0;
     while (true) {
         try budget.check();
-        const n = try reader.interface.readSliceShort(&transfer_buf);
+        const n = try compat.readFileHandle(file.handle, &transfer_buf, &read_offset);
         if (n == 0) break;
         if (n > max_image_bytes - bytes.items.len) return error.ImageTooLarge;
         try bytes.appendSlice(alloc, transfer_buf[0..n]);
@@ -1799,6 +1814,10 @@ fn normalizePathInput(alloc: std.mem.Allocator, input: []const u8) ![]u8 {
     var i: usize = 0;
     while (i < slice.len) : (i += 1) {
         if (slice[i] == '\\' and i + 1 < slice.len) {
+            if (comptime builtin.os.tag == .windows) {
+                try out.writer.writeByte(slice[i]);
+                continue;
+            }
             i += 1;
             try out.writer.writeByte(slice[i]);
             continue;
@@ -2411,6 +2430,17 @@ test "normalizePathInput unescapes finder style spaces" {
     const normalized = try normalizePathInput(std.testing.allocator, "/Users/me/CleanShot\\ 2026-04-08\\ at\\ 12.16.27.png");
     defer std.testing.allocator.free(normalized);
     try std.testing.expectEqualStrings("/Users/me/CleanShot 2026-04-08 at 12.16.27.png", normalized);
+}
+
+test "normalizePathInput preserves Windows path separators" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+
+    const normalized = try normalizePathInput(
+        std.testing.allocator,
+        "C:\\Users\\example\\image.png",
+    );
+    defer std.testing.allocator.free(normalized);
+    try std.testing.expectEqualStrings("C:\\Users\\example\\image.png", normalized);
 }
 
 test "extractInlineImageAttachments replaces supported paths with matching placeholders" {

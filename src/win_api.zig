@@ -41,6 +41,8 @@ pub const INFINITE: DWORD = std.math.maxInt(DWORD);
 
 pub const FILE_TYPE_CHAR: DWORD = 0x0002;
 pub const FILE_TYPE_PIPE: DWORD = 0x0003;
+pub const FILE_BEGIN: DWORD = 0;
+pub const FILE_END: DWORD = 2;
 
 pub const HANDLE_FLAG_INHERIT: DWORD = 0x0001;
 pub const LOCKFILE_FAIL_IMMEDIATELY: DWORD = 0x0000_0001;
@@ -189,6 +191,12 @@ pub extern "kernel32" fn WriteFile(
     nNumberOfBytesToWrite: DWORD,
     lpNumberOfBytesWritten: ?*DWORD,
     lpOverlapped: ?*anyopaque,
+) callconv(.winapi) BOOL;
+pub extern "kernel32" fn SetFilePointerEx(
+    hFile: HANDLE,
+    liDistanceToMove: i64,
+    lpNewFilePointer: ?*i64,
+    dwMoveMethod: DWORD,
 ) callconv(.winapi) BOOL;
 pub extern "kernel32" fn FlushFileBuffers(hFile: HANDLE) callconv(.winapi) BOOL;
 pub extern "kernel32" fn CreatePipe(

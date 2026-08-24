@@ -5,88 +5,97 @@
 - Repository: `C:\Users\n100\Desktop\GutHub\fx-windows`
 - Branch: `main`
 - Remote: `origin` (`eng2007/fx-windows`)
-- Parent commit before this checkpoint: `0b5a08b3dd8568bb7c8ee04948e6c53a7e529dc6`
-- `git stash list` is currently empty. The stash referenced by the older handoff is no longer present.
-- Zig 0.16.0 is installed system-wide at `C:\Users\n100\AppData\Local\Programs\Zig\zig-x86_64-windows-0.16.0\zig.exe` and is on the user PATH.
-- `zig-out/bin/fx.exe` is intentionally unignored and committed for this Windows fork. Other generated Zig output remains ignored.
-- User-local state under `~/.fx/` is not committed.
+- Parent commit at the start of this checkpoint: `8ae497db6818b6807154addd88af28992051dfe1`
+- Zig 0.16.0 is installed machine-wide through Winget. The working executable is `C:\Program Files\WinGet\Links\zig.exe`; it targets the complete package under `C:\Program Files\WinGet\Packages\zig.zig_Microsoft.Winget.Source_8wekyb3d8bbwe\zig-x86_64-windows-0.16.0\`.
+- The older manual `C:\Program Files\Zig\zig.exe` installation is incomplete because its `lib/compiler/test_runner.zig` is missing. Do not use it.
+- `zig-out/bin/fx.exe` remains intentionally tracked in this Windows fork.
+- `graphify-out/` is generated, untracked, and intentionally excluded from this commit.
+- Full CI has not run. The Windows port must not be described as ready or complete.
 
-## Fixed in this checkpoint
+## Work completed in this checkpoint
 
-### Windows persistence and startup
+### Platform-aware test sinks and Windows handle I/O
 
-- `HOME` lookup falls back to `USERPROFILE` on Windows, so fx consistently finds `~/.fx/auth.json` and profile state.
-- Windows file reads, writes, sync, and locks use the compatibility layer instead of Zig 0.16 positional I/O paths that can panic on asynchronous handles with `PENDING => unreachable`.
-- Session summaries, prompt history, profile usage, migration, replay, command artifacts, and settings persistence use the Windows-safe I/O helpers where required.
-- POSIX-only permission changes are skipped on Windows while durable writes and Windows file locking remain active.
-- The post-login crash in settings persistence was fixed. It previously occurred after OAuth credentials were saved but before the Vercel team picker completed.
+- Added `io_mod.openNullDevice` and replaced direct `/dev/null` opens in `src/main.zig` and transcript runtime tests.
+- Windows null opens use `\\.\NUL`.
+- `compat.readFileHandle` now treats immediate and pending `ERROR_HANDLE_EOF` as EOF.
+- POSIX `readFileHandle` now advances the supplied offset for consistent semantics.
+- Added synchronous-handle fallback for Windows positional writes and a Windows file-end offset helper.
+- ACP capture tests that previously failed through `readFileToEnd` now pass.
 
-### Vercel authentication
+### File URI and Windows path normalization
 
-- The existing OAuth session was valid, but its `team_id` and `team_slug` were empty because the earlier post-login crash interrupted the team-selection stage.
-- `fx teams` successfully queried `https://api.vercel.com/v2/teams` and saved the only available team: `eng2007`.
-- The same OAuth token returned HTTP 401 without the AI Gateway team header and worked after the team was saved.
-- `zai/glm-5.2` now completes authenticated requests. Temporary provider HTTP 503 responses recovered through the existing retry path.
+- ACP local resource parsing accepts canonical Windows `file:///C:/...` paths and still rejects remote hosts, query strings, fragments, NUL bytes, relative targets, and parent traversal through either slash style.
+- The ACP resource test now emits valid JSON instead of interpolating raw Windows backslashes into a JSON string.
+- `compat.dirPathFromHandle` strips Win32 `\\?\` drive prefixes and converts `\\?\UNC\...` to ordinary UNC paths before returning them to the application.
+- Image path normalization preserves Windows backslash separators instead of treating every backslash as a shell escape.
 
-### Windows captured commands
+### Images, snapshots, and composer history
 
-- The terminal shell resolver now recognizes `cmd.exe` and obtains it from `COMSPEC`, with `C:\Windows\System32\cmd.exe` as the Windows fallback.
-- Clean captured commands use `cmd.exe /D /S /C`; user-profile commands use `cmd.exe /S /C`.
-- `terminal.exec` can now run captured commands on Windows through the existing command runner and permission system.
-- Durable interactive terminal sessions are still not implemented for Windows; `terminal` actions such as `start` can still return `unsupported_host`.
+- Snapshot directory walking accepts normalized Windows drive paths and tolerates local extended drive paths at the boundary.
+- Verified snapshot reads use the compatibility handle reader instead of Zig 0.16 `File.reader`, which can panic on overlapped Windows handles.
+- Absolute Windows image paths are promoted correctly.
+- Image prompts can be submitted, recalled from composer history, cloned to a fresh snapshot, and resubmitted with skill provenance.
+- Tests no longer derive a snapshot parent with a hardcoded `/` separator.
 
-### Command replay
+### Permission-first file mutations on Windows
 
-- `SessionChildStore.ManagedFile.readRange` and `readRangeInto` now use the Windows-safe positional read wrapper.
-- This removes the fatal panic encountered while canonicalizing a saved command replay.
+- The bounded file mutation resolver now starts from the native filesystem root (`C:\`, UNC root, or `/`) instead of always opening `/`.
+- It uses the native component iterator, preserves the root while processing `..`, handles both Windows separators, and restarts absolute symlink/reparse targets from their own root.
+- Permission proof validation recognizes a native root ending rather than assuming the root length is one byte.
+- Existing-file preimages use `io_mod.readFileToEnd`, avoiding Zig 0.16 positional-reader panics on Windows overlapped handles.
+- The ACP automatic external-file mutation test now passes for both a missing target and an existing target without bypassing the permission system.
 
-### Windows test compilation
+### Debug trace append semantics
 
-- The earlier 52 compile errors in POSIX-only test paths have been eliminated with platform guards or Windows-compatible implementations.
-- Debug builds retain frame pointers, unwind tables, and error tracing. Release settings are unchanged.
+- Windows trace appends no longer use POSIX `lseek` on a Win32 handle.
+- Trace files are locked through the Windows compatibility lock, their end offset is obtained with `SetFilePointerEx`, and lines are appended with positional writes.
+- The stale-paste trace regression now preserves all emitted lines and passes.
 
-## Verification performed
+## Focused verification performed
 
-All commands used the freshly built `./zig-out/bin/fx.exe` from this checkout.
+All focused tests used Zig 0.16.0 from `C:\Program Files\WinGet\Links\zig.exe`.
 
-1. `zig build -Doptimize=Debug --summary all` succeeds for the current source tree.
-2. `zig fmt --check` succeeds for the files changed in the latest shell and replay fixes.
-3. `git diff --check` succeeds.
-4. Focused Windows shell resolver test passes: 13/13.
-5. Focused Windows `cmd.exe` execution test passes: 13/13.
-6. Focused command replay regression test passes: 13/13.
-7. The previously failing ACP default-user command permission test passes: 13/13.
-8. A live `zai/glm-5.2` request returned `OK` with the saved `eng2007` team.
-9. A live terminal happy path ran `cmd /c echo FINAL_WINDOWS_OK` and returned exit code 0, 18 stdout bytes, and no stderr.
-10. The terminal verification used `FX_PERMISSION_MODE=yolo` only in that process. It did not change saved permission settings.
-11. Resuming the exact saved session after a command tool call restored the prior output `WINDOWS_REPLAY_OK` without a panic.
-12. A stale hidden `fx.exe` process from the earlier closing-window failure was found and stopped. It had been holding `zig-out/bin/fx.exe` open and blocking rebuilds.
+- `session reset traces and clears active paste state`: 16/16 passed.
+- `ACP stream adapter strips ANSI`: 14/14 passed.
+- `parsePromptInput preserves resource text and accepts only local absolute file targets`: 13/13 passed.
+- `normalizePathInput preserves Windows path separators`: 13/13 passed.
+- `app_input_runtime submits an absolute image path instead of treating it as a command`: 13/13 passed.
+- `app_input_runtime recalled image and skill resubmit with fresh provenance`: 13/13 passed.
+- `ACP auto mode automatic review allows or asks prepared external file mutation`: 14/14 passed.
+- `app_input_runtime rejected second image keeps the first pending image and its snapshot`: 13/13 passed.
+- `app_input_runtime new paste traces and clears stale inactive state`: 15/15 passed.
+- `zig fmt` was run on every changed Zig file.
+- `git diff --check` passed before writing this handoff.
 
-## Full test status
+## Full Windows test status
 
-`zig build test -Doptimize=Debug --summary all` now compiles the main test binary on Windows. It is not yet clean at runtime.
+- A freshly compiled direct runner contained 8448 tests.
+- Before the latest fixes, it reached test 665 and then panicked in `app_input_runtime rejected second image keeps the first pending image and its snapshot` because the test searched only for `/` in a Windows path.
+- Nonfatal failures seen before that fatal boundary were:
+  - ACP external file mutation expected `.once` but received `.policy_denied` due `bad_path_name` from the POSIX-only bounded resolver.
+  - stale-paste trace expectations failed because Windows trace appends produced an empty or overwritten file.
+- All three failures above now pass as focused regressions.
+- A new full run was started after those fixes but was interrupted by the user during compilation. Its three remaining Zig processes were explicitly stopped before this checkpoint commit.
+- Therefore the suite has not yet been rerun beyond test 665, and additional POSIX assumptions may remain.
+- `zig build test` sometimes leaves its Windows `--listen=-` wrapper waiting after the test process exits. When that happens, stop only the stale wrapper and run the newly built `.zig-cache\o\<hash>\test.exe` directly to see named failures.
 
-The direct runner exposed several remaining Windows assumptions before reaching the command replay panic that was fixed in this checkpoint:
+## Remaining work
 
-- Tests in `src/main.zig` open `/dev/null` directly.
-- An ACP local resource test has Unix-oriented file URI expectations.
-- Several ACP capture tests still reach `error.Unexpected` through the Windows handle-read compatibility path and need focused reproduction.
-- Some render and shell tests spawn Unix-oriented helper commands or expect a login shell that exists on Linux and macOS.
-- The full runner has not been rerun to its next fatal boundary after the command replay fix.
+1. Rebuild the full Debug test executable and run it directly past test 665.
+2. Fix the next fatal boundary, then address every nonfatal Windows expectation failure with focused regressions.
+3. Audit remaining Unix command, login-shell, URI, separator, `/tmp`, and reparse-point assumptions exposed after test 665.
+4. Run `zig fmt --check src/`, focused tests, and a fresh `zig build`.
+5. Exercise the affected happy paths with `./zig-out/bin/fx.exe`; do not use `fx` from `PATH`.
+6. Create a non-main feature branch, push a clean checkpoint, open a draft PR with `type: bug`, and run Full CI for the exact commit on all required Linux and macOS runners.
+7. Run the final ship gate only after exact-commit Full CI passes. Do not mark the PR ready before it reports `SHIP`.
 
-## Known remaining work
+## Open question
 
-- Rerun the full Windows Zig test executable and fix the next fatal runtime boundary, then work through the nonfatal Windows expectation failures.
-- Replace `/dev/null` test sinks with a platform-aware null device helper.
-- Reproduce the ACP captured-file `error.Unexpected` failure with a focused Windows test and correct the compatibility read semantics.
-- Decide whether durable interactive terminal sessions need a Windows ConPTY implementation. Captured `terminal.exec` works, but hosted terminal sessions remain unsupported.
-- Investigate the nonfatal external OpenCode reparse-point skill-discovery notice separately.
-- Full CI has not run for this checkpoint. Do not report the port as ready until the exact pushed commit passes all required Linux and macOS Full CI jobs.
+Graphify detected 784 repository files, which exceeds its 500-file threshold. Semantic graph extraction is paused until the user chooses a narrower scope. The suggested first scope was `src` or `tests`; `graphify-out/` must remain out of commits.
 
-## Suggested continuation
+## Suggested first command
 
-1. Run the full test binary directly so individual test names and failures remain visible.
-2. Fix the first fatal Windows runtime failure and add a focused regression test.
-3. Run the focused test, build `./zig-out/bin/fx.exe`, and exercise the affected path with the real binary.
-4. Repeat until the Windows suite reaches completion.
-5. Push a clean checkpoint to a non-main feature branch, open a draft PR, and require Full CI for the exact commit before declaring the port ready.
+```powershell
+& 'C:\Program Files\WinGet\Links\zig.exe' build test -Doptimize=Debug --summary all
+```

@@ -954,14 +954,27 @@ fn localFileTargetPath(alloc: Allocator, uri_text: []const u8) Allocator.Error!?
         write_index += 1;
     }
     const decoded_path = decoded_storage[0..write_index];
-    if (!std.fs.path.isAbsolute(decoded_path)) return null;
+    const platform_path = if (comptime std_builtin.os.tag == .windows)
+        if (decoded_path.len >= 3 and
+            decoded_path[0] == '/' and
+            std.ascii.isAlphabetic(decoded_path[1]) and
+            decoded_path[2] == ':')
+            decoded_path[1..]
+        else
+            decoded_path
+    else
+        decoded_path;
+    if (!std.fs.path.isAbsolute(platform_path)) return null;
 
-    var components = std.mem.splitScalar(u8, decoded_path, '/');
-    while (components.next()) |component| {
-        if (std.mem.eql(u8, component, "..")) return null;
+    var component_start: usize = 0;
+    for (platform_path, 0..) |byte, index| {
+        if (byte != '/' and byte != '\\') continue;
+        if (std.mem.eql(u8, platform_path[component_start..index], "..")) return null;
+        component_start = index + 1;
     }
+    if (std.mem.eql(u8, platform_path[component_start..], "..")) return null;
 
-    return io_mod.realpathAlloc(alloc, decoded_path) catch |err| switch (err) {
+    return io_mod.realpathAlloc(alloc, platform_path) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => null,
     };
@@ -2801,23 +2814,34 @@ test "parsePromptInput preserves resource text and accepts only local absolute f
     try tmp.dir.createDirPath(std.testing.io, "Fx Project/src");
     var file = try tmp.dir.createFile(std.testing.io, "Fx Project/src/main.zig", .{});
     file.close(std.testing.io);
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
     const expected_path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "Fx Project/src/main.zig");
     defer alloc.free(expected_path);
-    const local_uri = try std.fmt.allocPrint(alloc, "file://{s}/Fx%20Project/src/main.zig", .{root});
-    defer alloc.free(local_uri);
+    const uri_path = if (comptime std_builtin.os.tag == .windows)
+        if (std.mem.startsWith(u8, expected_path, "\\\\?\\")) expected_path[4..] else expected_path
+    else
+        expected_path;
+    const expected_canonical_path = try io_mod.realpathAlloc(alloc, uri_path);
+    defer alloc.free(expected_canonical_path);
+    var local_uri_output: std.Io.Writer.Allocating = .init(alloc);
+    defer local_uri_output.deinit();
+    try local_uri_output.writer.writeAll("file://");
+    if (comptime std_builtin.os.tag == .windows) try local_uri_output.writer.writeByte('/');
+    for (uri_path) |byte| switch (byte) {
+        '\\' => try local_uri_output.writer.writeByte('/'),
+        ' ' => try local_uri_output.writer.writeAll("%20"),
+        else => try local_uri_output.writer.writeByte(byte),
+    };
+    const local_uri = local_uri_output.written();
     const remote_uri = "https://example.test/reference.txt";
-    const params = try std.fmt.allocPrint(
-        alloc,
-        "{{\"sessionId\":\"s1\",\"prompt\":[" ++
-            "{{\"type\":\"resource\",\"resource\":{{\"uri\":\"{s}\",\"text\":\"local body\"}}}}," ++
-            "{{\"type\":\"resource\",\"resource\":{{\"uri\":\"{s}\",\"text\":\"remote body\"}}}}]}}",
-        .{ local_uri, remote_uri },
-    );
-    defer alloc.free(params);
+    var params_output: std.Io.Writer.Allocating = .init(alloc);
+    defer params_output.deinit();
+    try params_output.writer.writeAll("{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"resource\",\"resource\":{\"uri\":");
+    try jsonrpc.writeJsonStr(local_uri, &params_output.writer);
+    try params_output.writer.writeAll(",\"text\":\"local body\"}},{\"type\":\"resource\",\"resource\":{\"uri\":");
+    try jsonrpc.writeJsonStr(remote_uri, &params_output.writer);
+    try params_output.writer.writeAll(",\"text\":\"remote body\"}}]}");
 
-    var parsed = try parsePromptInput(alloc, params);
+    var parsed = try parsePromptInput(alloc, params_output.written());
     defer parsed.deinit(alloc);
 
     const expected_text = try std.fmt.allocPrint(
@@ -2832,7 +2856,7 @@ test "parsePromptInput preserves resource text and accepts only local absolute f
     );
     try std.testing.expectEqual(@as(usize, 1), parsed.targets.len);
     try std.testing.expectEqual(context_contract.TargetKind.file, parsed.targets[0].kind);
-    try std.testing.expectEqualStrings(expected_path, parsed.targets[0].path);
+    try std.testing.expectEqualStrings(expected_canonical_path, parsed.targets[0].path);
     try std.testing.expectEqual(@as(usize, 1), parsed.omissions.len);
     try std.testing.expectEqualStrings(remote_uri, parsed.omissions[0].source);
     try std.testing.expectEqual(context_contract.OmissionReason.unsafe_target, parsed.omissions[0].reason);
@@ -4016,11 +4040,12 @@ test "ACP auto mode automatic review allows or asks prepared external file mutat
     };
 
     const target_path = try std.fs.path.join(arena, &.{ external, "desktop-test.txt" });
-    const arguments_json = try std.fmt.allocPrint(
-        arena,
-        "{{\"path\":\"{s}\",\"content\":\"hello\\n\"}}",
-        .{target_path},
-    );
+    var arguments_output: std.Io.Writer.Allocating = .init(arena);
+    defer arguments_output.deinit();
+    try arguments_output.writer.writeAll("{\"path\":");
+    try jsonrpc.writeJsonStr(target_path, &arguments_output.writer);
+    try arguments_output.writer.writeAll(",\"content\":\"hello\\n\"}");
+    const arguments_json = arguments_output.written();
     const accepted_call: ToolCall = .{
         .id = "external-write",
         .name = "write_file",
@@ -4028,7 +4053,6 @@ test "ACP auto mode automatic review allows or asks prepared external file mutat
     };
     var accepted_review = TestReviewTurn.init("Create desktop-test.txt with hello.", accepted_call);
     const accepted = try requestToolPermissionOutcomeWithRequest(&ctx, arena, accepted_call, accepted_review.context(), .auto, &.{}, null, null, &.{});
-
     try std.testing.expectEqual(@as(usize, 0), fake.calls);
     try std.testing.expect(!fake.saw_file_mutation_context);
     try std.testing.expectEqualStrings("", fake.root_text);

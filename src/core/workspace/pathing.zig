@@ -469,22 +469,24 @@ fn traverseBoundedAbsoluteFileTarget(
     }
 
     const absolute = pending_scratch[0..pending_path_len];
-    path_scratch[0] = std.fs.path.sep;
-    var path_len: usize = 1;
+    var iter = PathComponentIterator.init(absolute);
+    const root = iter.root() orelse return error.InvalidPath;
+    if (root.len > path_scratch.len) return error.InvalidPath;
+    @memcpy(path_scratch[0..root.len], root);
+    var path_len: usize = root.len;
     var component_count: usize = 0;
     const workspace_target = pathInside(workspace_root, absolute);
-    var workspace_anchor_end: ?usize = if (workspace_target and std.mem.eql(u8, workspace_root, "/"))
-        1
+    var workspace_anchor_end: ?usize = if (workspace_target and std.mem.eql(u8, workspace_root, root))
+        root.len
     else
         null;
 
     const zio = io_mod.getIo();
-    var current_dir = std.Io.Dir.openDirAbsolute(zio, "/", .{ .follow_symlinks = false }) catch |err| {
+    var current_dir = std.Io.Dir.openDirAbsolute(zio, root, .{ .follow_symlinks = false }) catch |err| {
         return mapDirOpenError(err);
     };
     defer current_dir.close(zio);
 
-    var iter = PathComponentIterator.init(absolute);
     if (!iter.hasNext()) {
         return .{ .complete = .{
             .path_len = path_len,
@@ -614,14 +616,16 @@ fn resolveBoundedIntermediateSymlink(
     if (link_len == 0) return error.InvalidPath;
 
     const link_target = pending_scratch[0..link_len];
-    var resolved_len: usize = if (std.fs.path.isAbsolute(link_target)) absolute: {
-        if (output_scratch.len == 0) return error.InvalidPath;
-        output_scratch[0] = std.fs.path.sep;
-        break :absolute 1;
-    } else parent_path_end;
+    const link_is_absolute = std.fs.path.isAbsolute(link_target);
+    var resolved_len: usize = if (link_is_absolute)
+        (try normalizeAbsolutePathInto(output_scratch, link_target)).len
+    else
+        parent_path_end;
 
     if (resolved_len > output_scratch.len) return error.InvalidPath;
-    try normalizeRelativePathPartInto(output_scratch, &resolved_len, link_target);
+    if (!link_is_absolute) {
+        try normalizeRelativePathPartInto(output_scratch, &resolved_len, link_target);
+    }
     try normalizeRelativePathPartInto(
         output_scratch,
         &resolved_len,
@@ -631,29 +635,28 @@ fn resolveBoundedIntermediateSymlink(
 }
 
 const PathComponentIterator = struct {
-    path: []const u8,
+    native: std.fs.path.NativeComponentIterator,
     index: usize,
 
     fn init(path: []const u8) PathComponentIterator {
+        const native = std.fs.path.componentIterator(path);
         return .{
-            .path = path,
-            .index = if (path.len > 0 and path[0] == std.fs.path.sep) 1 else 0,
+            .native = native,
+            .index = native.root_end_index,
         };
     }
 
-    fn next(self: *PathComponentIterator) ?[]const u8 {
-        while (self.index < self.path.len and self.path[self.index] == std.fs.path.sep) {
-            self.index += 1;
-        }
-        if (self.index >= self.path.len) return null;
+    fn root(self: PathComponentIterator) ?[]const u8 {
+        return self.native.root();
+    }
 
-        const start = self.index;
-        while (self.index < self.path.len and self.path[self.index] != std.fs.path.sep) {
+    fn next(self: *PathComponentIterator) ?[]const u8 {
+        const component = self.native.next() orelse return null;
+        self.index = self.native.end_index;
+        while (self.index < self.native.path.len and std.fs.path.isSep(self.native.path[self.index])) {
             self.index += 1;
         }
-        const end = self.index;
-        if (self.index < self.path.len) self.index += 1;
-        return self.path[start..end];
+        return component.name;
     }
 
     fn hasNext(self: *const PathComponentIterator) bool {
@@ -680,9 +683,21 @@ fn normalizeAbsolutePathInto(scratch: []u8, raw_path: []const u8) FileTargetReso
     if (!std.fs.path.isAbsolute(raw_path)) return error.InvalidPath;
     if (scratch.len == 0) return error.InvalidPath;
 
-    scratch[0] = std.fs.path.sep;
-    var len: usize = 1;
-    try normalizeRelativePathPartInto(scratch, &len, raw_path);
+    var components = std.fs.path.componentIterator(raw_path);
+    const root = components.root() orelse return error.InvalidPath;
+    if (root.len > scratch.len) return error.InvalidPath;
+    for (root, 0..) |byte, index| {
+        scratch[index] = if (std.fs.path.isSep(byte)) std.fs.path.sep else byte;
+    }
+    var len: usize = root.len;
+    while (components.next()) |component| {
+        if (std.mem.eql(u8, component.name, ".")) continue;
+        if (std.mem.eql(u8, component.name, "..")) {
+            popNormalizedPathComponent(scratch, &len);
+        } else {
+            _ = try appendBoundedPathComponent(scratch, &len, component.name);
+        }
+    }
     return scratch[0..len];
 }
 
@@ -694,9 +709,7 @@ fn normalizeBaseRelativePathInto(
     if (!std.fs.path.isAbsolute(base_abs)) return error.InvalidPath;
     if (scratch.len == 0) return error.InvalidPath;
 
-    scratch[0] = std.fs.path.sep;
-    var len: usize = 1;
-    try normalizeRelativePathPartInto(scratch, &len, base_abs);
+    var len = (try normalizeAbsolutePathInto(scratch, base_abs)).len;
     try normalizeRelativePathPartInto(scratch, &len, relative_path);
     return scratch[0..len];
 }
@@ -708,13 +721,13 @@ fn normalizeRelativePathPartInto(
 ) FileTargetResolveError!void {
     var index: usize = 0;
     while (index < raw_path.len) {
-        while (index < raw_path.len and raw_path[index] == std.fs.path.sep) {
+        while (index < raw_path.len and std.fs.path.isSep(raw_path[index])) {
             index += 1;
         }
         if (index >= raw_path.len) return;
 
         const start = index;
-        while (index < raw_path.len and raw_path[index] != std.fs.path.sep) : (index += 1) {
+        while (index < raw_path.len and !std.fs.path.isSep(raw_path[index])) : (index += 1) {
             if (raw_path[index] == 0) return error.InvalidPath;
         }
         const component = raw_path[start..index];
@@ -730,13 +743,14 @@ fn normalizeRelativePathPartInto(
 }
 
 fn popNormalizedPathComponent(path: []const u8, path_len: *usize) void {
-    if (path_len.* <= 1) return;
+    const root_len = (std.fs.path.componentIterator(path[0..path_len.*]).root() orelse return).len;
+    if (path_len.* <= root_len) return;
 
     var index = path_len.* - 1;
-    while (index > 0 and path[index] != std.fs.path.sep) {
+    while (index > root_len and !std.fs.path.isSep(path[index])) {
         index -= 1;
     }
-    path_len.* = if (index == 0) 1 else index;
+    path_len.* = @max(index, root_len);
 }
 
 fn appendBoundedPathComponent(
@@ -748,7 +762,7 @@ fn appendBoundedPathComponent(
         return error.InvalidPath;
     }
 
-    const needs_separator = path_len.* > 1;
+    const needs_separator = path_len.* > 0 and !std.fs.path.isSep(scratch[path_len.* - 1]);
     const required_len = path_len.* + component.len + @intFromBool(needs_separator);
     if (required_len > scratch.len) return error.InvalidPath;
 

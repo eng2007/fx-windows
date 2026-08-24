@@ -959,7 +959,7 @@ fn boundedResolutionValid(resolution: pathing.BoundedFileTargetResolution) bool 
     if (resolution.relative_components.len == 0) return false;
     if (resolution.relative_components.len > file_mutation_contract.max_file_target_components) return false;
 
-    var expected_start = if (resolution.anchor_path_end == 1)
+    var expected_start = if (std.fs.path.isSep(resolution.canonical_target_path[resolution.anchor_path_end - 1]))
         resolution.anchor_path_end
     else
         resolution.anchor_path_end + 1;

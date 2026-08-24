@@ -160,7 +160,9 @@ pub fn readFileHandle(fd: fd_t, buf: []u8, offset: *u64) !usize {
         var n: win.DWORD = 0;
         const rc = win.ReadFile(fd, buf.ptr, @intCast(@min(buf.len, std.math.maxInt(win.DWORD))), &n, &overlapped);
         if (!rc.toBool()) {
-            if (win.GetLastError() != 997) return error.Unexpected;
+            const read_error = win.GetLastError();
+            if (read_error == 38) return 0;
+            if (read_error != 997) return error.Unexpected;
             _ = win.WaitForSingleObject(event.?, win.INFINITE);
             var transferred: win.DWORD = 0;
             if (!win.GetOverlappedResult(fd, &overlapped, &transferred, win.BOOL.fromBool(true)).toBool()) {
@@ -172,7 +174,9 @@ pub fn readFileHandle(fd: fd_t, buf: []u8, offset: *u64) !usize {
         offset.* += n;
         return n;
     } else {
-        return std.posix.read(fd, buf);
+        const n = try std.posix.read(fd, buf);
+        offset.* += n;
+        return n;
     }
 }
 
@@ -184,7 +188,16 @@ pub fn writeFileHandle(fd: fd_t, bytes: []const u8, offset: *u64) !usize {
         var overlapped: win.OVERLAPPED = .{ .Offset = @truncate(offset.*), .OffsetHigh = @truncate(offset.* >> 32), .hEvent = event };
         var written: win.DWORD = 0;
         if (!win.WriteFile(fd, bytes.ptr, @intCast(@min(bytes.len, std.math.maxInt(win.DWORD))), &written, &overlapped).toBool()) {
-            if (win.GetLastError() != 997) return error.Unexpected;
+            const write_error = win.GetLastError();
+            if (write_error == 87) {
+                if (!win.SetFilePointerEx(fd, @intCast(offset.*), null, win.FILE_BEGIN).toBool()) return error.Unexpected;
+                if (!win.WriteFile(fd, bytes.ptr, @intCast(@min(bytes.len, std.math.maxInt(win.DWORD))), &written, null).toBool()) {
+                    return error.Unexpected;
+                }
+                offset.* += written;
+                return written;
+            }
+            if (write_error != 997) return error.Unexpected;
             _ = win.WaitForSingleObject(event, win.INFINITE);
             if (!win.GetOverlappedResult(fd, &overlapped, &written, win.BOOL.fromBool(true)).toBool()) return error.Unexpected;
         }
@@ -198,6 +211,16 @@ pub fn syncFileHandle(fd: fd_t) !void {
     if (comptime is_windows) {
         if (!win.FlushFileBuffers(fd).toBool()) return error.Unexpected;
         return;
+    }
+    return error.Unexpected;
+}
+
+pub fn fileEndOffset(fd: fd_t) !u64 {
+    if (comptime is_windows) {
+        var end_offset: i64 = 0;
+        if (!win.SetFilePointerEx(fd, 0, &end_offset, win.FILE_END).toBool()) return error.Unexpected;
+        if (end_offset < 0) return error.Unexpected;
+        return @intCast(end_offset);
     }
     return error.Unexpected;
 }
@@ -898,7 +921,18 @@ pub fn dirPathFromHandle(handle: fd_t) ![]u8 {
             null,
         );
         if (written == 0) return error.Unexpected;
-        return std.heap.page_allocator.dupe(u8, out[0..@intCast(written)]);
+        const decoded = out[0..@intCast(written)];
+        if (std.mem.startsWith(u8, decoded, "\\\\?\\UNC\\")) {
+            return std.fmt.allocPrint(
+                std.heap.page_allocator,
+                "\\\\{s}",
+                .{decoded["\\\\?\\UNC\\".len..]},
+            );
+        }
+        if (std.mem.startsWith(u8, decoded, "\\\\?\\")) {
+            return std.heap.page_allocator.dupe(u8, decoded["\\\\?\\".len..]);
+        }
+        return std.heap.page_allocator.dupe(u8, decoded);
     } else {
         var fd_path_buf: [64:0]u8 = undefined;
         _ = std.fmt.bufPrintZ(&fd_path_buf, "/proc/self/fd/{d}", .{handle}) catch return error.FileNotFound;

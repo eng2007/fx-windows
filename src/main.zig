@@ -3444,7 +3444,7 @@ test "session reset traces and clears active paste state" {
     defer debug_trace.resetForTest();
     try debug_trace.configureForTestWithScopes(alloc, trace_path, "input");
 
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try io_mod.openNullDevice(std.testing.io, .{ .mode = .write_only });
     defer sink.close(io_mod.getIo());
 
     var app = App{
@@ -3501,7 +3501,7 @@ test "terminal help styling respects terminal capability and color opt-outs" {
 }
 
 test "follow up prompt card top margin is renderer-owned" {
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try io_mod.openNullDevice(std.testing.io, .{ .mode = .write_only });
     defer sink.close(io_mod.getIo());
 
     var app = App{
@@ -3537,7 +3537,7 @@ test "follow up prompt card top margin is renderer-owned" {
 }
 
 test "follow up prompt card does not over-pad when assistant ends with blank row" {
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try io_mod.openNullDevice(std.testing.io, .{ .mode = .write_only });
     defer sink.close(io_mod.getIo());
 
     var app = App{
@@ -3573,7 +3573,7 @@ test "diff block writes are classified" {
     const c_alloc = std.heap.c_allocator;
     const diff_mod = @import("core/output/diff.zig");
 
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try io_mod.openNullDevice(std.testing.io, .{ .mode = .write_only });
     defer sink.close(io_mod.getIo());
 
     var app = App{
@@ -3613,7 +3613,7 @@ test "diff block writes are classified" {
 }
 
 test "prompt card wraps image badges in OSC 8 hyperlinks" {
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try io_mod.openNullDevice(std.testing.io, .{ .mode = .write_only });
     defer sink.close(io_mod.getIo());
 
     var app = App{
@@ -3648,7 +3648,7 @@ test "prompt card wraps image badges in OSC 8 hyperlinks" {
 }
 
 test "/version command writes version to transcript" {
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try io_mod.openNullDevice(std.testing.io, .{ .mode = .write_only });
     defer sink.close(io_mod.getIo());
 
     var app = App{
