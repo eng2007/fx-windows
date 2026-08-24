@@ -43,6 +43,8 @@ pub const FILE_TYPE_CHAR: DWORD = 0x0002;
 pub const FILE_TYPE_PIPE: DWORD = 0x0003;
 
 pub const HANDLE_FLAG_INHERIT: DWORD = 0x0001;
+pub const LOCKFILE_FAIL_IMMEDIATELY: DWORD = 0x0000_0001;
+pub const LOCKFILE_EXCLUSIVE_LOCK: DWORD = 0x0000_0002;
 
 pub const PROCESS_QUERY_LIMITED_INFORMATION: DWORD = 0x1000;
 pub const SYNCHRONIZE: DWORD = 0x0010_0000;
@@ -188,6 +190,7 @@ pub extern "kernel32" fn WriteFile(
     lpNumberOfBytesWritten: ?*DWORD,
     lpOverlapped: ?*anyopaque,
 ) callconv(.winapi) BOOL;
+pub extern "kernel32" fn FlushFileBuffers(hFile: HANDLE) callconv(.winapi) BOOL;
 pub extern "kernel32" fn CreatePipe(
     hReadPipe: *HANDLE,
     hWritePipe: *HANDLE,
@@ -236,6 +239,21 @@ pub extern "kernel32" fn GetFinalPathNameByHandleW(
     cchFilePath: DWORD,
     dwFlags: DWORD,
 ) callconv(.winapi) DWORD;
+pub extern "kernel32" fn LockFileEx(
+    hFile: HANDLE,
+    dwFlags: DWORD,
+    dwReserved: DWORD,
+    nNumberOfBytesToLockLow: DWORD,
+    nNumberOfBytesToLockHigh: DWORD,
+    lpOverlapped: *OVERLAPPED,
+) callconv(.winapi) BOOL;
+pub extern "kernel32" fn UnlockFileEx(
+    hFile: HANDLE,
+    dwReserved: DWORD,
+    nNumberOfBytesToUnlockLow: DWORD,
+    nNumberOfBytesToUnlockHigh: DWORD,
+    lpOverlapped: *OVERLAPPED,
+) callconv(.winapi) BOOL;
 
 pub extern "kernel32" fn GetFullPathNameW(
     lpFileName: LPCWSTR,

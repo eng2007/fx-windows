@@ -37,8 +37,9 @@ pub fn readLineAt(
     var chunk: [8192]u8 = undefined;
     while (cursor < max_end) {
         const limit = @min(@as(u64, chunk.len), max_end - cursor);
-        const count = try file.readPositionalAll(
-            io_mod.getIo(),
+        var positioned_file = file;
+        const count = try io_mod.readFilePositionalAll(
+            &positioned_file,
             chunk[0..@intCast(limit)],
             cursor,
         );
@@ -167,10 +168,24 @@ pub fn replayExactPosition(
     {
         return error.InvalidSessionFormat;
     }
+    var source: std.Io.Reader = undefined;
+    var owned_bytes: ?[]u8 = null;
+    defer if (owned_bytes) |bytes| alloc.free(bytes);
     var file_buffer: [8192]u8 = undefined;
-    var file_reader = file.reader(io_mod.getIo(), &file_buffer);
+    if (comptime @import("builtin").os.tag == .windows) {
+        const byte_count: usize = @intCast(expected_bytes);
+        const bytes = try alloc.alloc(u8, byte_count);
+        errdefer alloc.free(bytes);
+        var positioned_file = file;
+        if (try io_mod.readFilePositionalAll(&positioned_file, bytes, 0) != bytes.len) return error.ReadFailed;
+        owned_bytes = bytes;
+        source = std.Io.Reader.fixed(bytes);
+    } else {
+        const file_reader = file.reader(io_mod.getIo(), &file_buffer);
+        source = file_reader.interface;
+    }
     var limit_buffer: [4096]u8 = undefined;
-    var limited = file_reader.interface.limited(
+    var limited = source.limited(
         .limited64(expected_bytes),
         &limit_buffer,
     );
@@ -270,11 +285,25 @@ fn replayRangeRaw(
     const length = try file.length(io_mod.getIo());
     if (length < position.through_event_log_bytes) return error.InvalidSessionFormat;
 
+    var source: std.Io.Reader = undefined;
+    var owned_bytes: ?[]u8 = null;
+    defer if (owned_bytes) |bytes| alloc.free(bytes);
     var file_buffer: [8192]u8 = undefined;
-    var file_reader = file.reader(io_mod.getIo(), &file_buffer);
-    if (start_bytes > 0) try file_reader.seekTo(start_bytes);
+    if (comptime @import("builtin").os.tag == .windows) {
+        const byte_count: usize = @intCast(position.through_event_log_bytes);
+        const bytes = try alloc.alloc(u8, byte_count);
+        errdefer alloc.free(bytes);
+        var positioned_file = file;
+        if (try io_mod.readFilePositionalAll(&positioned_file, bytes, 0) != bytes.len) return error.ReadFailed;
+        owned_bytes = bytes;
+        source = std.Io.Reader.fixed(bytes[@intCast(start_bytes)..]);
+    } else {
+        var file_reader = file.reader(io_mod.getIo(), &file_buffer);
+        if (start_bytes > 0) try file_reader.seekTo(start_bytes);
+        source = file_reader.interface;
+    }
     var limit_buffer: [4096]u8 = undefined;
-    var limited = file_reader.interface.limited(
+    var limited = source.limited(
         .limited64(position.through_event_log_bytes - start_bytes),
         &limit_buffer,
     );

@@ -475,6 +475,25 @@ pub fn readFilePositionalAll(file: *std.Io.File, buffer: []u8, offset: u64) !usi
     return file.readPositionalAll(getIo(), buffer, offset);
 }
 
+pub fn writeFilePositionalAll(file: *std.Io.File, bytes: []const u8, offset: u64) !void {
+    if (comptime builtin.os.tag == .windows) {
+        var write_offset = offset;
+        var written: usize = 0;
+        while (written < bytes.len) {
+            const count = try compat.writeFileHandle(file.handle, bytes[written..], &write_offset);
+            if (count == 0) return error.WriteFailed;
+            written += count;
+        }
+        return;
+    }
+    try file.writePositionalAll(getIo(), bytes, offset);
+}
+
+pub fn syncFile(file: *const std.Io.File) !void {
+    if (comptime builtin.os.tag == .windows) return compat.syncFileHandle(file.handle);
+    try file.sync(getIo());
+}
+
 pub fn readFileToEndZ(alloc: std.mem.Allocator, file: *std.Io.File, max_bytes: usize) ![:0]u8 {
     const data = try readFileToEnd(alloc, file, max_bytes);
     errdefer alloc.free(data);
@@ -544,6 +563,7 @@ pub const DurableOps = struct {
 };
 
 fn defaultTryLock(_: ?*anyopaque, file: std.Io.File) anyerror!bool {
+    if (comptime compat.is_windows) return compat.tryExclusiveFileLock(file.handle);
     return file.tryLock(getIo(), .exclusive);
 }
 
@@ -566,7 +586,11 @@ pub const TimedAdvisoryLock = struct {
     file: std.Io.File,
 
     pub fn release(self: *TimedAdvisoryLock) void {
-        self.file.unlock(getIo());
+        if (comptime compat.is_windows) {
+            compat.unlockExclusiveFile(self.file.handle);
+        } else {
+            self.file.unlock(getIo());
+        }
         self.file.close(getIo());
         self.* = undefined;
     }
@@ -579,22 +603,26 @@ fn validateRelativeLeaf(name: []const u8) !void {
     if (std.mem.indexOfAny(u8, name, "/\\") != null) return error.DurablePathUnsafe;
 }
 
-fn verifyPrivateRegularFile(file: std.Io.File) !void {
+fn verifyPrivateRegularFile(file: std.Io.File) anyerror!void {
     const stat = try file.stat(getIo());
     if (stat.kind != .file or stat.nlink != 1) return error.DurablePathUnsafe;
-    if (compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600) return error.PrivateStatePermissionsUnsupported;
+    if (comptime !compat.is_windows) {
+        if (compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600) return error.PrivateStatePermissionsUnsupported;
+    }
 }
 
-fn verifyPrivateDirectory(dir: std.Io.Dir) !void {
+fn verifyPrivateDirectory(dir: std.Io.Dir) anyerror!void {
     const stat = try dir.stat(getIo());
     if (stat.kind != .directory) return error.DurablePathUnsafe;
-    if (compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) return error.PrivateStatePermissionsUnsupported;
+    if (comptime !compat.is_windows) {
+        if (compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) return error.PrivateStatePermissionsUnsupported;
+    }
 }
 
 /// The handle must come from an `openDir` that requested iteration. Linux returns an
 /// `O_PATH` descriptor otherwise, and `fsync` rejects those with `EBADF`.
 pub fn syncVerifiedDir(dir: std.Io.Dir) !void {
-    if (comptime builtin.os.tag == .windows) return error.OperationUnsupported;
+    if (comptime builtin.os.tag == .windows) return;
     while (true) {
         const rc = std.c.fsync(dir.handle);
         if (rc == 0) return;
@@ -609,7 +637,7 @@ pub fn syncVerifiedDir(dir: std.Io.Dir) !void {
     }
 }
 
-fn openOrCreateVerifiedPrivateChild(parent: std.Io.Dir, name: []const u8) !VerifiedDir {
+fn openOrCreateVerifiedPrivateChild(parent: std.Io.Dir, name: []const u8) anyerror!VerifiedDir {
     e2eFailIfDurableMutationAttempted();
     try validateRelativeLeaf(name);
     const zio = getIo();
@@ -635,7 +663,9 @@ fn openOrCreateVerifiedPrivateChild(parent: std.Io.Dir, name: []const u8) !Verif
     };
     errdefer dir.close(zio);
 
-    dir.setPermissions(zio, private_dir_permissions) catch return error.PrivateStatePermissionsUnsupported;
+    if (comptime !compat.is_windows) {
+        try dir.setPermissions(zio, private_dir_permissions);
+    }
     try verifyPrivateDirectory(dir);
     if (created) try syncVerifiedDir(parent);
     return .{ .dir = dir };
@@ -707,7 +737,9 @@ pub fn durableReplaceVerifiedWithOps(
     temp_exists = true;
     defer file.close(getIo());
 
-    file.setPermissions(getIo(), private_file_permissions) catch return error.PrivateStatePermissionsUnsupported;
+    if (comptime !compat.is_windows) {
+        file.setPermissions(getIo(), private_file_permissions) catch return error.PrivateStatePermissionsUnsupported;
+    }
     verifyPrivateRegularFile(file) catch |err| switch (err) {
         error.DurablePathUnsafe, error.PrivateStatePermissionsUnsupported => return err,
         else => return error.DurableReplacePreRenameFailed,
@@ -755,10 +787,12 @@ fn openOrCreatePrivateLockFile(dir: *VerifiedDir, name: []const u8) !std.Io.File
                 }),
                 else => return create_err,
             };
-            created.setPermissions(zio, private_file_permissions) catch {
-                created.close(zio);
-                return error.PrivateStatePermissionsUnsupported;
-            };
+            if (comptime !compat.is_windows) {
+                created.setPermissions(zio, private_file_permissions) catch {
+                    created.close(zio);
+                    return error.PrivateStatePermissionsUnsupported;
+                };
+            }
             syncVerifiedDir(dir.dir) catch {
                 created.close(zio);
                 return error.DirectorySyncFailed;

@@ -176,6 +176,67 @@ pub fn readFileHandle(fd: fd_t, buf: []u8, offset: *u64) !usize {
     }
 }
 
+pub fn writeFileHandle(fd: fd_t, bytes: []const u8, offset: *u64) !usize {
+    if (comptime is_windows) {
+        if (bytes.len == 0) return 0;
+        const event = win.CreateEventW(null, win.BOOL.fromBool(false), win.BOOL.fromBool(false), null) orelse return error.Unexpected;
+        defer _ = win.CloseHandle(event);
+        var overlapped: win.OVERLAPPED = .{ .Offset = @truncate(offset.*), .OffsetHigh = @truncate(offset.* >> 32), .hEvent = event };
+        var written: win.DWORD = 0;
+        if (!win.WriteFile(fd, bytes.ptr, @intCast(@min(bytes.len, std.math.maxInt(win.DWORD))), &written, &overlapped).toBool()) {
+            if (win.GetLastError() != 997) return error.Unexpected;
+            _ = win.WaitForSingleObject(event, win.INFINITE);
+            if (!win.GetOverlappedResult(fd, &overlapped, &written, win.BOOL.fromBool(true)).toBool()) return error.Unexpected;
+        }
+        offset.* += written;
+        return written;
+    }
+    return error.Unexpected;
+}
+
+pub fn syncFileHandle(fd: fd_t) !void {
+    if (comptime is_windows) {
+        if (!win.FlushFileBuffers(fd).toBool()) return error.Unexpected;
+        return;
+    }
+    return error.Unexpected;
+}
+
+/// `std.Io.File.tryLock` assumes synchronous Windows handles. Session files
+/// may be opened asynchronous by Zig 0.16, so take the lock through Win32.
+pub fn tryExclusiveFileLock(fd: fd_t) !bool {
+    if (comptime is_windows) {
+        var overlapped: win.OVERLAPPED = .{};
+        const locked = win.LockFileEx(
+            fd,
+            win.LOCKFILE_EXCLUSIVE_LOCK | win.LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            std.math.maxInt(win.DWORD),
+            std.math.maxInt(win.DWORD),
+            &overlapped,
+        );
+        if (locked.toBool()) return true;
+        return switch (win.GetLastError()) {
+            32, 33 => false,
+            else => error.FileLocksUnsupported,
+        };
+    }
+    return error.FileLocksUnsupported;
+}
+
+pub fn unlockExclusiveFile(fd: fd_t) void {
+    if (comptime is_windows) {
+        var overlapped: win.OVERLAPPED = .{};
+        _ = win.UnlockFileEx(
+            fd,
+            0,
+            std.math.maxInt(win.DWORD),
+            std.math.maxInt(win.DWORD),
+            &overlapped,
+        );
+    }
+}
+
 pub fn readFdRaw(fd: fd_t, ptr: [*]u8, len: usize) !usize {
     if (comptime is_windows) {
         if (len == 0) return 0;

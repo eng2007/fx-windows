@@ -1050,8 +1050,10 @@ pub const Root = struct {
         };
         defer durable_home.close(zio);
         if (mode == .writable) {
-            durable_home.setPermissions(zio, private_dir_permissions) catch
-                return error.PrivateStatePermissionsUnsupported;
+            if (comptime !compat.is_windows) {
+                durable_home.setPermissions(zio, private_dir_permissions) catch
+                    return error.PrivateStatePermissionsUnsupported;
+            }
         }
         try verifyPrivateDir(durable_home, mode);
 
@@ -1082,8 +1084,10 @@ pub const Root = struct {
         };
         errdefer sessions_dir.close(zio);
         if (mode == .writable) {
-            sessions_dir.setPermissions(zio, private_dir_permissions) catch
-                return error.PrivateStatePermissionsUnsupported;
+            if (comptime !compat.is_windows) {
+                sessions_dir.setPermissions(zio, private_dir_permissions) catch
+                    return error.PrivateStatePermissionsUnsupported;
+            }
         }
         try verifyPrivateDir(sessions_dir, mode);
         const display_root = try io_mod.dirRealpathAlloc(alloc, sessions_dir, ".");
@@ -1401,7 +1405,7 @@ fn validateLeaf(name: []const u8) !void {
 fn verifyPrivateDir(dir: std.Io.Dir, mode: OpenMode) !void {
     const stat = try dir.stat(io_mod.getIo());
     if (stat.kind != .directory) return error.SessionPathUnsafe;
-    if (mode == .writable and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
+    if (mode == .writable and comptime !compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
         return error.PrivateStatePermissionsUnsupported;
     }
 }
@@ -1409,7 +1413,7 @@ fn verifyPrivateDir(dir: std.Io.Dir, mode: OpenMode) !void {
 fn verifyManagedFile(file: std.Io.File, mode: OpenMode) !void {
     const stat = try file.stat(io_mod.getIo());
     if (stat.kind != .file or stat.nlink != 1) return error.SessionPathUnsafe;
-    if (mode == .writable and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600) {
+    if (mode == .writable and comptime !compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600) {
         return error.PrivateStatePermissionsUnsupported;
     }
 }
@@ -1429,8 +1433,10 @@ fn openSessionDir(
     };
     errdefer dir.close(io_mod.getIo());
     if (mode == .writable) {
-        dir.setPermissions(io_mod.getIo(), private_dir_permissions) catch
-            return error.PrivateStatePermissionsUnsupported;
+        if (comptime !compat.is_windows) {
+            dir.setPermissions(io_mod.getIo(), private_dir_permissions) catch
+                return error.PrivateStatePermissionsUnsupported;
+        }
     }
     try verifyPrivateDir(dir, mode);
     return .{ .dir = dir };
@@ -1472,8 +1478,10 @@ fn createManagedFile(
         else => return err,
     };
     errdefer file.close(io_mod.getIo());
-    file.setPermissions(io_mod.getIo(), private_file_permissions) catch
-        return error.PrivateStatePermissionsUnsupported;
+    if (comptime !compat.is_windows) {
+        file.setPermissions(io_mod.getIo(), private_file_permissions) catch
+            return error.PrivateStatePermissionsUnsupported;
+    }
     try verifyManagedFile(file, .writable);
     return file;
 }
@@ -1513,10 +1521,13 @@ fn acquireLockWithDeadline(
     errdefer file.close(io_mod.getIo());
     const started = io_mod.milliTimestamp();
     while (true) {
-        const locked = file.tryLock(io_mod.getIo(), .exclusive) catch |err| switch (err) {
-            error.FileLocksUnsupported => return error.LockUnsupported,
-            else => return err,
-        };
+        const locked = if (comptime compat.is_windows)
+            try compat.tryExclusiveFileLock(file.handle)
+        else
+            file.tryLock(io_mod.getIo(), .exclusive) catch |err| switch (err) {
+                error.FileLocksUnsupported => return error.LockUnsupported,
+                else => return err,
+            };
         if (locked) return .{ .file = file };
         if (io_mod.milliTimestamp() - started >= deadline_ms) return error.LockBusy;
         io_mod.sleep(10 * std.time.ns_per_ms);
@@ -2169,11 +2180,11 @@ fn createNativeSession(
     var event_log = createManagedFile(&writable.dir, events_file) catch
         return error.SessionStartFailed;
     defer event_log.close(io_mod.getIo());
-    event_log.writePositionalAll(io_mod.getIo(), line, 0) catch
+    io_mod.writeFilePositionalAll(&event_log, line, 0) catch
         return error.SessionStartFailed;
     options.test_controls.boundary(.after_event_append) catch
         return error.SessionStartFailed;
-    event_log.sync(io_mod.getIo()) catch return error.SessionStartFailed;
+    io_mod.syncFile(&event_log) catch return error.SessionStartFailed;
     options.test_controls.boundary(.after_event_sync) catch
         return error.SessionStartFailed;
 
@@ -2370,7 +2381,7 @@ fn openWritableSession(
     );
     if (length > position.through_event_log_bytes) {
         try event_log.setLength(io_mod.getIo(), position.through_event_log_bytes);
-        try event_log.sync(io_mod.getIo());
+        try io_mod.syncFile(&event_log);
     }
     const active_id = try alloc.dupe(u8, writable.session_id);
     errdefer alloc.free(active_id);
@@ -2828,7 +2839,7 @@ fn resolvePublicationIntent(
             }
             if (length > intent.prior.through_event_log_bytes) {
                 try log.setLength(io_mod.getIo(), intent.prior.through_event_log_bytes);
-                try log.sync(io_mod.getIo());
+                try io_mod.syncFile(&log);
             }
             try requireValidRecoveryPosition(alloc, log, intent.prior);
         } else {
@@ -2864,7 +2875,7 @@ fn resolvePublicationIntent(
         }
         if (length > intent.prior.through_event_log_bytes) {
             try log.setLength(io_mod.getIo(), intent.prior.through_event_log_bytes);
-            try log.sync(io_mod.getIo());
+            try io_mod.syncFile(&log);
         }
         _ = try validateCommitPosition(
             alloc,
@@ -2954,7 +2965,8 @@ fn validateLivePosition(
         log,
     );
     if (!positionsEqual(actual, expected)) return error.InvalidSessionFormat;
-    return validateCommitPosition(alloc, dir, session_id, expected);
+    const boundary = try validateCommitPosition(alloc, dir, session_id, expected);
+    return boundary;
 }
 
 fn loadAndValidateWatermark(
@@ -3226,8 +3238,8 @@ fn publishFrames(
     if (current_length == proposed.through_event_log_bytes) {
         const existing = try alloc.alloc(u8, frames.len);
         defer alloc.free(existing);
-        const count = try log.readPositionalAll(
-            io_mod.getIo(),
+        const count = try io_mod.readFilePositionalAll(
+            &log,
             existing,
             prior.through_event_log_bytes,
         );
@@ -3239,17 +3251,17 @@ fn publishFrames(
         }
         if (current_length > prior.through_event_log_bytes) {
             try log.setLength(io_mod.getIo(), prior.through_event_log_bytes);
-            try log.sync(io_mod.getIo());
+            try io_mod.syncFile(&log);
         }
-        log.writePositionalAll(
-            io_mod.getIo(),
+        io_mod.writeFilePositionalAll(
+            &log,
             frames,
             prior.through_event_log_bytes,
         ) catch return handlePreIntentFailure(log, prior, failed_tail);
     }
     options.test_controls.boundary(.after_event_append) catch
         return handlePreIntentFailure(log, prior, failed_tail);
-    log.sync(io_mod.getIo()) catch
+    io_mod.syncFile(&log) catch
         return handlePreIntentFailure(log, prior, failed_tail);
     options.test_controls.boundary(.after_event_sync) catch
         return handlePreIntentFailure(log, prior, failed_tail);
@@ -3683,8 +3695,8 @@ fn expectedTailMatches(
     if (length != failed.proposed.through_event_log_bytes) return false;
     const actual = try alloc.alloc(u8, failed.bytes.len);
     defer alloc.free(actual);
-    const count = try log.readPositionalAll(
-        io_mod.getIo(),
+    const count = try io_mod.readFilePositionalAll(
+        &log,
         actual,
         failed.prior.through_event_log_bytes,
     );
@@ -3763,7 +3775,7 @@ fn confirmWritableNamespace(
         }
         if (length > position.through_event_log_bytes) {
             try log.setLength(io_mod.getIo(), position.through_event_log_bytes);
-            try log.sync(io_mod.getIo());
+            try io_mod.syncFile(&log);
         }
         const next_state = session_replay.replayBoundary(alloc, log, position) catch |err| switch (err) {
             error.OutOfMemory => return error.SessionReplayResourceExhausted,
@@ -3806,7 +3818,7 @@ fn handlePreIntentFailure(
 
 fn rollbackTail(log: std.Io.File, prior: CommitPosition) !void {
     try log.setLength(io_mod.getIo(), prior.through_event_log_bytes);
-    try log.sync(io_mod.getIo());
+    try io_mod.syncFile(&log);
 }
 
 fn handleIntentFailure(
@@ -4175,8 +4187,8 @@ fn compactCanonicalLog(
     defer alloc.free(temp_name);
     var temp = try createManagedFile(&loaded.log.dir, temp_name);
     defer temp.close(io_mod.getIo());
-    try temp.writePositionalAll(io_mod.getIo(), content.written(), 0);
-    try temp.sync(io_mod.getIo());
+    try io_mod.writeFilePositionalAll(&temp, content.written(), 0);
+    try io_mod.syncFile(&temp);
     try options.test_controls.boundary(.after_compaction_temp_sync);
     const proposed = CommitPosition{
         .log_generation = new_generation,
@@ -4326,8 +4338,8 @@ fn makeCleanupCandidatesForTest(
     errdefer alloc.free(temp_name);
     var file = try createManagedFile(&loaded.log.dir, temp_name);
     defer file.close(io_mod.getIo());
-    try file.writePositionalAll(io_mod.getIo(), line, 0);
-    try file.sync(io_mod.getIo());
+    try io_mod.writeFilePositionalAll(&file, line, 0);
+    try io_mod.syncFile(&file);
     const position = CommitPosition{
         .log_generation = generation,
         .through_seq = 1,

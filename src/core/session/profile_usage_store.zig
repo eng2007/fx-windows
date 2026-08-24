@@ -210,8 +210,10 @@ pub const Store = struct {
                 file.?.close(io_mod.getIo());
                 file = null;
             } else {
-                try file.?.writePositionalAll(io_mod.getIo(), append_bytes.written(), boundary);
-                file.?.sync(io_mod.getIo()) catch return error.UsageWriteFailed;
+                if (file) |*open_file| {
+                    try io_mod.writeFilePositionalAll(open_file, append_bytes.written(), boundary);
+                    io_mod.syncFile(open_file) catch return error.UsageWriteFailed;
+                } else return error.UsageWriteFailed;
             }
         }
 
@@ -272,7 +274,7 @@ pub const Store = struct {
         const durable_home = self.durable_home orelse return;
         const stat = try durable_home.dir.stat(io_mod.getIo());
         if (stat.kind != .directory) return error.DurablePathUnsafe;
-        if (compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
+        if (comptime !compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
             return error.PrivateStatePermissionsUnsupported;
         }
     }
@@ -294,13 +296,15 @@ pub const Store = struct {
                 else => return error.DurableLayoutFailed,
             };
         }
-        self.durable_home.?.dir.setPermissions(
-            io_mod.getIo(),
-            private_dir_permissions,
-        ) catch return error.PrivateStatePermissionsUnsupported;
+        if (comptime !compat.is_windows) {
+            self.durable_home.?.dir.setPermissions(
+                io_mod.getIo(),
+                private_dir_permissions,
+            ) catch return error.PrivateStatePermissionsUnsupported;
+        }
         const stat = try self.durable_home.?.dir.stat(io_mod.getIo());
         if (stat.kind != .directory) return error.DurablePathUnsafe;
-        if (compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
+        if (comptime !compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
             return error.PrivateStatePermissionsUnsupported;
         }
     }
@@ -332,7 +336,7 @@ pub const Store = struct {
         if (stat.kind != .file or stat.nlink != 1) {
             return error.DurablePathUnsafe;
         }
-        if (compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600) {
+        if (comptime !compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600) {
             return error.PrivateStatePermissionsUnsupported;
         }
 
@@ -369,7 +373,7 @@ pub const Store = struct {
         if (stat.kind != .file or stat.nlink != 1) {
             return error.DurablePathUnsafe;
         }
-        if (compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600) {
+        if (comptime !compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600) {
             return error.PrivateStatePermissionsUnsupported;
         }
         return true;
@@ -413,11 +417,13 @@ pub const Store = struct {
             if (writable) .read_write else .read_only,
         );
         if (writable) {
-            file.setPermissions(zio, private_file_permissions) catch
-                return error.PrivateStatePermissionsUnsupported;
+            if (comptime !compat.is_windows) {
+                file.setPermissions(zio, private_file_permissions) catch
+                    return error.PrivateStatePermissionsUnsupported;
+            }
         }
         const verified = if (writable) try file.stat(zio) else initial;
-        if (compat.filePermissionsToMode(verified.permissions) & 0o777 != 0o600) {
+        if (comptime !compat.is_windows and compat.filePermissionsToMode(verified.permissions) & 0o777 != 0o600) {
             return error.PrivateStatePermissionsUnsupported;
         }
         if (created) {
@@ -448,7 +454,8 @@ pub const Store = struct {
             return error.UsageCapacityExceeded;
         const bytes = try alloc.alloc(u8, byte_len);
         defer alloc.free(bytes);
-        const read_count = try file.readPositionalAll(io_mod.getIo(), bytes, 0);
+        var positioned_file = file;
+        const read_count = try io_mod.readFilePositionalAll(&positioned_file, bytes, 0);
         if (read_count != byte_len) return error.UsageReadFailed;
         if (bytes[bytes.len - 1] != '\n') return error.UsageStoreIncomplete;
 

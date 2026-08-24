@@ -216,7 +216,7 @@ const CapabilityImpl = struct {
         self: *CapabilityImpl,
         kind: ManagedChildKind,
         create_if_missing: bool,
-    ) !?*io_mod.VerifiedDir {
+    ) anyerror!?*io_mod.VerifiedDir {
         if (self.allowed_kind) |allowed| {
             if (kind != allowed) return error.SessionChildStoreFailed;
         }
@@ -379,7 +379,7 @@ const CapabilityImpl = struct {
         };
         errdefer dir.close(io_mod.getIo());
 
-        if (self.mode == .writable) {
+        if (self.mode == .writable and !compat.is_windows) {
             dir.setPermissions(io_mod.getIo(), private_dir_permissions) catch
                 return error.PrivateStatePermissionsUnsupported;
         }
@@ -535,7 +535,7 @@ pub const SessionChildCapability = struct {
             else => return err,
         };
         errdefer route.close(io_mod.getIo());
-        if (mode == .writable) {
+        if (mode == .writable and !compat.is_windows) {
             route.setPermissions(io_mod.getIo(), private_dir_permissions) catch
                 return error.PrivateStatePermissionsUnsupported;
         }
@@ -580,7 +580,7 @@ pub const SessionChildCapability = struct {
         mode: Mode,
     ) !SessionChildCapability {
         if (mode == .writable) io_mod.e2eFailIfDurableMutationAttempted();
-        if (mode == .writable) {
+        if (mode == .writable and !compat.is_windows) {
             try config_runtime.makeAbsolutePath(background_path);
         }
         var records = std.Io.Dir.openDirAbsolute(
@@ -626,7 +626,7 @@ pub const SessionChildCapability = struct {
         };
         errdefer if (logs) |route| route.close(io_mod.getIo());
         if (logs) |route| {
-            if (mode == .writable) {
+            if (mode == .writable and !compat.is_windows) {
                 route.setPermissions(
                     io_mod.getIo(),
                     private_dir_permissions,
@@ -685,7 +685,7 @@ pub const SessionChildCapability = struct {
         display_session_path: []const u8,
         mode: Mode,
         options: Options,
-    ) !SessionChildCapability {
+    ) anyerror!SessionChildCapability {
         if (mode == .writable) io_mod.e2eFailIfDurableMutationAttempted();
         var retained = try session_dir.openDir(io_mod.getIo(), ".", .{
             .iterate = true,
@@ -827,8 +827,10 @@ pub const SessionChildCapability = struct {
         };
         var file_open = true;
         errdefer if (file_open) file.close(io_mod.getIo());
-        file.setPermissions(io_mod.getIo(), private_file_permissions) catch
-            return error.PrivateStatePermissionsUnsupported;
+        if (!compat.is_windows) {
+            file.setPermissions(io_mod.getIo(), private_file_permissions) catch
+                return error.PrivateStatePermissionsUnsupported;
+        }
         try verifyPrivateRegularFile(file);
         io_mod.syncVerifiedDir(route_dir.dir) catch {
             file.close(io_mod.getIo());
@@ -856,7 +858,7 @@ pub const SessionChildCapability = struct {
         alloc: Allocator,
         kind: ManagedChildKind,
         name: []const u8,
-    ) !ManagedFile {
+    ) anyerror!ManagedFile {
         try validateName(name);
         const route_dir = try self.impl.route(kind, false) orelse
             return error.FileNotFound;
@@ -1163,7 +1165,7 @@ fn validateName(name: []const u8) !void {
 fn verifyPrivateDirectory(dir: std.Io.Dir) !void {
     const stat = try dir.stat(io_mod.getIo());
     if (stat.kind != .directory) return error.SessionPathUnsafe;
-    if (compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
+    if (!compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
         return error.PrivateStatePermissionsUnsupported;
     }
 }
@@ -1178,7 +1180,7 @@ fn verifyPrivateOpenedStat(
 ) !void {
     io_mod.verifyOpenedRegularFile(stat, mode) catch
         return error.SessionPathUnsafe;
-    if (compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600) {
+    if (!compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600) {
         return error.PrivateStatePermissionsUnsupported;
     }
 }
@@ -1187,7 +1189,7 @@ fn verifyPrivateStat(stat: std.Io.File.Stat) !void {
     if (stat.kind != .file or stat.nlink != 1) {
         return error.SessionPathUnsafe;
     }
-    if (compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600) {
+    if (!compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600) {
         return error.PrivateStatePermissionsUnsupported;
     }
 }
@@ -1207,7 +1209,7 @@ fn openPrivateFile(
         else => return err,
     };
     errdefer file.close(io_mod.getIo());
-    if (capability_mode == .writable and mode != .read_only) {
+    if (capability_mode == .writable and mode != .read_only and !compat.is_windows) {
         file.setPermissions(io_mod.getIo(), private_file_permissions) catch
             return error.PrivateStatePermissionsUnsupported;
     }

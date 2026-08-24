@@ -484,7 +484,7 @@ fn openUsageRecoveryProfileRoot(
     errdefer profile.close(zio);
     const stat = try profile.stat(zio);
     if (stat.kind != .directory or
-        compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700)
+        (comptime !compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700))
     {
         return error.InvalidUsageRecoveryIndex;
     }
@@ -507,7 +507,7 @@ fn openUsageRecoveryDir(
     errdefer dir.close(io_mod.getIo());
     const stat = try dir.stat(io_mod.getIo());
     if (stat.kind != .directory or
-        compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700)
+        (comptime !compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700))
     {
         return error.InvalidUsageRecoveryIndex;
     }
@@ -533,14 +533,14 @@ fn validateUsageRecoveryMarker(
         stat.nlink != 1 or
         stat.size == 0 or
         stat.size > max_usage_recovery_marker_bytes or
-        compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600)
+        (comptime !compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600))
     {
         return error.InvalidUsageRecoveryIndex;
     }
     var bytes: [max_usage_recovery_marker_bytes]u8 = undefined;
     const marker_len: usize = @intCast(stat.size);
-    const read = marker.readPositionalAll(
-        io_mod.getIo(),
+    const read = io_mod.readFilePositionalAll(
+        &marker,
         bytes[0..marker_len],
         0,
     ) catch return error.InvalidUsageRecoveryIndex;
@@ -4879,11 +4879,13 @@ fn loadedWriterBelongsToRoot(
 
 fn prepareWritableSessionDir(dir: std.Io.Dir) !void {
     const permissions = compat.filePermissionsFromMode(0o700);
-    dir.setPermissions(io_mod.getIo(), permissions) catch
-        return error.PrivateStatePermissionsUnsupported;
+    if (comptime !compat.is_windows) {
+        dir.setPermissions(io_mod.getIo(), permissions) catch
+            return error.PrivateStatePermissionsUnsupported;
+    }
     const stat = try dir.stat(io_mod.getIo());
     if (stat.kind != .directory) return error.SessionPathUnsafe;
-    if (compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
+    if (comptime !compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
         return error.PrivateStatePermissionsUnsupported;
     }
 }
@@ -4972,7 +4974,10 @@ const LatestBarrierLockContext = struct {
 
     fn tryLock(context: ?*anyopaque, file: std.Io.File) !bool {
         const self: *LatestBarrierLockContext = @ptrCast(@alignCast(context.?));
-        const locked = try file.tryLock(io_mod.getIo(), .exclusive);
+        const locked = if (comptime compat.is_windows)
+            try compat.tryExclusiveFileLock(file.handle)
+        else
+            try file.tryLock(io_mod.getIo(), .exclusive);
         if (!locked and !self.contention_reported) {
             self.contention_reported = true;
             try self.test_controls.boundary(.latest_barrier_contended);
