@@ -327,8 +327,8 @@ pub const Store = struct {
         const length = try file.length(io_mod.getIo());
         if (length > 0) {
             var trailing: [1]u8 = undefined;
-            const count = try file.readPositionalAll(
-                io_mod.getIo(),
+            const count = try io_mod.readFilePositionalAll(
+                &file,
                 &trailing,
                 length - 1,
             );
@@ -398,8 +398,8 @@ pub const Store = struct {
         }
 
         var last: [1]u8 = undefined;
-        const last_count = try file.readPositionalAll(
-            io_mod.getIo(),
+        const last_count = try io_mod.readFilePositionalAll(
+            &file,
             &last,
             boundary - 1,
         );
@@ -423,8 +423,8 @@ pub const Store = struct {
             const block_len: usize = @intCast(block_len_u64);
             const block = try alloc.alloc(u8, block_len);
             defer alloc.free(block);
-            const count = try file.readPositionalAll(
-                io_mod.getIo(),
+            const count = try io_mod.readFilePositionalAll(
+                &file,
                 block,
                 start,
             );
@@ -697,7 +697,7 @@ fn repairIncompleteTail(file: std.Io.File) !void {
     const length = try file.length(io_mod.getIo());
     if (length == 0) return;
     var last: [1]u8 = undefined;
-    const count = try file.readPositionalAll(io_mod.getIo(), &last, length - 1);
+    const count = try io_mod.readFilePositionalAll(&file, &last, length - 1);
     if (count == 1 and last[0] == '\n') return;
 
     var cursor = length;
@@ -705,21 +705,21 @@ fn repairIncompleteTail(file: std.Io.File) !void {
     while (cursor > 0) {
         const start = cursor - @min(cursor, buffer.len);
         const read_len: usize = @intCast(cursor - start);
-        const read_count = try file.readPositionalAll(
-            io_mod.getIo(),
+        const read_count = try io_mod.readFilePositionalAll(
+            &file,
             buffer[0..read_len],
             start,
         );
         if (read_count != read_len) return error.PromptHistoryWriteFailed;
         if (std.mem.lastIndexOfScalar(u8, buffer[0..read_count], '\n')) |newline| {
             try file.setLength(io_mod.getIo(), start + newline + 1);
-            try file.sync(io_mod.getIo());
+            try io_mod.syncFile(&file);
             return;
         }
         cursor = start;
     }
     try file.setLength(io_mod.getIo(), 0);
-    try file.sync(io_mod.getIo());
+    try io_mod.syncFile(&file);
 }
 
 fn readLineAt(
@@ -738,8 +738,8 @@ fn readLineAt(
             @as(u64, chunk.len),
             max_end - cursor,
         ));
-        const count = try file.readPositionalAll(
-            io_mod.getIo(),
+        const count = try io_mod.readFilePositionalAll(
+            &file,
             chunk[0..limit],
             cursor,
         );
@@ -766,8 +766,8 @@ fn readLineAt(
                     @as(u64, chunk.len),
                     max_end - cursor,
                 ));
-                const skip_count = try file.readPositionalAll(
-                    io_mod.getIo(),
+                const skip_count = try io_mod.readFilePositionalAll(
+                    &file,
                     chunk[0..skip_limit],
                     cursor,
                 );

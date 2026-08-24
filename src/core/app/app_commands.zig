@@ -2553,7 +2553,7 @@ fn writeTraceLogTail(writer: *std.Io.Writer, alloc: std.mem.Allocator, path: []c
 
     const buf = alloc.alloc(u8, read_size) catch return;
     defer alloc.free(buf);
-    const n = file.readPositionalAll(io_mod.getIo(), buf, offset) catch return;
+    const n = io_mod.readFilePositionalAll(&file, buf, offset) catch return;
     if (n == 0) return;
 
     try writer.print("\n## Trace Tail\npath={s} last_bytes={d}\n", .{ path, n });

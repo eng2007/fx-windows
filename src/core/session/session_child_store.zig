@@ -123,12 +123,9 @@ pub const ManagedFile = struct {
         len: usize,
     ) ![]u8 {
         if (len == 0) return alloc.dupe(u8, "");
-        var read_buf: [8192]u8 = undefined;
-        var reader = self.impl.file.reader(io_mod.getIo(), &read_buf);
-        try reader.seekTo(start);
         const out = try alloc.alloc(u8, len);
         errdefer alloc.free(out);
-        const read_len = try reader.interface.readSliceShort(out);
+        const read_len = try io_mod.readFilePositionalAll(&self.impl.file, out, start);
         if (read_len == out.len) return out;
         return alloc.realloc(out, read_len);
     }
@@ -139,16 +136,7 @@ pub const ManagedFile = struct {
         out: []u8,
     ) !usize {
         if (out.len == 0) return 0;
-        var read_buf: [8192]u8 = undefined;
-        var reader = self.impl.file.reader(io_mod.getIo(), &read_buf);
-        try reader.seekTo(start);
-        var total: usize = 0;
-        while (total < out.len) {
-            const read_len = try reader.interface.readSliceShort(out[total..]);
-            if (read_len == 0) break;
-            total += read_len;
-        }
-        return total;
+        return io_mod.readFilePositionalAll(&self.impl.file, out, start);
     }
 
     pub fn relativeName(self: ManagedFile) []const u8 {
@@ -592,7 +580,7 @@ pub const SessionChildCapability = struct {
             else => return err,
         };
         errdefer records.close(io_mod.getIo());
-        if (mode == .writable) {
+        if (mode == .writable and !compat.is_windows) {
             records.setPermissions(
                 io_mod.getIo(),
                 private_dir_permissions,
@@ -1355,13 +1343,12 @@ test "managed child capability rejects invalid names and unsafe routes" {
 
     var linked = try capability.createExclusiveFile(alloc, .tool_results, "linked.txt");
     linked.deinit();
-    var source_buf: [128]u8 = undefined;
-    const source = try std.fmt.bufPrintZ(&source_buf, "tool-results/linked.txt", .{});
-    var target_buf: [128]u8 = undefined;
-    const target = try std.fmt.bufPrintZ(&target_buf, "tool-results/linked-again.txt", .{});
-    try std.testing.expectEqual(
-        @as(c_int, 0),
-        std.c.linkat(session.dir.handle, source, session.dir.handle, target, 0),
+    try session.dir.hardLink(
+        "tool-results/linked.txt",
+        session.dir,
+        "tool-results/linked-again.txt",
+        io_mod.getIo(),
+        .{},
     );
     try std.testing.expectError(
         error.SessionPathUnsafe,

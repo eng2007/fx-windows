@@ -2609,7 +2609,7 @@ const TestPreparedProcess = struct {
         const started_ms = io_mod.milliTimestamp();
         while (true) {
             const pid = self.child.id orelse return true;
-            if (std.c.waitpid(pid, null, std.c.W.NOHANG) == pid) {
+            if (compat.waitpidNohang(pid) != null) {
                 self.child.id = null;
                 self.alloc.free(self.pid);
                 self.alloc.destroy(self);
@@ -2813,7 +2813,7 @@ fn captureProcessTokenForTest(
 }
 
 test "saved headless delivery waits for the initial record" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) return;
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
 
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -2858,7 +2858,7 @@ test "saved headless delivery waits for the initial record" {
 }
 
 test "saved headless retries transient process identity unavailability before release" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) return;
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
 
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -2937,7 +2937,7 @@ test "saved headless retries transient process identity unavailability before re
 }
 
 test "saved headless keeps command unreleased when process identity stays unavailable" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) return;
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
 
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -3015,7 +3015,7 @@ test "saved headless keeps command unreleased when process identity stays unavai
 }
 
 test "saved headless persistence failure closes the unreleased script pipe" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) return;
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
 
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -3062,7 +3062,7 @@ test "saved headless persistence failure closes the unreleased script pipe" {
 }
 
 test "durable long lived persistence failure keeps the degraded release" {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) return;
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
 
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -3111,6 +3111,7 @@ test "durable long lived persistence failure keeps the degraded release" {
 }
 
 test "identity-indeterminate process-local cleanup retains display reservation" {
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     blocked_wrapper_cleanup_timeout_ms_for_test = 10;
     defer blocked_wrapper_cleanup_timeout_ms_for_test = null;
@@ -3148,6 +3149,7 @@ test "identity-indeterminate process-local cleanup retains display reservation" 
 }
 
 test "identity-indeterminate durable cleanup retains stable pair reservation" {
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     blocked_wrapper_cleanup_timeout_ms_for_test = 10;
     defer blocked_wrapper_cleanup_timeout_ms_for_test = null;

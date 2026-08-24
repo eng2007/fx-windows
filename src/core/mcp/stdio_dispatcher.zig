@@ -1870,10 +1870,14 @@ fn createShellDispatcher(script: []const u8) !struct {
 
 fn expectProcessReaped(pid: std.posix.pid_t) !void {
     for (0..100) |_| {
-        compat.killSigZero(pid) catch |err| switch (err) {
-            error.ProcessNotFound => return,
-            else => {},
-        };
+        if (comptime builtin.os.tag == .windows) {
+            compat.killSigZero(pid) catch return;
+        } else {
+            compat.killSigZero(pid) catch |err| switch (err) {
+                error.ProcessNotFound => return,
+                else => {},
+            };
+        }
         io_mod.sleep(5 * std.time.ns_per_ms);
     }
     return error.TestProcessStillRunning;

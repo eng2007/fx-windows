@@ -16037,10 +16037,14 @@ fn expectResourceText(result: ResourceReadResult, expected: []const u8) !void {
 
 fn expectTestProcessExited(pid: std.posix.pid_t) !void {
     for (0..200) |_| {
-        compat.killSigZero(pid) catch |err| switch (err) {
-            error.ProcessNotFound => return,
-            else => {},
-        };
+        if (comptime builtin.os.tag == .windows) {
+            compat.killSigZero(pid) catch return;
+        } else {
+            compat.killSigZero(pid) catch |err| switch (err) {
+                error.ProcessNotFound => return,
+                else => {},
+            };
+        }
         if (builtin.os.tag == .linux and testProcessIsZombie(pid)) return;
         io_mod.sleep(10 * std.time.ns_per_ms);
     }
@@ -16061,6 +16065,7 @@ fn testProcessIsZombie(pid: std.posix.pid_t) bool {
 }
 
 test "connectServer completes NDJSON handshake against a real stdio server" {
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const shell_server =
         \\trap '' TERM

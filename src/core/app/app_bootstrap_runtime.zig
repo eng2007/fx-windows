@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const app_lifecycle = @import("app_lifecycle.zig");
 const provider_runtime = @import("provider_runtime.zig");
 const app_input_runtime = @import("app_input_runtime.zig");
@@ -868,7 +869,14 @@ fn readTraceForTest(alloc: Allocator, path: []const u8) ![]u8 {
     return io_mod.readFileToEnd(alloc, &file, 8192);
 }
 
-fn resizeHandlerForTest(_: std.posix.SIG) callconv(.c) void {}
+const resizeHandlerForTest: app_lifecycle.ResizeHandler = if (builtin.os.tag == .windows)
+    struct {
+        fn callback() callconv(.c) void {}
+    }.callback
+else
+    struct {
+        fn callback(_: std.posix.SIG) callconv(.c) void {}
+    }.callback;
 
 test "app_bootstrap_runtime transfers startup state and starts a fresh session" {
     const alloc = std.testing.allocator;

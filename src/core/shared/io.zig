@@ -335,9 +335,12 @@ test "read-only regular file policy accepts hardlinks while durable policy rejec
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(getIo(), .{ .sub_path = "target", .data = "metadata" });
-    try std.testing.expectEqual(
-        @as(c_int, 0),
-        std.c.linkat(tmp.dir.handle, "target", tmp.dir.handle, "alias", 0),
+    try tmp.dir.hardLink(
+        "target",
+        tmp.dir,
+        "alias",
+        getIo(),
+        .{},
     );
 
     try std.testing.expectError(
@@ -382,6 +385,18 @@ pub fn setRawEnviron(raw: RawEnviron) void {
 }
 
 pub fn getenv(key: []const u8) ?[]const u8 {
+    if (getenvExact(key)) |value| {
+        if (value.len > 0 or builtin.os.tag != .windows or !std.mem.eql(u8, key, "HOME")) {
+            return value;
+        }
+    }
+    if (comptime builtin.os.tag == .windows) {
+        if (std.mem.eql(u8, key, "HOME")) return getenvExact("USERPROFILE");
+    }
+    return null;
+}
+
+fn getenvExact(key: []const u8) ?[]const u8 {
     if (global_environ) |m| return m.get(key);
     if (global_environ_block) |block| return getenvFromBlock(block, key);
     if (global_raw_environ) |raw| return getenvFromLibc(key) orelse getenvFromRaw(raw, key);
@@ -461,7 +476,7 @@ pub fn readFileToEnd(alloc: std.mem.Allocator, file: *std.Io.File, max_bytes: us
 /// On Windows, `std.Io.Threaded` may open no-follow files with asynchronous
 /// handles. Its positional read path assumes synchronous handles, so use the
 /// explicit OVERLAPPED implementation from the compatibility layer instead.
-pub fn readFilePositionalAll(file: *std.Io.File, buffer: []u8, offset: u64) !usize {
+pub fn readFilePositionalAll(file: *const std.Io.File, buffer: []u8, offset: u64) !usize {
     if (comptime builtin.os.tag == .windows) {
         var read_offset = offset;
         var total: usize = 0;
@@ -1058,6 +1073,47 @@ test "getenv returns set value after setEnvironMap" {
     setEnvironMap(&environ);
     try std.testing.expectEqualStrings("present", getenv("FX_IO_TEST").?);
     global_environ = null;
+}
+
+test "Windows HOME falls back to USERPROFILE" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+
+    const previous_environ = global_environ;
+    const previous_block = global_environ_block;
+    const previous_raw = global_raw_environ;
+    defer {
+        global_environ = previous_environ;
+        global_environ_block = previous_block;
+        global_raw_environ = previous_raw;
+    }
+
+    var environ = std.process.Environ.Map.init(std.testing.allocator);
+    defer environ.deinit();
+    try environ.put("USERPROFILE", "C:\\Users\\tester");
+
+    setEnvironMap(&environ);
+    try std.testing.expectEqualStrings("C:\\Users\\tester", getenv("HOME").?);
+}
+
+test "Windows explicit HOME takes precedence over USERPROFILE" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+
+    const previous_environ = global_environ;
+    const previous_block = global_environ_block;
+    const previous_raw = global_raw_environ;
+    defer {
+        global_environ = previous_environ;
+        global_environ_block = previous_block;
+        global_raw_environ = previous_raw;
+    }
+
+    var environ = std.process.Environ.Map.init(std.testing.allocator);
+    defer environ.deinit();
+    try environ.put("HOME", "D:\\portable-home");
+    try environ.put("USERPROFILE", "C:\\Users\\tester");
+
+    setEnvironMap(&environ);
+    try std.testing.expectEqualStrings("D:\\portable-home", getenv("HOME").?);
 }
 
 test "environMap returns borrowed process environment map" {

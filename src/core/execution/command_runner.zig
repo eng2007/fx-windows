@@ -1379,7 +1379,11 @@ fn executeRawInvocation(
     cwd: []const u8,
     invocation: *const shell_resolver.Invocation,
 ) !command_contract.RunCommandResult {
-    if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
+    if (builtin.os.tag == .windows) {
+        const result = try executeProcess(scratch, cfg, invocation.argv(), cwd);
+        return formatCollectedOutput(alloc, command, cwd, result);
+    }
+    if (builtin.os.tag == .wasi) {
         return error.InvalidCommandEnvironment;
     }
     const result = try executeProcessWithScript(
@@ -1390,6 +1394,27 @@ fn executeRawInvocation(
         "",
     );
     return formatCollectedOutput(alloc, command, cwd, result);
+}
+
+test "explicit captured cmd profile executes on Windows" {
+    if (builtin.os.tag != .windows) return;
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var shell_buffer: [4096]u8 = undefined;
+    const shell = shell_resolver.configuredLoginShellInto(&shell_buffer) orelse
+        return error.TestUnexpectedResult;
+    const cwd = try io_mod.realpathAlloc(arena, ".");
+    const result = try executeCommandInEnvironment(
+        .{ .max_command_output_bytes = 16 * 1024 },
+        arena,
+        "echo WINDOWS_PROFILE_OK",
+        cwd,
+        .{ .clean = shell },
+    );
+    try std.testing.expect(std.mem.find(u8, result.output, "WINDOWS_PROFILE_OK") != null);
+    const command_result = result.command_result orelse return error.TestExpectedEqual;
+    try std.testing.expectEqual(@as(?i64, 0), command_result.foreground.exit_code);
 }
 
 test "explicit captured profiles execute exact shells without synthetic stderr" {
@@ -2626,7 +2651,7 @@ test "managed command artifact confirms an indeterminate rename target" {
     try tmp.dir.createDir(
         io_mod.getIo(),
         "session",
-        std.Io.File.Permissions.fromMode(0o700),
+        compat.filePermissionsFromMode(0o700),
     );
     const workspace = try io_mod.dirRealpathAlloc(
         alloc,
@@ -2706,7 +2731,7 @@ test "managed command artifact rejects an unconfirmed rename target" {
     try tmp.dir.createDir(
         io_mod.getIo(),
         "session",
-        std.Io.File.Permissions.fromMode(0o700),
+        compat.filePermissionsFromMode(0o700),
     );
     const workspace = try io_mod.dirRealpathAlloc(
         alloc,

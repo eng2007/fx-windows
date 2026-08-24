@@ -732,7 +732,7 @@ fn inspectTail(file: std.Io.File) !TailBoundary {
     const length = try file.length(io_mod.getIo());
     if (length == 0) return .{ .length = 0, .incomplete = false };
     var last: [1]u8 = undefined;
-    const count = try file.readPositionalAll(io_mod.getIo(), &last, length - 1);
+    const count = try io_mod.readFilePositionalAll(&file, &last, length - 1);
     if (count == 1 and last[0] == '\n') {
         return .{ .length = length, .incomplete = false };
     }
@@ -742,8 +742,8 @@ fn inspectTail(file: std.Io.File) !TailBoundary {
     while (cursor > 0) {
         const start = cursor - @min(cursor, buffer.len);
         const read_len: usize = @intCast(cursor - start);
-        const read_count = try file.readPositionalAll(
-            io_mod.getIo(),
+        const read_count = try io_mod.readFilePositionalAll(
+            &file,
             buffer[0..read_len],
             start,
         );
@@ -769,8 +769,8 @@ fn copyFilePrefix(
     while (offset < boundary) {
         const remaining = boundary - offset;
         const read_len: usize = @intCast(@min(remaining, buffer.len));
-        const read_count = try file.readPositionalAll(
-            io_mod.getIo(),
+        const read_count = try io_mod.readFilePositionalAll(
+            &file,
             buffer[0..read_len],
             offset,
         );

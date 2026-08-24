@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const compat = @import("../../compat.zig");
 const approval_persistence = @import("approval_persistence.zig");
 const authority = @import("authority.zig");
@@ -11359,7 +11360,7 @@ fn runProcessMutationPair(
 }
 
 test "competing processes converge while recovering one pending relationship transaction" {
-    if (comptime !@hasDecl(std.c, "fork")) return error.SkipZigTest;
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var env = try TestEnvironment.init(alloc);
     defer env.deinit(alloc);
@@ -11427,7 +11428,7 @@ test "competing processes converge while recovering one pending relationship tra
 }
 
 test "competing process interval polls append one durable delivery" {
-    if (comptime !@hasDecl(std.c, "fork")) return error.SkipZigTest;
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var env = try TestEnvironment.init(alloc);
     defer env.deinit(alloc);
@@ -11469,7 +11470,7 @@ test "competing process interval polls append one durable delivery" {
 }
 
 test "competing process policy admissions cannot cross the capacity budget" {
-    if (comptime !@hasDecl(std.c, "fork")) return error.SkipZigTest;
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var env = try TestEnvironment.init(alloc);
     defer env.deinit(alloc);
@@ -11754,7 +11755,7 @@ test "delivery projections release ordered locks on every allocation failure" {
 }
 
 test "independent process delivery queries cannot cross detach or reparent" {
-    if (comptime !@hasDecl(std.c, "fork")) return error.SkipZigTest;
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var env = try TestEnvironment.init(alloc);
     defer env.deinit(alloc);
@@ -11871,7 +11872,7 @@ test "independent process delivery queries cannot cross detach or reparent" {
 }
 
 test "independent processes preserve messages and reject inverse relationship cycles" {
-    if (comptime !@hasDecl(std.c, "fork")) return error.SkipZigTest;
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var env = try TestEnvironment.init(alloc);
     defer env.deinit(alloc);

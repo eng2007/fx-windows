@@ -338,9 +338,9 @@ pub const Store = struct {
         };
         errdefer durable_home.close(zio);
 
-        if (mode == .writable) {
+        if (mode == .writable and !compat.is_windows) {
             durable_home.setPermissions(zio, compat.filePermissionsFromMode(0o700)) catch {
-                if (!compat.is_windows) return error.PrivateStatePermissionsUnsupported;
+                return error.PrivateStatePermissionsUnsupported;
             };
         }
         if (comptime !compat.is_windows) {
@@ -695,7 +695,7 @@ pub const Store = struct {
 
         const stat = try file.stat(zio);
         try io_mod.verifyOpenedRegularFile(stat, open_mode);
-        if (self.mode == .writable) {
+        if (self.mode == .writable and !compat.is_windows) {
             file.setPermissions(zio, compat.filePermissionsFromMode(0o600)) catch {
                 return error.PrivateStatePermissionsUnsupported;
             };

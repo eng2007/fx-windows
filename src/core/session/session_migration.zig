@@ -824,8 +824,8 @@ fn readEventLineAt(
     var chunk: [8192]u8 = undefined;
     while (cursor < max_end) {
         const limit = @min(@as(u64, chunk.len), max_end - cursor);
-        const count = try file.readPositionalAll(
-            io_mod.getIo(),
+        const count = try io_mod.readFilePositionalAll(
+            &file,
             chunk[0..@intCast(limit)],
             cursor,
         );

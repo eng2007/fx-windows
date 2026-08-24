@@ -252,10 +252,14 @@ fn ensureManagedDir(parent_path: []const u8, child_name: []const u8) !void {
             else => return err,
         };
         defer child.close(zio);
-        child.setPermissions(zio, compat.filePermissionsFromMode(0o700)) catch
-            return error.CorruptArtifactStore;
+        if (comptime !compat.is_windows) {
+            child.setPermissions(zio, compat.filePermissionsFromMode(0o700)) catch
+                return error.CorruptArtifactStore;
+        }
         const stat = try child.stat(zio);
-        if (stat.kind != .directory or compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
+        if (stat.kind != .directory or
+            (!compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700))
+        {
             return error.CorruptArtifactStore;
         }
         return;

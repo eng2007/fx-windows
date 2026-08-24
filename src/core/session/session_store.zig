@@ -5895,14 +5895,14 @@ fn corruptPendingReplacementTimestampForTest(
         return error.TestUnexpectedResult;
     const tail = try alloc.alloc(u8, tail_len);
     defer alloc.free(tail);
-    const count = try file.readPositionalAll(io_mod.getIo(), tail, prior_bytes);
+    const count = try io_mod.readFilePositionalAll(&file, tail, prior_bytes);
     if (count != tail.len) return error.TestUnexpectedResult;
     const needle = "\"timestamp_ms\":20";
     const match = std.mem.lastIndexOf(u8, tail, needle) orelse
         return error.TestUnexpectedResult;
     tail[match + needle.len - 1] = '1';
-    try file.writePositionalAll(io_mod.getIo(), tail, prior_bytes);
-    try file.sync(io_mod.getIo());
+    try io_mod.writeFilePositionalAll(&file, tail, prior_bytes);
+    try io_mod.syncFile(&file);
 }
 
 const MigrationBoundaryFailure = struct {

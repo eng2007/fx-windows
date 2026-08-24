@@ -591,6 +591,7 @@ fn launcherStatusToTerm(raw_status: u32) std.process.Child.Term {
 }
 
 test "launcher wait status classifies terminal results before stops" {
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     try std.testing.expectEqual(
         std.process.Child.Term{ .exited = 23 },
         launcherStatusToTerm(23 << 8),
@@ -632,7 +633,7 @@ fn waitLauncherChild(child: *std.process.Child) !std.process.Child.Term {
                     debug_trace.logf(
                         "terminal_host",
                         "resumed terminal child after foreground race pid={d}",
-            .{compat.pidInt(pid)},
+                        .{compat.pidInt(pid)},
                     );
                 } else {
                     observe_stops = false;
@@ -3292,7 +3293,9 @@ const Session = struct {
             },
             else => return err,
         };
-        const child_pid = if (durable.record.pid) |value|
+        const child_pid: ?std.posix.pid_t = if (comptime compat.is_windows)
+            null
+        else if (durable.record.pid) |value|
             std.fmt.parseInt(std.posix.pid_t, value, 10) catch null
         else
             null;
@@ -6131,13 +6134,14 @@ fn launchFailureCode(err: anyerror) contracts.StructuredErrorCode {
 }
 
 fn signalValue(signal: contracts.Signal) std.c.SIG {
-    return switch (signal) {
-        .hangup => std.c.SIG.HUP,
-        .interrupt => std.c.SIG.INT,
-        .quit => std.c.SIG.QUIT,
-        .terminate => std.c.SIG.TERM,
-        .kill => std.c.SIG.KILL,
+    const value: u32 = switch (signal) {
+        .hangup => 1,
+        .interrupt => compat.Sig.INT,
+        .quit => 3,
+        .terminate => compat.Sig.TERM,
+        .kill => compat.Sig.KILL,
     };
+    return @enumFromInt(value);
 }
 
 fn signalFromInt(value: u32) ?std.posix.SIG {
@@ -6253,14 +6257,16 @@ test "terminal outcomes preserve exact exit and signal status" {
         outcomeFromTerm(.{ .exited = 23 }).?,
     );
     try std.testing.expectEqual(
-        contracts.ReturnOutcome{ .signal = @intFromEnum(compat.Sig.TERM) },
+        contracts.ReturnOutcome{ .signal = compat.Sig.TERM },
         outcomeFromTerm(.{ .signal = .TERM }).?,
     );
     try std.testing.expect(outcomeFromTerm(.{ .unknown = 1 }) == null);
-    try std.testing.expect(outcomeFromTerm(.{ .stopped = .STOP }) == null);
+    if (comptime builtin.os.tag != .windows) {
+        try std.testing.expect(outcomeFromTerm(.{ .stopped = .STOP }) == null);
+    }
     try std.testing.expectEqual(
-        compat.Sig.SEGV,
-        signalFromInt(@intFromEnum(compat.Sig.SEGV)).?,
+        @as(u32, compat.Sig.TERM),
+        @intFromEnum(signalFromInt(compat.Sig.TERM).?),
     );
     try std.testing.expect(signalFromInt(0) == null);
     try std.testing.expect(signalFromInt(256) == null);

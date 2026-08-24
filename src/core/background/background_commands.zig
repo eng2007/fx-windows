@@ -484,10 +484,19 @@ test "open launches a saved URL for a running task" {
 
     try Commands(FakeApp).open(&app, "7");
 
-    const expected = try noticeText(alloc, "opened http://localhost:3000");
+    const expected = try noticeText(
+        alloc,
+        if (host.current().url_open)
+            "opened http://localhost:3000"
+        else
+            "open_url not supported on this OS",
+    );
     defer alloc.free(expected);
     try expectTranscript(&app, expected);
-    try std.testing.expectEqual(@as(usize, 1), app.url_open_calls);
+    try std.testing.expectEqual(
+        @as(usize, if (host.current().url_open) 1 else 0),
+        app.url_open_calls,
+    );
 }
 
 test "background open result replays as one notice without outer newline" {

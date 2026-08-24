@@ -369,7 +369,7 @@ fn readCachePrefix(path: []const u8, buffer: []u8) !?[]const u8 {
         else => return err,
     };
     defer file.close(io_mod.getIo());
-    const count = try file.readPositionalAll(io_mod.getIo(), buffer, 0);
+    const count = try io_mod.readFilePositionalAll(&file, buffer, 0);
     return buffer[0..count];
 }
 
@@ -1413,7 +1413,7 @@ pub fn readRelationshipMigrationCandidatePage(
     }
 
     var buffer: [relationship_migration_read_bytes]u8 = undefined;
-    const count = try file.readPositionalAll(io_mod.getIo(), &buffer, start);
+    const count = try io_mod.readFilePositionalAll(&file, &buffer, start);
     if (count == 0) return error.InvalidSessionIndex;
     const bytes = buffer[0..count];
     if (start == 0 and
@@ -1481,8 +1481,8 @@ pub fn refreshRelationshipMigrationSnapshot(
         return error.InvalidSessionIndex;
     }
     var observed_prefix: [prefix_len]u8 = undefined;
-    if (try source.readPositionalAll(
-        io_mod.getIo(),
+    if (try io_mod.readFilePositionalAll(
+        &source,
         &observed_prefix,
         0,
     ) != observed_prefix.len or
@@ -1492,8 +1492,8 @@ pub fn refreshRelationshipMigrationSnapshot(
         return error.InvalidSessionIndex;
     }
     var suffix: [2]u8 = undefined;
-    if (try source.readPositionalAll(
-        io_mod.getIo(),
+    if (try io_mod.readFilePositionalAll(
+        &source,
         &suffix,
         source_stat.size - suffix.len,
     ) != suffix.len or !std.mem.eql(u8, &suffix, "]}")) {
@@ -1522,10 +1522,12 @@ pub fn refreshRelationshipMigrationSnapshot(
     }) catch return error.InvalidSessionIndex;
     temp_exists = true;
     defer target.close(io_mod.getIo());
-    target.setPermissions(
-        io_mod.getIo(),
-        private_file_permissions,
-    ) catch return error.InvalidSessionIndex;
+    if (comptime !compat.is_windows) {
+        target.setPermissions(
+            io_mod.getIo(),
+            private_file_permissions,
+        ) catch return error.InvalidSessionIndex;
+    }
     const target_stat = target.stat(io_mod.getIo()) catch
         return error.InvalidSessionIndex;
     if (target_stat.kind != .file or
@@ -1540,8 +1542,8 @@ pub fn refreshRelationshipMigrationSnapshot(
     while (offset < source_stat.size) {
         const remaining = source_stat.size - offset;
         const chunk_len: usize = @intCast(@min(remaining, buffer.len));
-        const count = source.readPositionalAll(
-            io_mod.getIo(),
+        const count = io_mod.readFilePositionalAll(
+            &source,
             buffer[0..chunk_len],
             offset,
         ) catch return error.InvalidSessionIndex;
@@ -1552,7 +1554,7 @@ pub fn refreshRelationshipMigrationSnapshot(
         ) catch return error.InvalidSessionIndex;
         offset += count;
     }
-    target.sync(io_mod.getIo()) catch return error.InvalidSessionIndex;
+    io_mod.syncFile(&target) catch return error.InvalidSessionIndex;
     var existing = openVerifiedSessionIndexFile(
         sessions,
         relationship_migration_snapshot_file,

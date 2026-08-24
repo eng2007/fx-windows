@@ -5633,16 +5633,21 @@ const LoopbackGatewayFixture = struct {
 
         switch (self.mode) {
             .reset_on_accept => {
-                const reset_on_close: std.posix.linger = .{
+                const Linger = if (builtin.os.tag == .windows)
+                    std.os.windows.ws2_32.linger
+                else
+                    std.posix.linger;
+                const reset_on_close: Linger = .{
                     .onoff = 1,
                     .linger = 0,
                 };
-                try std.posix.setsockopt(
+                if (std.c.setsockopt(
                     stream.socket.handle,
-                    std.posix.SOL.SOCKET,
-                    std.posix.SO.LINGER,
-                    std.mem.asBytes(&reset_on_close),
-                );
+                    std.c.SOL.SOCKET,
+                    std.c.SO.LINGER,
+                    &reset_on_close,
+                    @sizeOf(Linger),
+                ) != 0) return error.SocketOptionFailed;
                 self.markStage();
             },
             .tls_handshake_stall => {
@@ -5651,12 +5656,13 @@ const LoopbackGatewayFixture = struct {
             },
             .request_send_stall => {
                 const receive_buffer: c_int = 1024;
-                std.posix.setsockopt(
+                _ = std.c.setsockopt(
                     stream.socket.handle,
-                    std.posix.SOL.SOCKET,
-                    std.posix.SO.RCVBUF,
-                    std.mem.asBytes(&receive_buffer),
-                ) catch {};
+                    std.c.SOL.SOCKET,
+                    std.c.SO.RCVBUF,
+                    &receive_buffer,
+                    @sizeOf(c_int),
+                );
                 self.markStage();
                 self.hold();
             },

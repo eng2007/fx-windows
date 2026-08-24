@@ -771,9 +771,11 @@ fn openExistingPrivateFxDir(home_dir: *io_mod.VerifiedDir) !io_mod.VerifiedDir {
     if (compat.filePermissionsToMode(initial_stat.permissions) & 0o200 == 0) {
         return error.PrivateStatePermissionsUnsupported;
     }
-    dir.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(0o700)) catch {
-        if (!compat.is_windows) return error.PrivateStatePermissionsUnsupported;
-    };
+    if (comptime !compat.is_windows) {
+        dir.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(0o700)) catch {
+            return error.PrivateStatePermissionsUnsupported;
+        };
+    }
     if (comptime !compat.is_windows) {
         const stat = try dir.stat(io_mod.getIo());
         if (stat.kind != .directory) return error.DurablePathUnsafe;

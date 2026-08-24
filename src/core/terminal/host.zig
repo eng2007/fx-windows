@@ -1262,7 +1262,7 @@ fn writeIdentity(
     instance: []const u8,
 ) !void {
     var pid_buffer: [32]u8 = undefined;
-    const pid = try std.fmt.bufPrint(&pid_buffer, "{d}", .{std.c.getpid()});
+    const pid = try std.fmt.bufPrint(&pid_buffer, "{d}", .{compat.getpid()});
     const process_token = try process_provider.captureToken(
         alloc,
         pid,
@@ -1507,7 +1507,7 @@ test "host identity capture and reconciliation use the injected provider" {
 }
 
 test "endpoint paths honor the native sockaddr capacity" {
-    if (!isSupported()) return error.SkipZigTest;
+    if (comptime !isSupported()) return error.SkipZigTest;
     const path_limit = comptime nativeEndpointPathLimit(builtin.os.tag).?;
     var maximum: [path_limit - 1]u8 = @splat('x');
     var oversized: [path_limit]u8 = @splat('x');
@@ -1516,7 +1516,7 @@ test "endpoint paths honor the native sockaddr capacity" {
 }
 
 test "endpoint selection preserves short homes and deterministically separates long homes" {
-    if (!isSupported()) return error.SkipZigTest;
+    if (comptime !isSupported()) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const short_home = "/Users/terminal-short";
     var short = try resolveEndpointSelection(
@@ -1617,7 +1617,7 @@ test "endpoint selection allocation and unsupported targets fail closed" {
 }
 
 test "runtime transport directories reject symlinks non-private modes and foreign owners" {
-    if (!isSupported()) return error.SkipZigTest;
+    if (comptime !isSupported()) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 

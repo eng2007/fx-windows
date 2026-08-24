@@ -7503,7 +7503,7 @@ fn waitExternalExecutionProcess(pid: std.c.pid_t) !u8 {
 }
 
 test "recovery skips execution owned by another live process" {
-    if (comptime !@hasDecl(std.c, "fork")) return error.SkipZigTest;
+    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var env = try TestEnvironment.init(alloc);
     defer env.deinit(alloc);
