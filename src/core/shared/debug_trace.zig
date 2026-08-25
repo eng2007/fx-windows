@@ -460,6 +460,12 @@ fn defaultLogPathForHome(alloc: Allocator, home: []const u8) ![]u8 {
 }
 
 fn fallbackLogPathForMillis(alloc: Allocator, millis: i64) ![]u8 {
+    if (compat.is_windows) {
+        const temp_root = io_mod.getenv("TEMP") orelse io_mod.getenv("TMP") orelse ".";
+        const name = try std.fmt.allocPrint(alloc, "fx-trace-{d}.log", .{millis});
+        defer alloc.free(name);
+        return std.fs.path.join(alloc, &.{ temp_root, name });
+    }
     return std.fmt.allocPrint(alloc, "/tmp/fx-trace-{d}.log", .{millis});
 }
 
@@ -513,14 +519,23 @@ test "home default log path uses fx logs directory" {
     const alloc = std.testing.allocator;
     const path = try defaultLogPathForHome(alloc, "/tmp/fake-home");
     defer alloc.free(path);
-    try std.testing.expectEqualStrings("/tmp/fake-home/.fx/logs/trace.log", path);
+    const expected = try std.fs.path.join(alloc, &.{ "/tmp/fake-home", ".fx", "logs", "trace.log" });
+    defer alloc.free(expected);
+    try std.testing.expectEqualStrings(expected, path);
 }
 
 test "fallback default log path uses tmp trace path" {
     const alloc = std.testing.allocator;
     const path = try fallbackLogPathForMillis(alloc, 12345);
     defer alloc.free(path);
-    try std.testing.expectEqualStrings("/tmp/fx-trace-12345.log", path);
+    if (compat.is_windows) {
+        const temp_root = io_mod.getenv("TEMP") orelse io_mod.getenv("TMP") orelse ".";
+        const expected = try std.fs.path.join(alloc, &.{ temp_root, "fx-trace-12345.log" });
+        defer alloc.free(expected);
+        try std.testing.expectEqualStrings(expected, path);
+    } else {
+        try std.testing.expectEqualStrings("/tmp/fx-trace-12345.log", path);
+    }
 }
 
 test "trace logger writes configured file" {

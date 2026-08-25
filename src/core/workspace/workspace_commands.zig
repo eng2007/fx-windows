@@ -599,8 +599,8 @@ test "workspace access reconciliation accepts only intended or previous saved st
 
     const previous_fixture = try std.fmt.allocPrint(
         alloc,
-        "{{\"workspaces\":{{\"{s}\":{{\"additional_directories\":[\"{s}\"]}}}}}}\n",
-        .{ primary, previous },
+        "{{\"workspaces\":{{\"{f}\":{{\"additional_directories\":[\"{f}\"]}}}}}}\n",
+        .{ std.zig.fmtString(primary), std.zig.fmtString(previous) },
     );
     defer alloc.free(previous_fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", previous_fixture);
@@ -616,8 +616,8 @@ test "workspace access reconciliation accepts only intended or previous saved st
 
     const third_fixture = try std.fmt.allocPrint(
         alloc,
-        "{{\"workspaces\":{{\"{s}\":{{\"additional_directories\":[\"{s}\"]}}}}}}\n",
-        .{ primary, third },
+        "{{\"workspaces\":{{\"{f}\":{{\"additional_directories\":[\"{f}\"]}}}}}}\n",
+        .{ std.zig.fmtString(primary), std.zig.fmtString(third) },
     );
     defer alloc.free(third_fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", third_fixture);
@@ -627,8 +627,8 @@ test "workspace access reconciliation accepts only intended or previous saved st
 
     const invalid_fixture = try std.fmt.allocPrint(
         alloc,
-        "{{\"workspaces\":{{\"{s}\":{{\"additional_directories\":[\"{s}\",\"{s}\"]}}}}}}\n",
-        .{ primary, previous, previous },
+        "{{\"workspaces\":{{\"{f}\":{{\"additional_directories\":[\"{f}\",\"{f}\"]}}}}}}\n",
+        .{ std.zig.fmtString(primary), std.zig.fmtString(previous), std.zig.fmtString(previous) },
     );
     defer alloc.free(invalid_fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", invalid_fixture);
@@ -646,7 +646,7 @@ test "workspace access reconciliation rejects a retargeted durable source" {
     try tmp.dir.createDir(std.testing.io, "first", .default_dir);
     try tmp.dir.createDir(std.testing.io, "second", .default_dir);
     tmp.dir.symLink(std.testing.io, "first", "saved-link", .{ .is_directory = true }) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
         else => return err,
     };
 
@@ -671,8 +671,8 @@ test "workspace access reconciliation rejects a retargeted durable source" {
 
     const fixture = try std.fmt.allocPrint(
         alloc,
-        "{{\"workspaces\":{{\"{s}\":{{\"additional_directories\":[\"{s}\"]}}}}}}\n",
-        .{ primary, source },
+        "{{\"workspaces\":{{\"{f}\":{{\"additional_directories\":[\"{f}\"]}}}}}}\n",
+        .{ std.zig.fmtString(primary), std.zig.fmtString(source) },
     );
     defer alloc.free(fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);

@@ -39,11 +39,7 @@ pub fn readExternalTaskLogTail(alloc: Allocator, log_path: []const u8, max_bytes
     const tail_size = @min(size, max_bytes);
     const start = size - tail_size;
 
-    var read_buf: [8192]u8 = undefined;
-    var reader = file.reader(io_mod.getIo(), &read_buf);
-    if (start > 0) try reader.seekTo(start);
-    const read_limit = std.math.add(usize, tail_size, 1) catch tail_size;
-    const content = try reader.interface.allocRemaining(alloc, std.Io.Limit.limited(read_limit));
+    const content = try readLogRange(alloc, &file, start, tail_size);
     defer alloc.free(content);
 
     const tail = tailLogSlice(content, start, max_lines);
@@ -246,12 +242,9 @@ fn tailLogSlice(content: []const u8, window_start: usize, max_lines: usize) []co
 
 fn readLogRange(alloc: Allocator, file: *std.Io.File, start: usize, len: usize) ![]u8 {
     if (len == 0) return alloc.dupe(u8, "");
-    var read_buf: [8192]u8 = undefined;
-    var reader = file.reader(io_mod.getIo(), &read_buf);
-    try reader.seekTo(start);
     const out = try alloc.alloc(u8, len);
     errdefer alloc.free(out);
-    const read_len = try reader.interface.readSliceShort(out);
+    const read_len = try io_mod.readFilePositionalAll(file, out, start);
     if (read_len == out.len) return out;
     const resized = try alloc.realloc(out, read_len);
     return resized;

@@ -461,7 +461,7 @@ pub fn readFileToEnd(alloc: std.mem.Allocator, file: *std.Io.File, max_bytes: us
         while (true) {
             const n = try compat.readFileHandle(file.handle, &buf, &offset);
             if (n == 0) break;
-            if (out.items.len + n > max_bytes) return error.StreamTooLong;
+            if (out.items.len + n >= max_bytes) return error.StreamTooLong;
             try out.appendSlice(alloc, buf[0..n]);
         }
         return out.toOwnedSlice(alloc);
@@ -1039,7 +1039,8 @@ pub fn dirRealpathAlloc(alloc: std.mem.Allocator, dir: std.Io.Dir, sub_path: []c
         defer std.heap.page_allocator.free(dir_path);
         if (sub_path.len == 0 or std.mem.eql(u8, sub_path, ".")) return alloc.dupe(u8, dir_path);
         const joined = try std.fmt.allocPrint(alloc, "{s}\\{s}", .{ dir_path, sub_path });
-        return joined;
+        defer alloc.free(joined);
+        return realpathAlloc(alloc, joined);
     } else if (comptime builtin.os.tag == .wasi) {
         if (std.fs.path.isAbsolute(sub_path)) return alloc.dupe(u8, sub_path);
         return std.fs.path.resolve(alloc, &.{sub_path});
@@ -1229,6 +1230,7 @@ test "writeFileAtomic replaces file content and leaves no temp file behind" {
 }
 
 test "writeFileAtomic preserves existing file permissions" {
+    if (comptime compat.is_windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

@@ -1075,7 +1075,12 @@ pub fn workspaceRelativePath(
     absolute: []const u8,
 ) ![]const u8 {
     if (!pathInside(workspace_root, absolute)) return arena.dupe(u8, absolute);
-    return std.fs.path.relative(arena, "/", null, workspace_root, absolute) catch try arena.dupe(u8, absolute);
+    const relative = std.fs.path.relative(arena, "/", null, workspace_root, absolute) catch
+        return try arena.dupe(u8, absolute);
+    if (builtin_mod.os.tag == .windows) {
+        std.mem.replaceScalar(u8, relative, '\\', '/');
+    }
+    return relative;
 }
 
 pub fn ensureParentDirectories(path_abs: []const u8) !void {
@@ -1137,11 +1142,22 @@ fn invalidPathEntryBasename(basename: []const u8) bool {
 }
 
 pub fn pathInside(root: []const u8, candidate: []const u8) bool {
-    if (std.mem.eql(u8, root, candidate)) return true;
-    if (!std.mem.startsWith(u8, candidate, root)) return false;
+    if (root.len > candidate.len) return false;
+    for (root, candidate[0..root.len]) |root_byte, candidate_byte| {
+        if (pathByteEqual(root_byte, candidate_byte)) continue;
+        return false;
+    }
+    if (root.len == candidate.len) return true;
     if (root.len == 0) return false;
-    if (root[root.len - 1] == std.fs.path.sep) return true;
-    return candidate.len > root.len and candidate[root.len] == std.fs.path.sep;
+    if (std.fs.path.isSep(root[root.len - 1])) return true;
+    return std.fs.path.isSep(candidate[root.len]);
+}
+
+fn pathByteEqual(lhs: u8, rhs: u8) bool {
+    if (lhs == rhs) return true;
+    if (builtin_mod.os.tag != .windows) return false;
+    if (std.fs.path.isSep(lhs) and std.fs.path.isSep(rhs)) return true;
+    return std.ascii.toLower(lhs) == std.ascii.toLower(rhs);
 }
 
 test "pathInside preserves exact child empty-root and prefix semantics" {
@@ -1151,6 +1167,10 @@ test "pathInside preserves exact child empty-root and prefix semantics" {
     try std.testing.expect(pathInside("", ""));
     try std.testing.expect(!pathInside("", "/workspace"));
     try std.testing.expect(!pathInside("/workspace", "/workspace-evil/file.txt"));
+    if (builtin_mod.os.tag == .windows) {
+        try std.testing.expect(pathInside("C:\\Workspace", "c:/workspace/src/main.zig"));
+        try std.testing.expect(!pathInside("C:\\Workspace", "c:/workspace-other/main.zig"));
+    }
 }
 
 fn writeTestFile(dir: std.Io.Dir, path: []const u8, content: []const u8) !void {

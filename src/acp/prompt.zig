@@ -4148,7 +4148,11 @@ test "ACP auto mode requires review when only one copy target is configured" {
 
     const source = try std.fs.path.join(arena, &.{ workspace, "source.txt" });
     const destination = try std.fs.path.join(arena, &.{ external, "copied.txt" });
-    const args = try std.fmt.allocPrint(arena, "{{\"source\":\"{s}\",\"destination\":\"{s}\"}}", .{ source, destination });
+    const args = try std.fmt.allocPrint(
+        arena,
+        "{{\"source\":\"{f}\",\"destination\":\"{f}\"}}",
+        .{ std.zig.fmtString(source), std.zig.fmtString(destination) },
+    );
     const decision = (try requestToolPermissionOutcome(&ctx, arena, .{
         .id = "call_1",
         .name = "copy_file",

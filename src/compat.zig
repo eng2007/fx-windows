@@ -149,6 +149,16 @@ pub fn readFd(fd: fd_t, buf: []u8) !usize {
 pub fn readFileHandle(fd: fd_t, buf: []u8, offset: *u64) !usize {
     if (comptime is_windows) {
         if (buf.len == 0) return 0;
+        if (!win.SetFilePointerEx(fd, @intCast(offset.*), null, win.FILE_BEGIN).toBool()) return error.Unexpected;
+        var synchronous_n: win.DWORD = 0;
+        if (win.ReadFile(fd, buf.ptr, @intCast(@min(buf.len, std.math.maxInt(win.DWORD))), &synchronous_n, null).toBool()) {
+            offset.* += synchronous_n;
+            return synchronous_n;
+        }
+        const synchronous_error = win.GetLastError();
+        if (synchronous_error == 38) return 0;
+        if (synchronous_error != 87) return error.Unexpected;
+
         const event = win.CreateEventW(null, win.BOOL.fromBool(false), win.BOOL.fromBool(false), null);
         if (event == null) return error.Unexpected;
         defer _ = win.CloseHandle(event.?);

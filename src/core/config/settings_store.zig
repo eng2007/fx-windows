@@ -2388,8 +2388,8 @@ test "user permission mutation preserves local rules" {
     defer alloc.free(workspace);
     const fixture = try std.fmt.allocPrint(
         alloc,
-        "{{\"permission\":{{\"bash\":{{\"global *\":\"allow\"}}}},\"workspaces\":{{\"{s}\":{{\"permission\":{{\"bash\":{{\"local *\":\"allow\"}}}}}}}}}}\n",
-        .{workspace},
+        "{{\"permission\":{{\"bash\":{{\"global *\":\"allow\"}}}},\"workspaces\":{{\"{f}\":{{\"permission\":{{\"bash\":{{\"local *\":\"allow\"}}}}}}}}}}\n",
+        .{std.zig.fmtString(workspace)},
     );
     defer alloc.free(fixture);
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", fixture);
@@ -2429,8 +2429,8 @@ test "permission mutation validates scope paths and isolates remove and reset" {
     defer alloc.free(workspace);
     const fixture = try std.fmt.allocPrint(
         alloc,
-        "{{\"permission\":{{\"bash\":{{\"user *\":\"allow\"}}}},\"workspaces\":{{\"{s}\":{{\"permission\":{{\"bash\":{{\"local *\":\"allow\",\"deny *\":\"deny\"}},\"read\":{{\"*\":\"allow\"}}}}}}}}}}\n",
-        .{workspace},
+        "{{\"permission\":{{\"bash\":{{\"user *\":\"allow\"}}}},\"workspaces\":{{\"{f}\":{{\"permission\":{{\"bash\":{{\"local *\":\"allow\",\"deny *\":\"deny\"}},\"read\":{{\"*\":\"allow\"}}}}}}}}}}\n",
+        .{std.zig.fmtString(workspace)},
     );
     defer alloc.free(fixture);
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", fixture);
@@ -2778,7 +2778,7 @@ test "startup scrollback user patch removes matching legacy workspace value" {
     defer alloc.free(home);
     const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
     defer alloc.free(workspace);
-    const fixture = try std.fmt.allocPrint(alloc, "{{\"startup_scrollback\":true,\"workspaces\":{{\"{s}\":{{\"startup_scrollback\":false}}}}}}\n", .{workspace});
+    const fixture = try std.fmt.allocPrint(alloc, "{{\"startup_scrollback\":true,\"workspaces\":{{\"{f}\":{{\"startup_scrollback\":false}}}}}}\n", .{std.zig.fmtString(workspace)});
     defer alloc.free(fixture);
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", fixture);
     var store = try Store.initFromHome(alloc, home, .writable);
@@ -2803,8 +2803,8 @@ test "unrelated user patch preserves inert output level values" {
     defer alloc.free(workspace);
     const fixture = try std.fmt.allocPrint(
         alloc,
-        "{{\"output_level\":{{\"legacy\":true}},\"workspaces\":{{\"{s}\":{{\"output_level\":[\"quiet\",7],\"future\":true}}}}}}\n",
-        .{workspace},
+        "{{\"output_level\":{{\"legacy\":true}},\"workspaces\":{{\"{f}\":{{\"output_level\":[\"quiet\",7],\"future\":true}}}}}}\n",
+        .{std.zig.fmtString(workspace)},
     );
     defer alloc.free(fixture);
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", fixture);
@@ -2866,7 +2866,7 @@ test "symlinked settings primary is rejected without touching its target" {
     try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
     try writeStoreFixture(tmp.dir, "outside.json", "{\"outside\":true}\n");
     tmp.dir.symLink(io_mod.getIo(), "../../outside.json", "home/.fx/settings.json", .{ .is_directory = false }) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
         else => return err,
     };
     const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
@@ -2895,7 +2895,7 @@ test "symlinked durable home is rejected before reading settings" {
     try tmp.dir.createDirPath(io_mod.getIo(), "outside");
     try writeStoreFixture(tmp.dir, "outside/settings.json", "{\"model\":\"outside/model\"}\n");
     tmp.dir.symLink(io_mod.getIo(), "../outside", "home/.fx", .{ .is_directory = true }) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
         else => return err,
     };
 
@@ -2909,6 +2909,8 @@ test "symlinked durable home is rejected before reading settings" {
 }
 
 test "read only settings rejects group or world writable policy files" {
+    if (compat.is_windows) return error.SkipZigTest;
+
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3175,7 +3177,7 @@ test "workspace directory mutations use workspace access path identity" {
     try tmp.dir.createDir(std.testing.io, "primary", .default_dir);
     try tmp.dir.createDir(std.testing.io, "shared", .default_dir);
     tmp.dir.symLink(std.testing.io, "shared", "shared-link", .{ .is_directory = true }) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
         else => return err,
     };
 
@@ -3191,8 +3193,8 @@ test "workspace directory mutations use workspace access path identity" {
     defer alloc.free(shared_link);
     const available_fixture = try std.fmt.allocPrint(
         alloc,
-        "{{\"workspaces\":{{\"{s}\":{{\"additional_directories\":[\"{s}\",\"{s}\"]}}}}}}\n",
-        .{ primary, shared_dot, shared_link },
+        "{{\"workspaces\":{{\"{f}\":{{\"additional_directories\":[\"{f}\",\"{f}\"]}}}}}}\n",
+        .{ std.zig.fmtString(primary), std.zig.fmtString(shared_dot), std.zig.fmtString(shared_link) },
     );
     defer alloc.free(available_fixture);
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", available_fixture);
@@ -3238,8 +3240,8 @@ test "workspace directory mutations use workspace access path identity" {
     defer alloc.free(missing_parent);
     const unavailable_fixture = try std.fmt.allocPrint(
         alloc,
-        "{{\"workspaces\":{{\"{s}\":{{\"additional_directories\":[\"{s}\",\"{s}\"]}}}}}}\n",
-        .{ primary, missing_dot, missing_parent },
+        "{{\"workspaces\":{{\"{f}\":{{\"additional_directories\":[\"{f}\",\"{f}\"]}}}}}}\n",
+        .{ std.zig.fmtString(primary), std.zig.fmtString(missing_dot), std.zig.fmtString(missing_parent) },
     );
     defer alloc.free(unavailable_fixture);
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", unavailable_fixture);
@@ -3269,7 +3271,7 @@ test "workspace directory removal uses observed sources and preserves unseen con
     try tmp.dir.createDir(std.testing.io, "first", .default_dir);
     try tmp.dir.createDir(std.testing.io, "second", .default_dir);
     tmp.dir.symLink(std.testing.io, "first", "observed-link", .{ .is_directory = true }) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
         else => return err,
     };
 
@@ -3294,8 +3296,8 @@ test "workspace directory removal uses observed sources and preserves unseen con
 
     const fixture = try std.fmt.allocPrint(
         alloc,
-        "{{\"workspaces\":{{\"{s}\":{{\"additional_directories\":[\"{s}\",\"{s}\"]}}}}}}\n",
-        .{ primary, observed_source, unseen_source },
+        "{{\"workspaces\":{{\"{f}\":{{\"additional_directories\":[\"{f}\",\"{f}\"]}}}}}}\n",
+        .{ std.zig.fmtString(primary), std.zig.fmtString(observed_source), std.zig.fmtString(unseen_source) },
     );
     defer alloc.free(fixture);
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", fixture);
@@ -3332,7 +3334,7 @@ test "workspace directory removal stabilizes observed survivor identity" {
     try tmp.dir.createDir(std.testing.io, "survivor", .default_dir);
     try tmp.dir.createDir(std.testing.io, "retarget", .default_dir);
     tmp.dir.symLink(std.testing.io, "removed", "removed-link", .{ .is_directory = true }) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
         else => return err,
     };
     try tmp.dir.symLink(std.testing.io, "survivor", "survivor-link", .{ .is_directory = true });
@@ -3355,8 +3357,8 @@ test "workspace directory removal stabilizes observed survivor identity" {
     };
     const fixture = try std.fmt.allocPrint(
         alloc,
-        "{{\"workspaces\":{{\"{s}\":{{\"additional_directories\":[\"{s}\",\"{s}\"]}}}}}}\n",
-        .{ primary, removed_source, survivor_source },
+        "{{\"workspaces\":{{\"{f}\":{{\"additional_directories\":[\"{f}\",\"{f}\"]}}}}}}\n",
+        .{ std.zig.fmtString(primary), std.zig.fmtString(removed_source), std.zig.fmtString(survivor_source) },
     );
     defer alloc.free(fixture);
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", fixture);
@@ -3549,7 +3551,7 @@ test "workspace directory existing add stabilizes a retargeted observed source" 
     try tmp.dir.createDir(std.testing.io, "first", .default_dir);
     try tmp.dir.createDir(std.testing.io, "second", .default_dir);
     tmp.dir.symLink(std.testing.io, "first", "saved-link", .{ .is_directory = true }) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
         else => return err,
     };
 
@@ -3567,8 +3569,8 @@ test "workspace directory existing add stabilizes a retargeted observed source" 
     }};
     const fixture = try std.fmt.allocPrint(
         alloc,
-        "{{\"workspaces\":{{\"{s}\":{{\"additional_directories\":[\"{s}\"]}}}}}}\n",
-        .{ primary, source },
+        "{{\"workspaces\":{{\"{f}\":{{\"additional_directories\":[\"{f}\"]}}}}}}\n",
+        .{ std.zig.fmtString(primary), std.zig.fmtString(source) },
     );
     defer alloc.free(fixture);
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", fixture);
@@ -3625,7 +3627,7 @@ test "workspace directory capacity compaction uses observed source identities" {
         const name = try std.fmt.allocPrint(alloc, "stable-link-{d}", .{index});
         defer alloc.free(name);
         tmp.dir.symLink(std.testing.io, "shared", name, .{ .is_directory = true }) catch |err| switch (err) {
-            error.AccessDenied => return error.SkipZigTest,
+            error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
             else => return err,
         };
         alias.* = try std.fs.path.resolve(alloc, &.{ primary, "..", name });
@@ -3697,7 +3699,7 @@ test "workspace directory add compacts saved aliases before applying effective c
         const name = try std.fmt.allocPrint(alloc, "shared-link-{d}", .{index});
         defer alloc.free(name);
         tmp.dir.symLink(std.testing.io, "shared", name, .{ .is_directory = true }) catch |err| switch (err) {
-            error.AccessDenied => return error.SkipZigTest,
+            error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
             else => return err,
         };
         alias.* = try std.fs.path.resolve(alloc, &.{ primary, "..", name });

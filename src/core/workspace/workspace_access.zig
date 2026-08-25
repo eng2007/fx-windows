@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const io_mod = @import("../shared/io.zig");
 const pathing = @import("pathing.zig");
 
@@ -547,9 +548,11 @@ fn resolveSavedDirectory(
             var arena_state = std.heap.ArenaAllocator.init(alloc);
             defer arena_state.deinit();
             const arena = arena_state.allocator();
+            const native = std.fs.path.componentIterator(normalized);
+            const path_root = native.root() orelse return error.InvalidPath;
             const identity = pathing.resolveCreateTargetFromNearestExisting(
                 arena,
-                "/",
+                path_root,
                 normalized,
             ) catch |resolve_err| switch (resolve_err) {
                 error.OutOfMemory => return error.OutOfMemory,
@@ -878,7 +881,7 @@ test "workspace access canonicalizes a saved directory restored through a symlin
     try std.testing.expect(!access.entries[0].available);
 
     tmp.dir.symLink(std.testing.io, "real-parent", "parent-link", .{ .is_directory = true }) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
         else => return err,
     };
 
@@ -900,7 +903,7 @@ test "workspace access rejects an availability refresh that splits past capacity
     try tmp.dir.createDir(std.testing.io, "real-a", .default_dir);
     try tmp.dir.createDir(std.testing.io, "real-b", .default_dir);
     tmp.dir.symLink(std.testing.io, "real-a", "link-a", .{ .is_directory = true }) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
         else => return err,
     };
     try tmp.dir.symLink(std.testing.io, "real-a", "link-b", .{ .is_directory = true });
@@ -989,7 +992,7 @@ test "workspace access preserves observed source identity across retarget and la
     try tmp.dir.createDir(std.testing.io, "first", .default_dir);
     try tmp.dir.createDir(std.testing.io, "second", .default_dir);
     tmp.dir.symLink(std.testing.io, "first", "saved-link", .{ .is_directory = true }) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
         else => return err,
     };
 
@@ -1028,7 +1031,7 @@ test "workspace access removes a disappeared saved source by its spelling" {
     try tmp.dir.createDir(std.testing.io, "primary", .default_dir);
     try tmp.dir.createDir(std.testing.io, "shared", .default_dir);
     tmp.dir.symLink(std.testing.io, "shared", "saved-link", .{ .is_directory = true }) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
         else => return err,
     };
 
@@ -1053,7 +1056,7 @@ test "workspace access resolves unavailable identities through existing ancestor
     try tmp.dir.createDir(std.testing.io, "primary", .default_dir);
     try tmp.dir.createDir(std.testing.io, "real-parent", .default_dir);
     tmp.dir.symLink(std.testing.io, "real-parent", "parent-link", .{ .is_directory = true }) catch |err| switch (err) {
-        error.AccessDenied => return error.SkipZigTest,
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
         else => return err,
     };
 
@@ -1136,19 +1139,22 @@ test "workspace access rejects the primary root and capacity overflow" {
 }
 
 test "access scope admits only active roots" {
+    const primary = if (compat.is_windows) "C:\\project" else "/project";
+    const shared = if (compat.is_windows) "C:\\shared" else "/shared";
+    const offline = if (compat.is_windows) "C:\\offline" else "/offline";
     const entries = [_]Entry{
-        .{ .path = @constCast("/shared"), .saved = true, .command_line = false, .available = true, .active = true },
-        .{ .path = @constCast("/offline"), .saved = true, .command_line = false, .available = false, .active = false },
+        .{ .path = @constCast(shared), .saved = true, .command_line = false, .available = true, .active = true },
+        .{ .path = @constCast(offline), .saved = true, .command_line = false, .available = false, .active = false },
     };
     const scope = AccessScope{
-        .primary_directory = "/project",
+        .primary_directory = primary,
         .additional_directories = &entries,
     };
 
-    try std.testing.expect(scope.contains("/project/src/main.zig"));
-    try std.testing.expect(scope.contains("/shared/lib.zig"));
-    try std.testing.expect(!scope.contains("/offline/file.txt"));
-    try std.testing.expect(!scope.contains("/external/file.txt"));
+    try std.testing.expect(scope.contains(if (compat.is_windows) "C:\\project\\src\\main.zig" else "/project/src/main.zig"));
+    try std.testing.expect(scope.contains(if (compat.is_windows) "C:\\shared\\lib.zig" else "/shared/lib.zig"));
+    try std.testing.expect(!scope.contains(if (compat.is_windows) "C:\\offline\\file.txt" else "/offline/file.txt"));
+    try std.testing.expect(!scope.contains(if (compat.is_windows) "C:\\external\\file.txt" else "/external/file.txt"));
 }
 
 test "workspace access stages add remove clear without mutating the source" {

@@ -12653,7 +12653,7 @@ test "app_input_runtime submits nonexistent relative and absolute image paths as
     defer alloc.free(absolute_path);
 
     for ([_][]const u8{ "fx-missing-image.png", absolute_path }) |missing_path| {
-        var app = FakeSubmitApp{ .alloc = alloc };
+        var app = FakeSubmitApp{ .alloc = alloc, .workspace_root = root };
         defer app.deinit();
         try app.input_runtime.edit_state.input.appendSlice(alloc, missing_path);
         app.input_runtime.edit_state.cursor = app.input_runtime.edit_state.input.items.len;

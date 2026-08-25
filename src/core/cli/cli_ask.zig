@@ -5078,7 +5078,9 @@ test "runWithDeps reports unsupported images in JSON before startup" {
     try std.testing.expectEqual(@as(usize, 0), stderr_capture.bytes.items.len);
     try std.testing.expect(std.mem.find(u8, stdout_capture.bytes.items, "\"exit_code\":1") != null);
     try std.testing.expect(std.mem.find(u8, stdout_capture.bytes.items, "UnsupportedImageType") != null);
-    try std.testing.expect(std.mem.find(u8, stdout_capture.bytes.items, invalid_path_z) != null);
+    const escaped_path = try std.fmt.allocPrint(alloc, "{f}", .{std.zig.fmtString(invalid_path)});
+    defer alloc.free(escaped_path);
+    try std.testing.expect(std.mem.find(u8, stdout_capture.bytes.items, escaped_path) != null);
 }
 
 test "runWithDeps assigns image ids and owns the authorized catalog before processing" {
@@ -6305,8 +6307,8 @@ test "fx ask prepared file mutation callback preserves terminal permission promp
         .name = "write_file",
         .arguments_json = try std.fmt.allocPrint(
             arena,
-            "{{\"path\":\"{s}\",\"content\":\"hello\\n\"}}",
-            .{target_path},
+            "{{\"path\":\"{f}\",\"content\":\"hello\\n\"}}",
+            .{std.zig.fmtString(target_path)},
         ),
     };
     var prepared = switch (try tool_admission.prepareFileMutationCall(arena, call, .{
@@ -6400,8 +6402,8 @@ test "fx ask auto mode uses automatic allow for external prepared file mutation"
     const target_path = try std.fs.path.join(arena, &.{ external, "desktop-test.txt" });
     const arguments_json = try std.fmt.allocPrint(
         arena,
-        "{{\"path\":\"{s}\",\"content\":\"hello\\n\"}}",
-        .{target_path},
+        "{{\"path\":\"{f}\",\"content\":\"hello\\n\"}}",
+        .{std.zig.fmtString(target_path)},
     );
     const call: ToolCall = .{
         .id = "external-write",
@@ -6490,8 +6492,8 @@ test "fx ask preserves CLI headless blocker diagnostics" {
         .name = "copy_file",
         .arguments_json = try std.fmt.allocPrint(
             arena,
-            "{{\"source\":\"{s}\",\"destination\":\"{s}\"}}",
-            .{ source, external_destination },
+            "{{\"source\":\"{f}\",\"destination\":\"{f}\"}}",
+            .{ std.zig.fmtString(source), std.zig.fmtString(external_destination) },
         ),
     };
     const external_outcome = try requestToolPermissionOutcome(
@@ -6703,22 +6705,22 @@ test "CLI ask auto mode requires review when only one copy or rename target is c
         .{
             .tool_name = "copy_file",
             .permission_name = "copy_file",
-            .arguments_json = try std.fmt.allocPrint(arena, "{{\"source\":\"{s}\",\"destination\":\"{s}\"}}", .{ workspace_source, external_copy }),
+            .arguments_json = try std.fmt.allocPrint(arena, "{{\"source\":\"{f}\",\"destination\":\"{f}\"}}", .{ std.zig.fmtString(workspace_source), std.zig.fmtString(external_copy) }),
         },
         .{
             .tool_name = "copy_file",
             .permission_name = "copy_file",
-            .arguments_json = try std.fmt.allocPrint(arena, "{{\"source\":\"{s}\",\"destination\":\"{s}\"}}", .{ external_source, workspace_copy }),
+            .arguments_json = try std.fmt.allocPrint(arena, "{{\"source\":\"{f}\",\"destination\":\"{f}\"}}", .{ std.zig.fmtString(external_source), std.zig.fmtString(workspace_copy) }),
         },
         .{
             .tool_name = "rename_file",
             .permission_name = "rename_file",
-            .arguments_json = try std.fmt.allocPrint(arena, "{{\"old_path\":\"{s}\",\"new_path\":\"{s}\"}}", .{ workspace_source, external_rename }),
+            .arguments_json = try std.fmt.allocPrint(arena, "{{\"old_path\":\"{f}\",\"new_path\":\"{f}\"}}", .{ std.zig.fmtString(workspace_source), std.zig.fmtString(external_rename) }),
         },
         .{
             .tool_name = "rename_file",
             .permission_name = "rename_file",
-            .arguments_json = try std.fmt.allocPrint(arena, "{{\"old_path\":\"{s}\",\"new_path\":\"{s}\"}}", .{ external_source, workspace_rename }),
+            .arguments_json = try std.fmt.allocPrint(arena, "{{\"old_path\":\"{f}\",\"new_path\":\"{f}\"}}", .{ std.zig.fmtString(external_source), std.zig.fmtString(workspace_rename) }),
         },
     };
 

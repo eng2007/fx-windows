@@ -736,11 +736,7 @@ fn readModelSafeContent(
     var file = try std.Io.Dir.openFileAbsolute(io_mod.getIo(), read_path, .{});
     defer file.close(io_mod.getIo());
 
-    var read_buf: [8192]u8 = undefined;
-    var reader = file.reader(io_mod.getIo(), &read_buf);
-    const content_len = reader.interface.readSliceShort(content_buf) catch |err| switch (err) {
-        error.ReadFailed => return reader.err.?,
-    };
+    const content_len = try io_mod.readFilePositionalAll(&file, content_buf, 0);
     const content = content_buf[0..content_len];
     if (content.len > file_byte_cap) {
         logOversizedFile(display_path);

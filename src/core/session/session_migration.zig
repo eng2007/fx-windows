@@ -938,10 +938,24 @@ fn replayMigrationEvents(
         return error.InvalidSessionFormat;
     }
 
+    var source: std.Io.Reader = undefined;
+    var owned_bytes: ?[]u8 = null;
+    defer if (owned_bytes) |bytes| alloc.free(bytes);
     var file_buffer: [8192]u8 = undefined;
-    var file_reader = file.reader(io_mod.getIo(), &file_buffer);
+    if (comptime @import("builtin").os.tag == .windows) {
+        const byte_count = std.math.cast(usize, position.through_event_log_bytes) orelse
+            return error.InvalidSessionFormat;
+        const bytes = try alloc.alloc(u8, byte_count);
+        errdefer alloc.free(bytes);
+        if (try io_mod.readFilePositionalAll(&file, bytes, 0) != bytes.len) return error.ReadFailed;
+        owned_bytes = bytes;
+        source = std.Io.Reader.fixed(bytes);
+    } else {
+        const file_reader = file.reader(io_mod.getIo(), &file_buffer);
+        source = file_reader.interface;
+    }
     var limit_buffer: [4096]u8 = undefined;
-    var limited = file_reader.interface.limited(
+    var limited = source.limited(
         .limited64(position.through_event_log_bytes),
         &limit_buffer,
     );

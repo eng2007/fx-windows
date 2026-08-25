@@ -2045,8 +2045,8 @@ test "loadStartupState defaults fast mode on only for the compiled Gateway defau
 
     const fixture = try std.fmt.allocPrint(
         std.testing.allocator,
-        "{{\"workspaces\":{{\"{s}\":{{\"model\":\"openai/gpt-5\"}},\"{s}\":{{\"fast_mode\":false}},\"{s}\":{{\"provider\":\"codex\",\"codex_model\":\"gpt-5.4-mini\"}}}}}}\n",
-        .{ configured_root, disabled_root, codex_root },
+        "{{\"workspaces\":{{\"{f}\":{{\"model\":\"openai/gpt-5\"}},\"{f}\":{{\"fast_mode\":false}},\"{f}\":{{\"provider\":\"codex\",\"codex_model\":\"gpt-5.4-mini\"}}}}}}\n",
+        .{ std.zig.fmtString(configured_root), std.zig.fmtString(disabled_root), std.zig.fmtString(codex_root) },
     );
     defer std.testing.allocator.free(fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);
@@ -2094,8 +2094,8 @@ test "loadStartupState resolves startup scrollback default and explicit false" {
 
     const fixture = try std.fmt.allocPrint(
         std.testing.allocator,
-        "{{\"workspaces\":{{\"{s}\":{{\"startup_scrollback\":false}}}}}}\n",
-        .{disabled_root},
+        "{{\"workspaces\":{{\"{f}\":{{\"startup_scrollback\":false}}}}}}\n",
+        .{std.zig.fmtString(disabled_root)},
     );
     defer std.testing.allocator.free(fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);

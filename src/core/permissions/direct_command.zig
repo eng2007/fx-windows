@@ -970,6 +970,8 @@ test "git direct profile removes ambient authority and disables optional mutatio
 }
 
 test "direct executor runs a supported pipeline and reports final output" {
+    if (builtin.os.tag != .macos and builtin.os.tag != .linux) return error.SkipZigTest;
+
     var admission = try command_effect.plan(
         std.testing.allocator,
         "printf x | wc -c",

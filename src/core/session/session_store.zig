@@ -4042,6 +4042,12 @@ pub const Store = struct {
             }
             return error.SessionRecoveryIndeterminate;
         };
+        // Windows does not allow a directory to be renamed while files inside
+        // it remain open. Preserve the committed position, then release the
+        // staged writer before atomically promoting its directory.
+        const target_position = target.position;
+        target.deinit(alloc);
+        target_owned = false;
         const promotion = self.promoteRecoveryStagedSession(
             &staging_root,
             recovered_id,
@@ -4055,8 +4061,6 @@ pub const Store = struct {
         };
         target_promoted = true;
         if (promotion == .indeterminate) {
-            target.deinit(alloc);
-            target_owned = false;
             return .{
                 .source_session_id = source_id,
                 .recovered_session_id = recovered_id,
@@ -4070,7 +4074,7 @@ pub const Store = struct {
         self.publishRecoveredLatestPointer(
             alloc,
             recovered,
-            target.position,
+            target_position,
             source_id,
             options,
         ) catch |err| {
@@ -4079,8 +4083,6 @@ pub const Store = struct {
                 "event=session_recovery_target_indeterminate target={s} latest_err={s}",
                 .{ recovered_id, @errorName(err) },
             );
-            target.deinit(alloc);
-            target_owned = false;
             return .{
                 .source_session_id = source_id,
                 .recovered_session_id = recovered_id,
@@ -4088,9 +4090,6 @@ pub const Store = struct {
                 .status = .indeterminate,
             };
         };
-        target.deinit(alloc);
-        target_owned = false;
-
         var verified = self.resumeExactForWrite(
             alloc,
             recovered_id,
@@ -4593,8 +4592,10 @@ fn deleteSnapshotFilesAddedByMigration(
 test "session snapshot locators resolve through their owning store" {
     const alloc = std.testing.allocator;
     var history = try alloc.alloc(session.HistoryTurn, 1);
-    errdefer alloc.free(history);
-    history[0] = try session.makeAssistantTurn(alloc, "images", "done");
+    history[0] = session.makeAssistantTurn(alloc, "images", "done") catch |err| {
+        alloc.free(history);
+        return err;
+    };
     defer session.freeHistoryTurnSlice(alloc, history);
     history[0].assistant.user.images = try session.dupeImageAttachmentSlice(alloc, &.{
         .{
@@ -4625,14 +4626,23 @@ test "session snapshot locators resolve through their owning store" {
         "id",
     );
 
-    try std.testing.expectEqualStrings(
-        "/new/fx-home/sessions/id/images/image-1-aaaaaaaaaaaaaaaa.bin",
-        history[0].assistant.user.images[0].snapshot_path.?,
-    );
-    try std.testing.expectEqualStrings(
-        "/new/fx-home/sessions/id/images/image-2-bbbbbbbbbbbbbbbb.bin",
-        history[0].assistant.user.images[1].snapshot_path.?,
-    );
+    const expected_first = try std.fs.path.join(alloc, &.{
+        "/new/fx-home/sessions",
+        "id",
+        "images",
+        "image-1-aaaaaaaaaaaaaaaa.bin",
+    });
+    defer alloc.free(expected_first);
+    try std.testing.expectEqualStrings(expected_first, history[0].assistant.user.images[0].snapshot_path.?);
+
+    const expected_second = try std.fs.path.join(alloc, &.{
+        "/new/fx-home/sessions",
+        "id",
+        "images",
+        "image-2-bbbbbbbbbbbbbbbb.bin",
+    });
+    defer alloc.free(expected_second);
+    try std.testing.expectEqualStrings(expected_second, history[0].assistant.user.images[1].snapshot_path.?);
     try std.testing.expect(history[0].assistant.user.images[2].snapshot_path == null);
 }
 
@@ -8919,6 +8929,8 @@ test "bounded doctor inspection stops at valid session limit" {
 }
 
 test "doctor reports unsafe managed child artifacts" {
+    if (comptime compat.is_windows) return error.SkipZigTest;
+
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -9030,10 +9042,12 @@ test "doctor ignores legacy task records" {
         .{ .iterate = true },
     );
     defer session_dir.close(io_mod.getIo());
-    try session_dir.setPermissions(
-        io_mod.getIo(),
-        compat.filePermissionsFromMode(0o700),
-    );
+    if (comptime !compat.is_windows) {
+        try session_dir.setPermissions(
+            io_mod.getIo(),
+            compat.filePermissionsFromMode(0o700),
+        );
+    }
     try session_dir.createDir(
         io_mod.getIo(),
         "tasks",
@@ -9049,7 +9063,9 @@ test "doctor ignores legacy task records" {
         corrupt_path,
         "{broken",
     );
-    chmodPath(alloc, corrupt_path, 0o600) catch return error.SkipZigTest;
+    if (comptime !compat.is_windows) {
+        chmodPath(alloc, corrupt_path, 0o600) catch return error.SkipZigTest;
+    }
 
     var diagnostics = try ctx.store.inspectForDoctor(alloc);
     defer freeDoctorDiagnostics(alloc, &diagnostics);

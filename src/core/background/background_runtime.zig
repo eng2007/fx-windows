@@ -4100,6 +4100,10 @@ test "stopAndForgetWorkspace removes only current workspace tasks" {
     var runtime = testBackgroundRuntime();
     defer runtime.deinit(alloc);
 
+    const workspace_root = if (compat.is_windows) "C:\\tmp\\workspace" else "/tmp/workspace";
+    const workspace_child = if (compat.is_windows) "C:\\tmp\\workspace\\web" else "/tmp/workspace/web";
+    const other_root = if (compat.is_windows) "C:\\tmp\\other" else "/tmp/other";
+
     const Stub = struct {
         var signaled: usize = 0;
         fn match(
@@ -4137,19 +4141,19 @@ test "stopAndForgetWorkspace removes only current workspace tasks" {
         .pid = "12345",
         .process_token = token,
         .command = "npm run dev",
-        .cwd = "/tmp/workspace/web",
+        .cwd = workspace_child,
         .log_path = "/tmp/workspace.log",
         .expect_url = true,
     });
     const other_id = try runtime.registerBackground(alloc, .{
         .pid = "67890",
         .command = "npm run dev",
-        .cwd = "/tmp/other",
+        .cwd = other_root,
         .log_path = "/tmp/other.log",
         .expect_url = true,
     });
 
-    runtime.stopAndForgetWorkspace(alloc, "/tmp/workspace");
+    runtime.stopAndForgetWorkspace(alloc, workspace_root);
 
     try std.testing.expectEqual(@as(usize, 1), Stub.signaled);
     try std.testing.expectEqual(@as(usize, 1), runtime.supervisor.tasks.items.len);
