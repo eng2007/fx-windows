@@ -5,97 +5,66 @@
 - Repository: `C:\Users\n100\Desktop\GutHub\fx-windows`
 - Branch: `main`
 - Remote: `origin` (`eng2007/fx-windows`)
-- Parent commit at the start of this checkpoint: `8ae497db6818b6807154addd88af28992051dfe1`
-- Zig 0.16.0 is installed machine-wide through Winget. The working executable is `C:\Program Files\WinGet\Links\zig.exe`; it targets the complete package under `C:\Program Files\WinGet\Packages\zig.zig_Microsoft.Winget.Source_8wekyb3d8bbwe\zig-x86_64-windows-0.16.0\`.
-- The older manual `C:\Program Files\Zig\zig.exe` installation is incomplete because its `lib/compiler/test_runner.zig` is missing. Do not use it.
+- Current code commit before this handoff: `2101823 Fix Windows file reading and recovery paths`
+- Previous Windows checkpoint: `ecfadc5 Advance Windows path and test support`
+- Zig 0.16.0 is installed machine-wide through Winget. Use `C:\Program Files\WinGet\Links\zig.exe` by prepending `C:\Program Files\WinGet\Links` to `PATH`.
+- Do not use the incomplete older `C:\Program Files\Zig\zig.exe` installation.
 - `zig-out/bin/fx.exe` remains intentionally tracked in this Windows fork.
-- `graphify-out/` is generated, untracked, and intentionally excluded from this commit.
+- `graphify-out/` is generated and untracked. Do not commit it.
 - Full CI has not run. The Windows port must not be described as ready or complete.
 
-## Work completed in this checkpoint
+## Work completed through `2101823`
 
-### Platform-aware test sinks and Windows handle I/O
+- Replaced several Zig `File.reader` paths that panic on Windows overlapped handles with the compatibility positional reader. Covered file reads, session migration, terminal host identity, grep output, task logs, snapshots, ACP resources, and mutation preimages.
+- Fixed Windows recovery-directory promotion, including handle lifetime and a recovery-path double free.
+- Added native Windows path handling for file URIs, drive roots, separators, bounded file mutation resolution, snapshots, image prompts, and JSON fixtures.
+- Added Windows-safe null-device and debug-trace append behavior.
+- Kept POSIX-only expectations out of Windows where the underlying feature is genuinely unavailable rather than weakening product behavior.
+- Restored and passed all 24 fuzz tests individually.
+- Built `zig-out/bin/fx.exe` successfully.
+- Exercised the fresh repository binary on real interactions: it read multiple project files and ran the grep tool. The controlled agent run exited normally under `FX_MAX_AGENT_STEPS=4`.
 
-- Added `io_mod.openNullDevice` and replaced direct `/dev/null` opens in `src/main.zig` and transcript runtime tests.
-- Windows null opens use `\\.\NUL`.
-- `compat.readFileHandle` now treats immediate and pending `ERROR_HANDLE_EOF` as EOF.
-- POSIX `readFileHandle` now advances the supplied offset for consistent semantics.
-- Added synchronous-handle fallback for Windows positional writes and a Windows file-end offset helper.
-- ACP capture tests that previously failed through `readFileToEnd` now pass.
+## Test-run findings
 
-### File URI and Windows path normalization
+- The original monolithic Windows runner advanced from the old test 665 boundary to test 4007 before hanging because terminal tests leak global process state when thousands of tests share one process.
+- To continue past that point, use small temporary import roots and run related module groups independently. Do not commit those temporary roots.
+- A first isolated group imported terminal, input approval, ACP sessions, task helpers, shared text helpers, and core tooling. It expanded to 8449 tests because of transitive imports, so it was stopped after producing excessive output.
+- That run exposed a real focused failure in `src/core/tooling/tool_runtime.zig`:
 
-- ACP local resource parsing accepts canonical Windows `file:///C:/...` paths and still rejects remote hosts, query strings, fragments, NUL bytes, relative targets, and parent traversal through either slash style.
-- The ACP resource test now emits valid JSON instead of interpolating raw Windows backslashes into a JSON string.
-- `compat.dirPathFromHandle` strips Win32 `\\?\` drive prefixes and converts `\\?\UNC\...` to ordinary UNC paths before returning them to the application.
-- Image path normalization preserves Windows backslash separators instead of treating every backslash as a shell escape.
+```text
+disabled automatic reviewer returns a recoverable denial without a human prompt
+expected .deny, found .policy_denied
+```
 
-### Images, snapshots, and composer history
+- The focused reproduction is deterministic: 4 tests passed and 1 failed. The assertion is at `src/core/tooling/tool_runtime.zig:5599`.
+- The two processes belonging to the oversized run (`zig.exe` and its generated `root.exe`) were explicitly stopped. No diagnostic test process was intentionally left running.
 
-- Snapshot directory walking accepts normalized Windows drive paths and tolerates local extended drive paths at the boundary.
-- Verified snapshot reads use the compatibility handle reader instead of Zig 0.16 `File.reader`, which can panic on overlapped Windows handles.
-- Absolute Windows image paths are promoted correctly.
-- Image prompts can be submitted, recalled from composer history, cloned to a fresh snapshot, and resubmitted with skill provenance.
-- Tests no longer derive a snapshot parent with a hardcoded `/` separator.
+## Focused reproduction
 
-### Permission-first file mutations on Windows
-
-- The bounded file mutation resolver now starts from the native filesystem root (`C:\`, UNC root, or `/`) instead of always opening `/`.
-- It uses the native component iterator, preserves the root while processing `..`, handles both Windows separators, and restarts absolute symlink/reparse targets from their own root.
-- Permission proof validation recognizes a native root ending rather than assuming the root length is one byte.
-- Existing-file preimages use `io_mod.readFileToEnd`, avoiding Zig 0.16 positional-reader panics on Windows overlapped handles.
-- The ACP automatic external-file mutation test now passes for both a missing target and an existing target without bypassing the permission system.
-
-### Debug trace append semantics
-
-- Windows trace appends no longer use POSIX `lseek` on a Win32 handle.
-- Trace files are locked through the Windows compatibility lock, their end offset is obtained with `SetFilePointerEx`, and lines are appended with positional writes.
-- The stale-paste trace regression now preserves all emitted lines and passes.
-
-## Focused verification performed
-
-All focused tests used Zig 0.16.0 from `C:\Program Files\WinGet\Links\zig.exe`.
-
-- `session reset traces and clears active paste state`: 16/16 passed.
-- `ACP stream adapter strips ANSI`: 14/14 passed.
-- `parsePromptInput preserves resource text and accepts only local absolute file targets`: 13/13 passed.
-- `normalizePathInput preserves Windows path separators`: 13/13 passed.
-- `app_input_runtime submits an absolute image path instead of treating it as a command`: 13/13 passed.
-- `app_input_runtime recalled image and skill resubmit with fresh provenance`: 13/13 passed.
-- `ACP auto mode automatic review allows or asks prepared external file mutation`: 14/14 passed.
-- `app_input_runtime rejected second image keeps the first pending image and its snapshot`: 13/13 passed.
-- `app_input_runtime new paste traces and clears stale inactive state`: 15/15 passed.
-- `zig fmt` was run on every changed Zig file.
-- `git diff --check` passed before writing this handoff.
-
-## Full Windows test status
-
-- A freshly compiled direct runner contained 8448 tests.
-- Before the latest fixes, it reached test 665 and then panicked in `app_input_runtime rejected second image keeps the first pending image and its snapshot` because the test searched only for `/` in a Windows path.
-- Nonfatal failures seen before that fatal boundary were:
-  - ACP external file mutation expected `.once` but received `.policy_denied` due `bad_path_name` from the POSIX-only bounded resolver.
-  - stale-paste trace expectations failed because Windows trace appends produced an empty or overwritten file.
-- All three failures above now pass as focused regressions.
-- A new full run was started after those fixes but was interrupted by the user during compilation. Its three remaining Zig processes were explicitly stopped before this checkpoint commit.
-- Therefore the suite has not yet been rerun beyond test 665, and additional POSIX assumptions may remain.
-- `zig build test` sometimes leaves its Windows `--listen=-` wrapper waiting after the test process exits. When that happens, stop only the stale wrapper and run the newly built `.zig-cache\o\<hash>\test.exe` directly to see named failures.
-
-## Remaining work
-
-1. Rebuild the full Debug test executable and run it directly past test 665.
-2. Fix the next fatal boundary, then address every nonfatal Windows expectation failure with focused regressions.
-3. Audit remaining Unix command, login-shell, URI, separator, `/tmp`, and reparse-point assumptions exposed after test 665.
-4. Run `zig fmt --check src/`, focused tests, and a fresh `zig build`.
-5. Exercise the affected happy paths with `./zig-out/bin/fx.exe`; do not use `fx` from `PATH`.
-6. Create a non-main feature branch, push a clean checkpoint, open a draft PR with `type: bug`, and run Full CI for the exact commit on all required Linux and macOS runners.
-7. Run the final ship gate only after exact-commit Full CI passes. Do not mark the PR ready before it reports `SHIP`.
-
-## Open question
-
-Graphify detected 784 repository files, which exceeds its 500-file threshold. Semantic graph extraction is paused until the user chooses a narrower scope. The suggested first scope was `src` or `tests`; `graphify-out/` must remain out of commits.
-
-## Suggested first command
+Create a temporary root that imports `core/tooling/tool_runtime.zig` and its desired peer modules, then run the exact filter. The deleted checkpoint root used the standard generated build-options module:
 
 ```powershell
-& 'C:\Program Files\WinGet\Links\zig.exe' build test -Doptimize=Debug --summary all
+$env:Path = 'C:\Program Files\WinGet\Links;' + $env:Path
+zig test -ODebug --dep build_options `
+  '-Mroot=src/windows_port_test_root.zig' `
+  '-Mbuild_options=.zig-cache\c\c5fa1e49ae44e9e477a3f9412dde9879\options.zig' `
+  -lc `
+  --test-filter 'disabled automatic reviewer returns a recoverable denial without a human prompt'
 ```
+
+The `.zig-cache` options hash may change after a clean build. Obtain the current path from a verbose Zig build when necessary.
+
+## Next work
+
+1. Trace why the automatic-reviewer test receives `.policy_denied` on Windows. Inspect the path validation or permission-admission reason before changing the expectation; preserve permission-first behavior.
+2. Add or retain a focused Windows regression and make the exact filtered test pass.
+3. Continue the Windows suite in small module groups so terminal global state cannot block unrelated modules. Record every first failure and fix production code when the behavior is cross-platform.
+4. Audit the remaining explicit POSIX assumptions, especially `/dev/null` in terminal paths, Unix shell commands and URI expectations. Some paths are capability-gated; verify before adding skips.
+5. Run `zig fmt --check src/`, focused tests, and `zig build`.
+6. Exercise the changed happy path with the freshly built `./zig-out/bin/fx.exe`; never use bare `fx` from `PATH`.
+7. Create a non-main feature branch, push a clean checkpoint, open a draft PR with `type: bug`, and run Full CI for the exact commit on all required Linux and macOS runners.
+8. Run the final ship gate only after exact-commit Full CI passes. Do not mark the PR ready before it reports `SHIP`.
+
+## Graphify status
+
+`graphify-out/graph.json` does not exist. Detection found 784 repository files, exceeding graphify's 500-file threshold, so a full graph build is paused until a narrower scope such as `src` or `tests` is selected. This does not block direct Windows-port work.
