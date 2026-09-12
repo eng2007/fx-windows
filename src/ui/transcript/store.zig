@@ -23,6 +23,7 @@ const types = @import("../../core/shared/types.zig");
 const command_output_content = @import("../../core/tooling/command_output_content.zig");
 const command_output_runtime = @import("command_output_runtime.zig");
 const render_engine = @import("../render_engine.zig");
+const assistant_wrap = @import("../render_engine/assistant_wrap.zig");
 const source_preparation = @import("source_preparation.zig");
 const user_message_card = @import("../assistant/user_message_card.zig");
 const input_visual_layout = @import("../input/visual_layout.zig");
@@ -184,6 +185,10 @@ fn entryRetainedBytes(entry: TranscriptEntry) usize {
         .assistant_code_block => |e| e.block.language.len + e.block.code.len,
         .assistant_thematic_rule => 0,
     };
+}
+
+pub fn entrySnapshotRetainedBytes(entry: TranscriptEntry) usize {
+    return @sizeOf(TranscriptEntry) +| entryRetainedBytes(entry);
 }
 
 fn dupeSkillTokenSpans(alloc: Allocator, skill_tokens: []const SkillTokenSpan) ![]SkillTokenSpan {
@@ -438,6 +443,10 @@ fn pruneOrphanedCommandOutputBlocks(
     var changed = false;
     var i: usize = 0;
     while (i < self.command_output_blocks.items.len) {
+        if (self.command_output_blocks.items[i].live_entry_ids.items.len != 0) {
+            i += 1;
+            continue;
+        }
         if (self.command_output_display.open_command_block) |open| {
             if (open == i) {
                 i += 1;
@@ -602,7 +611,12 @@ fn commandOutputLineLocation(
     return null;
 }
 
-fn trimProtectedEntriesToBudget(self: anytype, alloc: Allocator, cap: usize, protected_id: ?u32) !bool {
+const RetentionPrefixTrim = struct {
+    entry_id: u32,
+    bytes: usize,
+};
+
+fn trimProtectedEntriesToBudget(self: anytype, alloc: Allocator, cap: usize, protected_id: ?u32, prefix_trims: ?*std.ArrayList(RetentionPrefixTrim)) !bool {
     var changed = false;
     var total = retainedStructuredBytes(self);
     while (total > cap) {
@@ -618,7 +632,9 @@ fn trimProtectedEntriesToBudget(self: anytype, alloc: Allocator, cap: usize, pro
             if (before == 0) continue;
 
             const target = before -| excess;
-            if (try trimEntryRetainedBytes(alloc, entry, target)) {
+            if (prefix_trims) |trims| try trims.ensureUnusedCapacity(alloc, 1);
+            if (try trimEntryRetainedBytes(alloc, entry, target)) |removed_bytes| {
+                if (prefix_trims) |trims| trims.appendAssumeCapacity(.{ .entry_id = entry_id, .bytes = removed_bytes });
                 const after = entryRetainedBytes(entry.*);
                 total -|= before - after;
                 changed = true;
@@ -633,27 +649,145 @@ fn trimProtectedEntriesToBudget(self: anytype, alloc: Allocator, cap: usize, pro
     return changed;
 }
 
-fn trimEntryRetainedBytes(alloc: Allocator, entry: *TranscriptEntry, target: usize) !bool {
+fn trimEntryRetainedBytes(alloc: Allocator, entry: *TranscriptEntry, target: usize) !?usize {
     switch (entry.*) {
         .raw_bytes => |*e| {
-            if (e.bytes.len <= target) return false;
-            const start = cappedTailStart(e.bytes, target);
+            if (e.bytes.len <= target) return null;
+            const start = retainedTextStart(e.bytes, target);
             const retained = try alloc.dupe(u8, e.bytes[start..]);
             alloc.free(e.bytes);
             e.bytes = retained;
-            return true;
+            return start;
         },
         .assistant_turn => |*e| {
-            if (e.segments.text.items.len <= target) return false;
-            const start = cappedTailStart(e.segments.text.items, target);
-            if (start == 0) return false;
+            if (e.segments.text.items.len <= target) return null;
+            const start = retainedTextStart(e.segments.text.items, target);
+            if (start == 0) return null;
             const remaining = e.segments.text.items.len - start;
             std.mem.copyForwards(u8, e.segments.text.items[0..remaining], e.segments.text.items[start..]);
             e.segments.text.items.len = remaining;
-            return true;
+            return start;
         },
-        .assistant_table, .assistant_code_block, .assistant_thematic_rule => return false,
-        .semantic_notice, .user_turn => return false,
+        .assistant_table, .assistant_code_block, .assistant_thematic_rule => return null,
+        .semantic_notice, .user_turn => return null,
+    }
+}
+
+fn retainedTextStart(bytes: []const u8, target: usize) usize {
+    var start = cappedTailStart(bytes, target);
+    while (start < bytes.len and bytes[start] & 0xc0 == 0x80) : (start += 1) {}
+    return start;
+}
+
+test "retention text cuts preserve UTF8 boundaries" {
+    const text = "é界abc";
+    for (0..text.len + 1) |target| {
+        const start = retainedTextStart(text, target);
+        try std.testing.expect(text.len - start <= target);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(text[start..]));
+    }
+    try std.testing.expectEqual(@as(usize, 5), retainedTextStart(text, 5));
+    try std.testing.expectEqual(@as(usize, 4), retainedTextStart("abc\ndef", 5));
+}
+
+test "retention rebase maps a cut inside a wrapped assistant paragraph" {
+    const alloc = std.testing.allocator;
+    const Runtime = @import("runtime.zig").TranscriptRuntime;
+    var runtime = Runtime{ .layout = .{ .cols = 22, .rows = 12, .content_bottom = 8, .divider_top_row = 9, .input_row = 10, .divider_bottom_row = 11, .hint_row = 12 } };
+    defer runtime.deinit(alloc);
+    const entry_id = try runtime.appendAssistantTurnEntry(alloc);
+    const text = "alpha 界 café repeated words repeated words repeated words repeated words repeated words repeated words repeated words";
+    try runtime.lookupAssistantSegments(entry_id).?.text.appendSlice(alloc, text);
+    var before = try source_preparation.prepareRetentionSource(&runtime, alloc);
+    defer before.deinit(alloc);
+    var retained = try cloneRecordedMutationState(&runtime, alloc);
+    defer retained.deinit(alloc);
+    const removed = (try trimEntryRetainedBytes(alloc, &retained.entries.items[0], text.len - 8)).?;
+    var after = try source_preparation.prepareRetentionSource(&retained, alloc);
+    defer after.deinit(alloc);
+    const old_rows = try assistant_wrap.retentionSourceRows(alloc, text, 22);
+    defer alloc.free(old_rows);
+    const new_rows = try assistant_wrap.retentionSourceRows(alloc, retained.lookupAssistantSegments(entry_id).?.text.items, 22);
+    defer alloc.free(new_rows);
+    const entries = [_]source_preparation.RetentionEntryRows{.{ .entry_id = entry_id, .removed_bytes = removed, .before = old_rows, .retained = new_rows }};
+    var mapping = try source_preparation.RetentionRebase.init(alloc, &before, &after, &entries);
+    defer mapping.deinit(alloc);
+    try std.testing.expect(old_rows.len > 4);
+    const surviving_byte = old_rows[4] - removed;
+    var expected: u32 = 0;
+    for (new_rows, 0..) |source_byte, row| {
+        if (source_byte > surviving_byte) break;
+        expected = @intCast(row);
+    }
+    try std.testing.expectEqual(expected, mapping.visual(4));
+    try std.testing.expectEqual(@as(usize, expected), mapping.line(4));
+}
+
+test "retention rebase assistant byte endpoint follows source within rewrapped row" {
+    const alloc = std.testing.allocator;
+    const Runtime = @import("runtime.zig").TranscriptRuntime;
+    for ([_]struct { text: []const u8, marker: []const u8 }{
+        .{ .text = "abcdefghijkl", .marker = "g" },
+        .{ .text = "ab界cdefghijkl", .marker = "e" },
+        .{ .text = "ab\x1b[31mcdefghijkl\x1b[0m", .marker = "g" },
+    }) |case| {
+        var runtime = Runtime{ .layout = .{ .cols = 8, .rows = 12, .content_bottom = 8, .divider_top_row = 9, .input_row = 10, .divider_bottom_row = 11, .hint_row = 12 } };
+        defer runtime.deinit(alloc);
+        const entry_id = try runtime.appendAssistantTurnEntry(alloc);
+        try runtime.lookupAssistantSegments(entry_id).?.text.appendSlice(alloc, case.text);
+        var before = try source_preparation.prepareRetentionSource(&runtime, alloc);
+        defer before.deinit(alloc);
+        var retained = try cloneRecordedMutationState(&runtime, alloc);
+        defer retained.deinit(alloc);
+        const removed = (try trimEntryRetainedBytes(alloc, &retained.entries.items[0], case.text.len - 2)).?;
+        var after = try source_preparation.prepareRetentionSource(&retained, alloc);
+        defer after.deinit(alloc);
+        var old_map = try assistant_wrap.retentionSourceMap(alloc, case.text, 8);
+        defer old_map.deinit(alloc);
+        var new_map = try assistant_wrap.retentionSourceMap(alloc, retained.lookupAssistantSegments(entry_id).?.text.items, 8);
+        defer new_map.deinit(alloc);
+        const entries = [_]source_preparation.RetentionEntryRows{.{ .entry_id = entry_id, .removed_bytes = removed, .before = old_map.rows.items, .retained = new_map.rows.items, .assistant_before = old_map, .assistant_retained = new_map }};
+        var mapping = try source_preparation.RetentionRebase.init(alloc, &before, &after, &entries);
+        defer mapping.deinit(alloc);
+        const old_point = std.mem.find(u8, before.bytes, case.marker).?;
+        const new_point = std.mem.find(u8, after.bytes, case.marker).?;
+        try std.testing.expectEqual(new_point, mapping.byte(old_point));
+        try std.testing.expectEqual(new_point + 1, mapping.byte(old_point + 1));
+    }
+}
+
+test "retention rebase compact group cutoff follows surviving children" {
+    const alloc = std.testing.allocator;
+    const Runtime = @import("runtime.zig").TranscriptRuntime;
+    for ([_]usize{ 0, 1 }) |removed_index| {
+        var runtime = Runtime{ .layout = .{ .cols = 60, .rows = 12, .content_bottom = 8, .divider_top_row = 9, .input_row = 10, .divider_bottom_row = 11, .hint_row = 12 }, .collapse_tool_calls = false };
+        defer runtime.deinit(alloc);
+        for ([_][]const u8{ "● first-child\n", "● second-child\n", "● third-child\n" }) |text| {
+            _ = try runtime.appendRawTranscriptEntryClassified(alloc, text, .tool_status);
+        }
+        var before = try source_preparation.prepareRetentionSource(&runtime, alloc);
+        defer before.deinit(alloc);
+        try std.testing.expect(std.mem.find(u8, before.bytes, "├ second-child") != null);
+        var retained = try cloneRecordedMutationState(&runtime, alloc);
+        defer retained.deinit(alloc);
+        var ids: EntryIdSet = .empty;
+        defer ids.deinit(alloc);
+        for (runtime.entries.items, 0..) |entry, index| if (index != removed_index) {
+            try ids.put(alloc, entry.id(), {});
+        };
+        compactEntriesToRetainedSet(&retained, alloc, &ids);
+        var after = try source_preparation.prepareRetentionSource(&retained, alloc);
+        defer after.deinit(alloc);
+        var mapping = try source_preparation.RetentionRebase.init(alloc, &before, &after, &.{});
+        defer mapping.deinit(alloc);
+        try std.testing.expectEqual(@as(usize, 0), mapping.line(0));
+        const old_cut = std.mem.find(u8, before.bytes, "└ third-child").?;
+        const new_cut = std.mem.find(u8, after.bytes, "└ third-child").?;
+        try std.testing.expectEqual(new_cut, mapping.byte(old_cut));
+        const old_line = std.mem.count(u8, before.bytes[0..old_cut], "\n");
+        const new_line = std.mem.count(u8, after.bytes[0..new_cut], "\n");
+        try std.testing.expectEqual(new_line, mapping.line(old_line));
+        try std.testing.expectEqual(@as(u32, @intCast(new_line)), mapping.visual(@intCast(old_line)));
     }
 }
 
@@ -749,6 +883,15 @@ pub fn enforceStructuredRetentionAndReport(
     self: anytype,
     alloc: Allocator,
     protected_id: ?u32,
+) !bool {
+    return enforceStructuredRetentionWithTrims(self, alloc, protected_id, null);
+}
+
+fn enforceStructuredRetentionWithTrims(
+    self: anytype,
+    alloc: Allocator,
+    protected_id: ?u32,
+    prefix_trims: ?*std.ArrayList(RetentionPrefixTrim),
 ) !bool {
     const cap = self.max_retained_transcript_bytes;
     var entry_ids: EntryIdSet = .empty;
@@ -869,7 +1012,7 @@ pub fn enforceStructuredRetentionAndReport(
     }
 
     if (total > cap) {
-        if (try trimProtectedEntriesToBudget(self, alloc, cap, protected_id)) {
+        if (try trimProtectedEntriesToBudget(self, alloc, cap, protected_id, prefix_trims)) {
             changed = true;
         }
     }
@@ -944,25 +1087,51 @@ pub fn resetVisualEpoch(self: anytype, alloc: Allocator, welcome: []const u8) !v
     std.debug.assert(welcome.len > 0);
     try self.assertCanMutateTranscript();
 
-    const pinned_count = lifecyclePinCount(self);
     var replacement_entries: std.ArrayList(TranscriptEntry) = .empty;
-    errdefer {
-        for (replacement_entries.items) |*entry| entry.deinit(alloc);
-        replacement_entries.deinit(alloc);
-    }
-    try replacement_entries.ensureTotalCapacity(alloc, pinned_count + 1);
+    errdefer replacement_entries.deinit(alloc);
+    try replacement_entries.ensureTotalCapacity(alloc, self.entries.items.len + 1);
 
+    // Staging borrows retained payloads until publication; only the new welcome
+    // belongs to this scope on failure.
     const welcome_copy = try alloc.dupe(u8, welcome);
-    replacement_entries.appendAssumeCapacity(.{ .raw_bytes = .{
-        .id = self.next_entry_id,
-        .created_at_ms = io_mod.milliTimestamp(),
-        .bytes = welcome_copy,
-        .class = .welcome,
-    } });
-
+    errdefer alloc.free(welcome_copy);
+    var replaced_welcome = false;
+    var hidden_count: usize = 0;
+    var pinned_count: usize = 0;
     for (self.entries.items) |entry| {
-        if (entry != .raw_bytes or !entry.raw_bytes.lifecycle_pinned) continue;
-        replacement_entries.appendAssumeCapacity(try cloneEntry(alloc, entry));
+        if (entry == .raw_bytes and entry.raw_bytes.class == .welcome) {
+            if (!replaced_welcome) {
+                replacement_entries.appendAssumeCapacity(.{ .raw_bytes = .{
+                    .id = entry.raw_bytes.id,
+                    .created_at_ms = entry.raw_bytes.created_at_ms,
+                    .bytes = welcome_copy,
+                    .class = .welcome,
+                } });
+                replaced_welcome = true;
+            }
+            continue;
+        }
+        const pinned = switch (entry) {
+            .raw_bytes => |raw| raw.lifecycle_pinned,
+            .semantic_notice => |notice| notice.pending_replacement,
+            else => false,
+        };
+        var retained = entry;
+        if (pinned) {
+            pinned_count += 1;
+        } else {
+            retained.hideInline();
+            hidden_count += 1;
+        }
+        replacement_entries.appendAssumeCapacity(retained);
+    }
+    if (!replaced_welcome) {
+        replacement_entries.appendAssumeCapacity(.{ .raw_bytes = .{
+            .id = self.next_entry_id,
+            .created_at_ms = io_mod.milliTimestamp(),
+            .bytes = welcome_copy,
+            .class = .welcome,
+        } });
     }
 
     const cols: u16 = if (self.layout.cols > 0) self.layout.cols else 80;
@@ -987,15 +1156,18 @@ pub fn resetVisualEpoch(self: anytype, alloc: Allocator, welcome: []const u8) !v
     replacement_transcript = .empty;
     self.transcript_cache_origin_untrimmed = rendered_start == 0;
 
-    for (old_entries.items) |*entry| entry.deinit(alloc);
+    for (old_entries.items) |*entry| {
+        if (entry.* == .raw_bytes and entry.raw_bytes.class == .welcome) entry.deinit(alloc);
+    }
     old_entries.deinit(alloc);
     old_transcript.deinit(alloc);
-    for (self.folded_command_blocks.items) |*block| block.deinit(alloc);
-    self.folded_command_blocks.clearRetainingCapacity();
-    for (self.command_output_blocks.items) |*block| block.deinit(alloc);
-    self.command_output_blocks.clearRetainingCapacity();
+    debug_trace.logf(
+        "transcript.visual_epoch_reset",
+        "clear display retained={d} hidden={d} pinned={d}",
+        .{ self.entries.items.len - 1, hidden_count, pinned_count },
+    );
 
-    self.next_entry_id +%= 1;
+    if (!replaced_welcome) self.next_entry_id +%= 1;
     self.last_rendered_cols = cols;
     if (comptime @hasDecl(@TypeOf(self.*), "closeFullTranscriptState")) {
         self.closeFullTranscriptState();
@@ -1184,6 +1356,7 @@ pub fn replaceSemanticNoticeAtomic(
     shadow.entries.items[entry_index] = .{ .semantic_notice = .{
         .id = entry_id,
         .created_at_ms = created_at_ms,
+        .inline_hidden = previous.semantic_notice.inline_hidden,
         .topic = owned.topic,
         .tone = owned.tone,
         .body = owned.body,
@@ -1360,7 +1533,10 @@ pub fn flushRecordedCommandOutputSummaryAtomic(
 
     var shadow = try cloneRecordedMutationState(self, alloc);
     defer shadow.deinit(alloc);
-    const dirty_entry_id = command_output_runtime.openCommandOutputDirtyEntryId(&shadow);
+    const dirty_entry_id = command_output_runtime.commandOutputDirtyEntryIdForLifecycle(
+        &shadow,
+        lifecycle_id,
+    );
     const retention_changed = try command_output_runtime.flushCommandOutputSummaryUncommitted(
         &shadow,
         alloc,
@@ -1436,6 +1612,7 @@ pub fn replacePinnedToolStatusForTerminalAtomic(
     new_bytes: []const u8,
     additional_tool_detail_capacity: usize,
     additional_command_output_capacity: usize,
+    turn_cancellation_line: ?[]const u8,
 ) !bool {
     return replacePinnedToolStatusAtomicInternal(
         self,
@@ -1447,6 +1624,7 @@ pub fn replacePinnedToolStatusForTerminalAtomic(
         .{
             .tool_details = additional_tool_detail_capacity,
             .command_output_entries = additional_command_output_capacity,
+            .turn_cancellation_line = turn_cancellation_line,
         },
     );
 }
@@ -1454,9 +1632,12 @@ pub fn replacePinnedToolStatusForTerminalAtomic(
 const LifecycleStatusReservations = struct {
     tool_details: usize = 0,
     command_output_entries: usize = 0,
+    turn_cancellation_line: ?[]const u8 = null,
 
     fn empty(self: LifecycleStatusReservations) bool {
-        return self.tool_details == 0 and self.command_output_entries == 0;
+        return self.tool_details == 0 and
+            self.command_output_entries == 0 and
+            self.turn_cancellation_line == null;
     }
 };
 
@@ -1491,7 +1672,11 @@ fn replacePinnedToolStatusAtomicInternal(
     var shadow = try cloneMutationState(self, alloc);
     defer shadow.deinit(alloc);
     try shadow.tool_details.ensureUnusedCapacity(alloc, reservations.tool_details);
-    try shadow.entries.ensureUnusedCapacity(alloc, reservations.command_output_entries);
+    try shadow.entries.ensureUnusedCapacity(
+        alloc,
+        reservations.command_output_entries +
+            @intFromBool(reservations.turn_cancellation_line != null),
+    );
     try shadow.command_output_blocks.ensureUnusedCapacity(
         alloc,
         reservations.command_output_entries,
@@ -1506,10 +1691,23 @@ fn replacePinnedToolStatusAtomicInternal(
         const entry = shadow.entries.orderedRemove(shadow_index);
         shadow.entries.appendAssumeCapacity(entry);
     }
+    var retention_anchor = entry_id;
+    if (reservations.turn_cancellation_line) |cancellation_line| {
+        const owned = try alloc.dupe(u8, cancellation_line);
+        var handed_off = false;
+        errdefer if (!handed_off) alloc.free(owned);
+        retention_anchor = try appendRawBytesEntryClassified(
+            &shadow,
+            alloc,
+            owned,
+            .turn_cancellation,
+        );
+        handed_off = true;
+    }
     const retention_changed = try enforceStructuredRetentionAndReport(
         &shadow,
         alloc,
-        entry_id,
+        retention_anchor,
     );
     try rebuildTranscriptCacheFromEntries(
         &shadow,
@@ -1535,6 +1733,7 @@ pub fn replacePinnedToolStatusesAtomic(
     alloc: Allocator,
     updates: []const LifecycleEntryUpdate,
     additional_tool_detail_capacity: usize,
+    turn_cancellation_line: ?[]const u8,
 ) !void {
     return replacePinnedToolStatusesAtomicWithRewriteMode(
         self,
@@ -1542,6 +1741,7 @@ pub fn replacePinnedToolStatusesAtomic(
         updates,
         .strict,
         additional_tool_detail_capacity,
+        turn_cancellation_line,
     );
 }
 
@@ -1550,6 +1750,7 @@ pub fn replacePinnedToolStatusesPreservingNormalBufferAnchorAtomic(
     alloc: Allocator,
     updates: []const LifecycleEntryUpdate,
     additional_tool_detail_capacity: usize,
+    turn_cancellation_line: ?[]const u8,
 ) !void {
     return replacePinnedToolStatusesAtomicWithRewriteMode(
         self,
@@ -1557,6 +1758,7 @@ pub fn replacePinnedToolStatusesPreservingNormalBufferAnchorAtomic(
         updates,
         .preserve_same_epoch,
         additional_tool_detail_capacity,
+        turn_cancellation_line,
     );
 }
 
@@ -1566,8 +1768,9 @@ fn replacePinnedToolStatusesAtomicWithRewriteMode(
     updates: []const LifecycleEntryUpdate,
     rewrite_mode: TranscriptSourceRewriteMode,
     additional_tool_detail_capacity: usize,
+    turn_cancellation_line: ?[]const u8,
 ) !void {
-    if (updates.len == 0) return;
+    if (updates.len == 0 and turn_cancellation_line == null) return;
     try self.assertCanMutateTranscript();
 
     var shadow = try cloneMutationState(self, alloc);
@@ -1575,6 +1778,10 @@ fn replacePinnedToolStatusesAtomicWithRewriteMode(
     try shadow.tool_details.ensureUnusedCapacity(
         alloc,
         additional_tool_detail_capacity,
+    );
+    try shadow.entries.ensureUnusedCapacity(
+        alloc,
+        @intFromBool(turn_cancellation_line != null),
     );
     for (updates) |update| {
         const entry_index = rawEntryIndex(&shadow, update.entry_id) orelse
@@ -1587,10 +1794,23 @@ fn replacePinnedToolStatusesAtomicWithRewriteMode(
         shadow.entries.items[entry_index].raw_bytes.bytes = replacement;
         shadow.entries.items[entry_index].raw_bytes.class = .tool_status;
     }
+    var turn_cancellation_entry_id: ?u32 = null;
+    if (turn_cancellation_line) |line| {
+        const owned = try alloc.dupe(u8, line);
+        var handed_off = false;
+        errdefer if (!handed_off) alloc.free(owned);
+        turn_cancellation_entry_id = try appendRawBytesEntryClassified(
+            &shadow,
+            alloc,
+            owned,
+            .turn_cancellation,
+        );
+        handed_off = true;
+    }
     const retention_changed = try enforceStructuredRetentionAndReport(
         &shadow,
         alloc,
-        null,
+        turn_cancellation_entry_id,
     );
     try rebuildTranscriptCacheFromEntries(
         &shadow,
@@ -1600,16 +1820,21 @@ fn replacePinnedToolStatusesAtomicWithRewriteMode(
     shadow.recomputeCursorFromTranscript();
     requestTranscriptPaint(&shadow);
 
-    var dirty_entry_index = rawEntryIndex(&shadow, updates[0].entry_id) orelse
-        return error.MissingLifecycleTranscriptEntry;
-    for (updates[1..]) |update| {
-        dirty_entry_index = @min(
-            dirty_entry_index,
-            rawEntryIndex(&shadow, update.entry_id) orelse
-                return error.MissingLifecycleTranscriptEntry,
-        );
+    var dirty_entry_id: u32 = undefined;
+    if (updates.len > 0) {
+        var dirty_entry_index = rawEntryIndex(&shadow, updates[0].entry_id) orelse
+            return error.MissingLifecycleTranscriptEntry;
+        for (updates[1..]) |update| {
+            dirty_entry_index = @min(
+                dirty_entry_index,
+                rawEntryIndex(&shadow, update.entry_id) orelse
+                    return error.MissingLifecycleTranscriptEntry,
+            );
+        }
+        dirty_entry_id = shadow.entries.items[dirty_entry_index].id();
+    } else {
+        dirty_entry_id = turn_cancellation_entry_id.?;
     }
-    const dirty_entry_id = shadow.entries.items[dirty_entry_index].id();
     try commitAuthoritativeRecordedMutationStateFromEntry(
         self,
         &shadow,
@@ -1790,6 +2015,7 @@ fn cloneMutationState(self: anytype, alloc: Allocator) !@TypeOf(self.*) {
         .max_retained_transcript_bytes = self.max_retained_transcript_bytes,
         .command_output_display = self.command_output_display,
         .command_output_render = self.command_output_render,
+        .collapse_tool_calls = self.collapse_tool_calls,
         .full_transcript = self.full_transcript,
         .replaceable_last_line = self.replaceable_last_line,
         .replaceable_row = self.replaceable_row,
@@ -1962,16 +2188,17 @@ fn cloneEntries(
     }
     try result.ensureTotalCapacity(alloc, source.len);
     for (source) |entry| {
-        result.appendAssumeCapacity(try cloneEntry(alloc, entry));
+        result.appendAssumeCapacity(try cloneEntryForSnapshot(alloc, entry));
     }
     return result;
 }
 
-fn cloneEntry(alloc: Allocator, entry: TranscriptEntry) !TranscriptEntry {
+pub fn cloneEntryForSnapshot(alloc: Allocator, entry: TranscriptEntry) !TranscriptEntry {
     return switch (entry) {
         .raw_bytes => |raw| .{ .raw_bytes = .{
             .id = raw.id,
             .created_at_ms = raw.created_at_ms,
+            .inline_hidden = raw.inline_hidden,
             .bytes = try alloc.dupe(u8, raw.bytes),
             .class = raw.class,
             .lifecycle_pinned = raw.lifecycle_pinned,
@@ -1986,6 +2213,7 @@ fn cloneEntry(alloc: Allocator, entry: TranscriptEntry) !TranscriptEntry {
             break :blk .{ .semantic_notice = .{
                 .id = notice.id,
                 .created_at_ms = notice.created_at_ms,
+                .inline_hidden = notice.inline_hidden,
                 .topic = owned.topic,
                 .tone = owned.tone,
                 .body = owned.body,
@@ -2000,6 +2228,7 @@ fn cloneEntry(alloc: Allocator, entry: TranscriptEntry) !TranscriptEntry {
             break :blk .{ .user_turn = .{
                 .id = user.id,
                 .created_at_ms = user.created_at_ms,
+                .inline_hidden = user.inline_hidden,
                 .turn = turn,
                 .skill_tokens = skill_tokens,
             } };
@@ -2011,22 +2240,26 @@ fn cloneEntry(alloc: Allocator, entry: TranscriptEntry) !TranscriptEntry {
             break :blk .{ .assistant_turn = .{
                 .id = assistant.id,
                 .created_at_ms = assistant.created_at_ms,
+                .inline_hidden = assistant.inline_hidden,
                 .segments = segments,
             } };
         },
         .assistant_table => |assistant| .{ .assistant_table = .{
             .id = assistant.id,
             .created_at_ms = assistant.created_at_ms,
+            .inline_hidden = assistant.inline_hidden,
             .table = try assistant.table.clone(alloc),
         } },
         .assistant_code_block => |assistant| .{ .assistant_code_block = .{
             .id = assistant.id,
             .created_at_ms = assistant.created_at_ms,
+            .inline_hidden = assistant.inline_hidden,
             .block = try assistant.block.clone(alloc),
         } },
         .assistant_thematic_rule => |assistant| .{ .assistant_thematic_rule = .{
             .id = assistant.id,
             .created_at_ms = assistant.created_at_ms,
+            .inline_hidden = assistant.inline_hidden,
         } },
     };
 }
@@ -2043,12 +2276,12 @@ fn cloneToolDetails(
     const reserved_slot: usize = @intFromBool(source.capacity > source.items.len);
     try result.ensureTotalCapacityPrecise(alloc, source.items.len + reserved_slot);
     for (source.items) |detail| {
-        result.appendAssumeCapacity(try cloneToolDetail(alloc, detail));
+        result.appendAssumeCapacity(try cloneToolDetailForSnapshot(alloc, detail));
     }
     return result;
 }
 
-fn cloneToolDetail(alloc: Allocator, source: ToolDetailRecord) !ToolDetailRecord {
+pub fn cloneToolDetailForSnapshot(alloc: Allocator, source: ToolDetailRecord) !ToolDetailRecord {
     const tool_name = try alloc.dupe(u8, source.tool_name);
     errdefer alloc.free(tool_name);
     const arguments_json = if (source.arguments_json) |value|
@@ -2056,6 +2289,16 @@ fn cloneToolDetail(alloc: Allocator, source: ToolDetailRecord) !ToolDetailRecord
     else
         null;
     errdefer if (arguments_json) |value| alloc.free(value);
+    const command_display = if (source.command_display) |value|
+        try alloc.dupe(u8, value)
+    else
+        null;
+    errdefer if (command_display) |value| alloc.free(value);
+    const command_action_label = if (source.command_action_label) |value|
+        try alloc.dupe(u8, value)
+    else
+        null;
+    errdefer if (command_action_label) |value| alloc.free(value);
     const result = if (source.result) |value|
         try alloc.dupe(u8, value)
     else
@@ -2086,10 +2329,13 @@ fn cloneToolDetail(alloc: Allocator, source: ToolDetailRecord) !ToolDetailRecord
 
     return .{
         .entry_id = source.entry_id,
+        .created_at_ms = source.created_at_ms,
         .tool_name = tool_name,
         .captured_command = source.captured_command,
         .activity_kind = source.activity_kind,
         .arguments_json = arguments_json,
+        .command_display = command_display,
+        .command_action_label = command_action_label,
         .result = result,
         .result_handle = result_handle,
         .command_artifact_handle = command_artifact_handle,
@@ -2097,6 +2343,7 @@ fn cloneToolDetail(alloc: Allocator, source: ToolDetailRecord) !ToolDetailRecord
         .command_process_presentation = source.command_process_presentation,
         .outcome = source.outcome,
         .fallback_disposition = source.fallback_disposition,
+        .origin = source.origin,
         .lifecycle_id = lifecycle_id,
         .presentation_group_id = source.presentation_group_id,
         .command_output_entry_id = source.command_output_entry_id,
@@ -2330,27 +2577,6 @@ pub fn appendRawTranscriptEntryClassified(
     rollback_entry = false;
     try enforceStructuredRetention(self, alloc, entry_id);
     return entry_id;
-}
-
-pub fn releaseStartupResumeViewEntry(
-    self: anytype,
-    alloc: Allocator,
-    entry_id: u32,
-) !bool {
-    try self.assertCanMutateTranscript();
-    const entry_index = rawEntryIndex(self, entry_id) orelse return false;
-
-    var removed = self.entries.orderedRemove(entry_index);
-    errdefer {
-        self.entries.insertAssumeCapacity(entry_index, removed);
-    }
-
-    try rebuildTranscriptCacheFromEntries(self, alloc, "startup resume view release");
-    self.recomputeCursorFromTranscript();
-    requestTranscriptPaint(self);
-
-    removed.deinit(alloc);
-    return true;
 }
 
 pub fn updateRawBytesEntry(
@@ -2650,7 +2876,7 @@ pub fn tailAssistantSegments(self: anytype) ?*AssistantTurnSegments {
     if (self.entries.items.len == 0) return null;
     const last = &self.entries.items[self.entries.items.len - 1];
     return switch (last.*) {
-        .assistant_turn => |*e| &e.segments,
+        .assistant_turn => |*e| if (e.inline_hidden) null else &e.segments,
         else => null,
     };
 }
@@ -2719,6 +2945,7 @@ fn streamAssistantChunkUncommitted(
     alloc: Allocator,
     metrics: *Metrics,
     text: []const u8,
+    prefix_trims: *std.ArrayList(RetentionPrefixTrim),
 ) !AssistantStreamAdmission {
     const entry_id = if (tailAssistantSegments(self) != null)
         self.entries.items[self.entries.items.len - 1].id()
@@ -2728,10 +2955,11 @@ fn streamAssistantChunkUncommitted(
 
     if (tailAssistantSegments(self)) |segments| {
         try segments.text.appendSlice(alloc, text);
-        const retention_changed = try enforceStructuredRetentionAndReport(
+        const retention_changed = try enforceStructuredRetentionWithTrims(
             self,
             alloc,
             entry_id,
+            prefix_trims,
         );
         return .{
             .entry_id = entry_id,
@@ -2750,16 +2978,113 @@ fn streamAssistantChunkUncommitted(
     } });
     segments = .{};
     self.next_entry_id +%= 1;
-    const retention_changed = try enforceStructuredRetentionAndReport(
+    const retention_changed = try enforceStructuredRetentionWithTrims(
         self,
         alloc,
         entry_id,
+        prefix_trims,
     );
     return .{
         .entry_id = entry_id,
         .opened_new_turn = true,
         .retention_changed = retention_changed,
     };
+}
+
+fn rebaseAssistantRetention(self: anytype, next: anytype, alloc: Allocator, prefix_trims: []const RetentionPrefixTrim) !void {
+    if (comptime !@hasDecl(@TypeOf(self.*), "rebaseRetainedTranscript")) return;
+    const cols = self.retentionSourceCols() orelse return;
+    var before = (try self.prepareCommittedRetentionSource(alloc)) orelse return;
+    defer before.deinit(alloc);
+    const committed_identity = self.committedRetentionIdentity().?;
+
+    // Project only surviving committed entries. An empty intersection must not
+    // fall back to the new mutation's cache and admit unpainted append bytes.
+    var retained = try cloneMutationState(next, alloc);
+    defer retained.deinit(alloc);
+    retained.layout.cols = cols;
+    var previous_ids: EntryIdSet = .empty;
+    defer previous_ids.deinit(alloc);
+    for (committed_identity.lines) |identity| {
+        if (identity == .entry) try previous_ids.put(alloc, identity.entry.entry_id, {});
+    }
+    const CommittedText = struct { bytes: usize, index: ?usize = null };
+    var committed_texts: std.AutoHashMapUnmanaged(u32, CommittedText) = .empty;
+    defer committed_texts.deinit(alloc);
+    for (committed_identity.text_extents) |extent| {
+        try previous_ids.put(alloc, extent.entry_id, {});
+        try committed_texts.put(alloc, extent.entry_id, .{ .bytes = extent.bytes });
+    }
+    for (self.entries.items, 0..) |entry, index| {
+        if (committed_texts.getPtr(entry.id())) |text| text.index = index;
+    }
+    compactEntriesToRetainedSet(&retained, alloc, &previous_ids);
+    var entry_rows: std.ArrayList(source_preparation.RetentionEntryRows) = .empty;
+    defer {
+        for (entry_rows.items) |rows| {
+            if (rows.assistant_before) |value| {
+                var map = value;
+                map.deinit(alloc);
+            } else alloc.free(rows.before);
+            if (rows.assistant_retained) |value| {
+                var map = value;
+                map.deinit(alloc);
+            } else alloc.free(rows.retained);
+        }
+        entry_rows.deinit(alloc);
+    }
+    for (retained.entries.items) |*entry| {
+        var removed: usize = 0;
+        for (prefix_trims) |trim| if (trim.entry_id == entry.id()) {
+            removed += trim.bytes;
+        };
+        if (entry.* == .raw_bytes and removed > 0) {
+            const old_index = (committed_texts.get(entry.id()) orelse continue).index orelse continue;
+            const old_bytes = self.entries.items[old_index].raw_bytes.bytes;
+            const before_rows = try render_engine.viewport_selection.buildHardLineStarts(alloc, old_bytes);
+            errdefer before_rows.deinit(alloc);
+            const retained_rows = try render_engine.viewport_selection.buildHardLineStarts(alloc, entry.raw_bytes.bytes);
+            errdefer retained_rows.deinit(alloc);
+            try entry_rows.append(alloc, .{
+                .entry_id = entry.id(),
+                .removed_bytes = removed,
+                .before = before_rows.starts,
+                .retained = retained_rows.starts,
+                .raw_before = old_bytes,
+                .raw_retained = entry.raw_bytes.bytes,
+            });
+        }
+        if (entry.* != .assistant_turn) continue;
+        const committed = committed_texts.get(entry.id()) orelse continue;
+        const old_index = committed.index orelse continue;
+        const old = &self.entries.items[old_index].assistant_turn.segments;
+        const committed_len = @min(committed.bytes, old.text.items.len);
+        const committed_text = old.text.items[0..committed_len];
+        const bytes = committed_text[@min(removed, committed_text.len)..];
+        try entry.assistant_turn.segments.text.resize(alloc, bytes.len);
+        @memcpy(entry.assistant_turn.segments.text.items, bytes);
+        if (removed > 0) {
+            var before_map = try assistant_wrap.retentionSourceMap(alloc, committed_text, cols);
+            errdefer before_map.deinit(alloc);
+            var retained_map = try assistant_wrap.retentionSourceMap(alloc, bytes, cols);
+            errdefer retained_map.deinit(alloc);
+            try entry_rows.append(alloc, .{
+                .entry_id = entry.id(),
+                .removed_bytes = removed,
+                .before = before_map.rows.items,
+                .retained = retained_map.rows.items,
+                .assistant_before = before_map,
+                .assistant_retained = retained_map,
+            });
+        }
+    }
+    var after = try source_preparation.prepareRetentionSource(&retained, alloc);
+    defer after.deinit(alloc);
+    var mapping = try source_preparation.RetentionRebase.init(alloc, &before, &after, entry_rows.items);
+    defer mapping.deinit(alloc);
+    var retained_identity = try source_preparation.RetentionIdentity.capture(&retained, alloc, &after);
+    defer retained_identity.deinit(alloc);
+    try self.rebaseRetainedTranscript(alloc, mapping, retained_identity);
 }
 
 pub fn streamAssistantChunk(
@@ -2787,18 +3112,26 @@ pub fn streamAssistantChunk(
     else blk: {
         var shadow = try cloneRecordedMutationState(self, alloc);
         defer shadow.deinit(alloc);
+        var prefix_trims: std.ArrayList(RetentionPrefixTrim) = .empty;
+        defer prefix_trims.deinit(alloc);
         const staged = try streamAssistantChunkUncommitted(
             &shadow,
             alloc,
             metrics,
             text,
+            &prefix_trims,
         );
-        try commitAuthoritativeRecordedMutationStateFromEntry(
+        var authoritative_source = try source_preparation.prepareTranscriptSource(&shadow, alloc, null);
+        defer authoritative_source.deinit(alloc);
+        if (staged.retention_changed) {
+            try rebaseAssistantRetention(self, &shadow, alloc, prefix_trims.items);
+        }
+        commitMutationStateWithReconciliationSource(
             self,
             &shadow,
-            alloc,
             "atomic_assistant_stream_append",
             .preserve_same_epoch,
+            authoritative_source.bytes,
             if (staged.retention_changed) null else staged.entry_id,
         );
         self.forgetShimmer();
@@ -2893,6 +3226,7 @@ fn themeOwnsRawEntry(class: RawEntryClass) bool {
         .tool_status,
         .diff_block,
         .question_resolution,
+        .turn_cancellation,
         .subagent_status,
         => true,
         .command_output, .unknown_raw => false,

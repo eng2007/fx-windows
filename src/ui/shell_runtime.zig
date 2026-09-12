@@ -62,8 +62,6 @@ pub const AlternateScreenOwner = enum {
     file_approval,
     full_transcript,
     catalog_menu,
-    subagent_manager,
-    terminal_session,
 };
 
 pub const TerminalState = struct {
@@ -92,14 +90,6 @@ pub const TerminalState = struct {
         return self.alternate_screen_owner == .catalog_menu;
     }
 
-    pub fn subagentManagerScreenActive(self: TerminalState) bool {
-        return self.alternate_screen_owner == .subagent_manager;
-    }
-
-    pub fn terminalSessionScreenActive(self: TerminalState) bool {
-        return self.alternate_screen_owner == .terminal_session;
-    }
-
     pub fn ensureInteractive(self: TerminalState) !void {
         if (comptime builtin.os.tag == .wasi) return;
         if (!compat.isatty(self.stdinHandle()) or !compat.isatty(compat.stdoutFd())) {
@@ -117,7 +107,37 @@ pub const TerminalState = struct {
             self.raw_enabled = true;
             return;
         }
-        try compat.enableRaw(self.stdinHandle());
+        if (comptime compat.is_windows) {
+            try compat.enableRaw(self.stdinHandle());
+            return;
+        }
+
+        var raw = self.original_termios;
+
+        raw.iflag.BRKINT = false;
+        raw.iflag.IGNCR = false;
+        raw.iflag.ICRNL = false;
+        raw.iflag.INLCR = false;
+        raw.iflag.INPCK = false;
+        raw.iflag.ISTRIP = false;
+        raw.iflag.IXON = false;
+        raw.iflag.IXOFF = false;
+
+        raw.cflag.CSIZE = .CS8;
+
+        raw.lflag.ECHO = false;
+        raw.lflag.ICANON = false;
+        raw.lflag.IEXTEN = false;
+        raw.lflag.ISIG = false;
+
+        const vmin_idx = vminIndex();
+        const vtime_idx = vtimeIndex();
+        if (vmin_idx < raw.cc.len and vtime_idx < raw.cc.len) {
+            raw.cc[vmin_idx] = 1;
+            raw.cc[vtime_idx] = 0;
+        }
+
+        try std.posix.tcsetattr(self.stdinHandle(), .NOW, raw);
         self.raw_enabled = true;
     }
 
@@ -394,6 +414,28 @@ pub fn activeToolActivityCount(shell: anytype) usize {
     return shell.activeToolActivityCount();
 }
 
+pub fn presentActiveToolCancellation(
+    alloc: Allocator,
+    shell: anytype,
+) !bool {
+    const Shell = @TypeOf(shell.*);
+    if (comptime !@hasDecl(Shell, "presentActiveToolCancellation")) {
+        return false;
+    }
+    return shell.presentActiveToolCancellation(alloc);
+}
+
+pub fn writeTurnCancellation(
+    alloc: Allocator,
+    shell: anytype,
+    metrics: *Metrics,
+    record: bool,
+) !void {
+    const Shell = @TypeOf(shell.*);
+    if (comptime !@hasDecl(Shell, "writeTurnCancellation")) return;
+    try shell.writeTurnCancellation(alloc, metrics, record);
+}
+
 pub fn requestRedraw(
     shell: *TranscriptRuntime,
     metrics: *Metrics,
@@ -619,6 +661,47 @@ test "enableRawMode preserves already queued input" {
     var buf: [1]u8 = undefined;
     try std.testing.expectEqual(@as(usize, 1), try compat.readFd(pty.slave, &buf));
     try std.testing.expectEqual(@as(u8, 3), buf[0]);
+}
+
+test "enableRawMode preserves carriage return input" {
+    if (!supports_test_pty) return error.SkipZigTest;
+
+    const pty = try TestPty.open();
+    defer pty.close();
+
+    var original = try std.posix.tcgetattr(pty.slave);
+    original.iflag.IGNCR = true;
+    original.iflag.ICRNL = true;
+    original.iflag.INLCR = true;
+    try std.posix.tcsetattr(pty.slave, .NOW, original);
+
+    var terminal = TerminalState{ .stdin_fd = pty.slave };
+    try terminal.captureOriginalTermios();
+    try terminal.enableRawMode();
+    defer terminal.disableRawMode();
+
+    const raw = try std.posix.tcgetattr(pty.slave);
+    try std.testing.expect(!raw.iflag.IGNCR);
+    try std.testing.expect(!raw.iflag.ICRNL);
+    try std.testing.expect(!raw.iflag.INLCR);
+
+    const enter = [_]u8{'\r'};
+    try (std.Io.File{
+        .handle = pty.master,
+        .flags = .{ .nonblocking = false },
+    }).writeStreamingAll(io_mod.getIo(), &enter);
+
+    var fds = [_]std.posix.pollfd{.{
+        .fd = pty.slave,
+        .events = std.posix.POLL.IN,
+        .revents = 0,
+    }};
+    try std.testing.expectEqual(@as(usize, 1), try std.posix.poll(&fds, 100));
+    try std.testing.expect((fds[0].revents & std.posix.POLL.IN) != 0);
+
+    var buf: [1]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 1), try std.posix.read(pty.slave, &buf));
+    try std.testing.expectEqual(@as(u8, '\r'), buf[0]);
 }
 
 test "reconstructive paint re-emits a full transcript in order" {

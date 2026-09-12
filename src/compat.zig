@@ -82,6 +82,16 @@ pub fn pidInt(pid: pid_t) u64 {
     }
 }
 
+pub fn parsePid(text: []const u8) !pid_t {
+    if (comptime is_windows) {
+        const value = try std.fmt.parseInt(usize, text, 10);
+        if (value == 0) return error.InvalidCharacter;
+        return @ptrFromInt(value);
+    } else {
+        return std.fmt.parseInt(pid_t, text, 10);
+    }
+}
+
 pub fn stdinFd() fd_t {
     if (comptime is_windows) {
         return win.GetStdHandle(win.STD_INPUT_HANDLE);
@@ -741,6 +751,40 @@ pub fn socketWrite(fd: fd_t, buf: []const u8) !usize {
             else => return error.InputOutput,
         }
     }
+}
+
+pub const SocketTimeoutDirection = enum {
+    receive,
+    send,
+};
+
+/// Sets a Winsock socket timeout in milliseconds, as required by SO_RCVTIMEO
+/// and SO_SNDTIMEO on Windows. Returns the WSA error code on failure.
+pub fn setWindowsSocketTimeout(
+    socket: std.posix.socket_t,
+    direction: SocketTimeoutDirection,
+    seconds: i64,
+) ?i32 {
+    if (comptime is_windows) {
+        const non_negative_seconds: u64 = @intCast(@max(seconds, 0));
+        const timeout_ms: win.DWORD = @intCast(@min(
+            non_negative_seconds *| 1000,
+            std.math.maxInt(win.DWORD),
+        ));
+        const option = switch (direction) {
+            .receive => win.SO_RCVTIMEO,
+            .send => win.SO_SNDTIMEO,
+        };
+        const rc = win.setsockopt(
+            @ptrCast(socket),
+            win.SOL_SOCKET,
+            option,
+            std.mem.asBytes(&timeout_ms).ptr,
+            @sizeOf(win.DWORD),
+        );
+        return if (rc == 0) null else win.WSAGetLastError();
+    }
+    unreachable;
 }
 
 pub fn socketClose(fd: fd_t) void {

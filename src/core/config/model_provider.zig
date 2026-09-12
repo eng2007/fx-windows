@@ -19,25 +19,14 @@ pub fn parse(value: []const u8) ?ProviderId {
     return null;
 }
 
-pub fn label(provider: ProviderId) []const u8 {
-    return switch (provider) {
-        .gateway => "Vercel AI Gateway",
-        .codex => "Codex subscription",
-        .grok => "Grok subscription",
-    };
-}
-
 pub fn authorizesCredential(provider: ProviderId, source: ?types.CredentialSource) bool {
     const selected = source orelse return false;
+    if (selected == .host_managed) return true;
     return switch (provider) {
         .gateway => selected != .chatgpt_subscription and selected != .grok_subscription,
         .codex => selected == .chatgpt_subscription,
         .grok => selected == .grok_subscription,
     };
-}
-
-pub fn usesGatewayAuxiliaries(provider: ProviderId) bool {
-    return provider == .gateway;
 }
 
 test "explicit providers authorize only their own credential origins" {

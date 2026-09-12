@@ -40,10 +40,11 @@ describe.skipIf(SKIP)("tui: startup and exit", () => {
       session = await TmuxSession.create();
       await session.waitForComposer(10_000);
       await session.sendText("/help");
-      const pane = await session.waitForText("Commands 37", 5_000);
-      expect(pane).toContain("General");
-      expect(pane).toContain("Enter Open");
-      expect(pane).not.toContain("Run /help for commands");
+      const pane = await session.waitForText("Commands 35", 5_000);
+      expect(pane).toContain("[All]");
+      expect(pane).toContain("tab category");
+      expect(pane).toContain("enter open");
+      expect(pane).toContain("Run /help for commands");
     },
     TIMEOUT,
   );
@@ -136,7 +137,8 @@ describe.skipIf(SKIP_TMUX)("tui: fresh-session commands", () => {
           (line) => line.includes("/help") && line.includes("show available slash commands"),
         );
         expect(wideHelp).toBeDefined();
-        expect(wideHelp!.indexOf("show available slash commands")).toBe(48);
+        const wideDescriptionColumn = wideHelp!.indexOf("show available slash commands");
+        expect(wideDescriptionColumn).toBe(18);
 
         await session.resizeWindow(60, 40);
         const narrow = await session.waitForPane(
@@ -149,7 +151,7 @@ describe.skipIf(SKIP_TMUX)("tui: fresh-session commands", () => {
           (line) => line.includes("/help") && line.includes("show available"),
         );
         expect(narrowHelp).toBeDefined();
-        expect(narrowHelp!.indexOf("show available")).toBe(40);
+        expect(narrowHelp!.indexOf("show available")).toBe(wideDescriptionColumn);
         expect(readFileSync(stderrPath, "utf8")).toBe("");
       } finally {
         if (session) {
@@ -310,7 +312,7 @@ describe.skipIf(SKIP_TMUX)("tui: MCP startup", () => {
         port: 0,
         async fetch(request) {
           const body = await request.text();
-          if (body.includes('"method":"server/discover"')) discoveryRequests += 1;
+          if (body.includes('"method":"initialize"')) discoveryRequests += 1;
           return await new Promise<Response>(() => {});
         },
       });
@@ -344,8 +346,11 @@ describe.skipIf(SKIP_TMUX)("tui: MCP startup", () => {
         expect(discoveryRequests).toBe(1);
 
         await session.sendText("/mcp");
-        const summary = await session.waitForText("1 connecting", 5_000);
-        expect(summary).toContain("Use /mcp list for details.");
+        const summary = await session.waitForText("MCP 1", 5_000);
+        expect(summary).toContain("pending");
+        expect(summary).toContain("Connecting");
+        await session.sendKeys("Escape");
+        await session.waitForPane((pane) => !pane.includes("[Servers]"), 5_000);
         await session.sendText("/mcp list");
         const status = await session.waitForText("state=connecting", 5_000);
         expect(status).toContain("pending source=profile scope=profile policy=optional");
@@ -367,7 +372,7 @@ describe.skipIf(SKIP_TMUX)("tui: MCP startup", () => {
 
 describe.skipIf(SKIP_TMUX)("tui: credential onboarding", () => {
   test(
-    "/setup opens account and provider actions without source rows",
+    "/setup opens the inline provider picker columns",
     async () => {
       const home = realpathSync(mkdtempSync(join(tmpdir(), "fx-e2e-direct-setup-")));
       session = await TmuxSession.create({
@@ -383,18 +388,31 @@ describe.skipIf(SKIP_TMUX)("tui: credential onboarding", () => {
 
       await session.waitForComposer(TIMEOUT);
       await session.sendText("/setup");
-      const setup = await session.waitForPane(
+      const picker = await session.waitForPane(
         (pane) =>
-          pane.includes("Setup") &&
-          pane.includes("Sign in with Vercel") &&
-          pane.includes("Sign in with Codex") &&
-          pane.includes("Sign in with Grok") &&
-          pane.includes("API key") &&
-          pane.includes("Switch provider"),
+          pane.includes("/provider") &&
+          pane.includes("vercel") &&
+          pane.includes("codex") &&
+          pane.includes("grok"),
         TIMEOUT,
       );
-      expect(setup).not.toContain("AI_GATEWAY_API_KEY");
-      expect(setup).not.toContain("fx login");
+      expect(picker).not.toContain("Connections");
+      expect(picker).not.toContain("Credential source");
+
+      await session.sendKeys("Enter");
+      await session.waitForPane(
+        (pane) => pane.includes("oauth") && pane.includes("api-key"),
+        TIMEOUT,
+      );
+
+      // No key exists anywhere in this environment, so the api-key leaf skips
+      // the which-key column and opens the paste field directly.
+      await session.sendKeys("Down");
+      await session.sendKeys("Enter");
+      await session.waitForText("Paste or type a key", TIMEOUT);
+
+      await session.sendKeys("Escape");
+      await session.waitForComposer(TIMEOUT);
     },
     TIMEOUT,
   );
@@ -419,7 +437,7 @@ describe.skipIf(SKIP_TMUX)("tui: credential onboarding", () => {
       const initial = await session.waitForText("Welcome to fx", TIMEOUT);
       expect(initial).toContain("Sign in with Vercel");
       expect(initial).toContain("Add an API key");
-      expect(initial).toContain("Esc to set up later");
+      expect(initial).toContain("esc to set up later");
       expect(initial).not.toContain("Change team");
       expect(initial).not.toContain("Switch credential");
       expect(initial).not.toContain("Skip for now");

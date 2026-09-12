@@ -3,6 +3,7 @@ const command_output_runtime = @import("command_output_runtime.zig");
 const debug_trace = @import("../../core/shared/debug_trace.zig");
 const transcript_release = @import("../../core/output/transcript_release.zig");
 const build_checkpoint = @import("../render_engine/build_checkpoint.zig");
+const assistant_wrap = @import("../render_engine/assistant_wrap.zig");
 const tool_group_projection = @import("tool_group_projection.zig");
 const render_engine = @import("../render_engine.zig");
 const user_message_card = @import("../assistant/user_message_card.zig");
@@ -40,12 +41,14 @@ const FinalityNomination = struct {
 const ToolFinalityIdentity = struct {
     turn_id: u64,
     presentation_group_id: ?types.ToolPresentationGroupId,
+    terminal: bool,
 };
 
 const ToolTurnNomination = struct {
     earliest_entry_id: u32,
     selected_entry_id: u32,
     selected_group_id: ?types.ToolPresentationGroupId,
+    selected_group_terminal: bool,
 };
 
 fn entryHiddenByActions(
@@ -58,7 +61,7 @@ fn entryHiddenByActions(
 
 /// Nominate the entries whose rendered start bytes bound the final flow
 /// prefix: the first entry carrying a live mutation pin, the first rendered
-/// entry of each tool turn, and a trailing assistant entry. Omitted and
+/// entry of each live tool turn, and a trailing assistant entry. Omitted and
 /// hidden entries contribute no flow bytes and are skipped.
 fn collectFinalityNominations(
     self: anytype,
@@ -69,13 +72,44 @@ fn collectFinalityNominations(
     var nominations: std.ArrayList(FinalityNomination) = .empty;
     errdefer nominations.deinit(alloc);
 
+    const assistant_tail_entry_id: ?u32 = if (self.entries.items.len > 0) tail: {
+        const tail_index = self.entries.items.len - 1;
+        const tail_entry = self.entries.items[tail_index];
+        if (tail_entry != .assistant_turn or
+            omitted_entry_id == tail_entry.id() or
+            entryHiddenByActions(entry_actions, tail_index))
+        {
+            break :tail null;
+        }
+        break :tail tail_entry.id();
+    } else null;
+
+    var group_terminality: std.AutoHashMapUnmanaged(types.ToolPresentationGroupId, bool) = .empty;
+    defer group_terminality.deinit(alloc);
+    for (self.tool_details.items) |detail| {
+        if (detail.origin == .recorded) continue;
+        const group = detail.presentation_group_id orelse continue;
+        const result = try group_terminality.getOrPut(alloc, group);
+        if (!result.found_existing) result.value_ptr.* = true;
+        result.value_ptr.* = result.value_ptr.* and detail.outcome != null;
+    }
+
     var entry_tool_identities: std.AutoHashMapUnmanaged(u32, ToolFinalityIdentity) = .empty;
     defer entry_tool_identities.deinit(alloc);
     for (self.tool_details.items) |detail| {
+        if (detail.origin == .recorded) continue;
         const identity: ToolFinalityIdentity = if (detail.presentation_group_id) |group|
-            .{ .turn_id = group.turn_id, .presentation_group_id = group }
+            .{
+                .turn_id = group.turn_id,
+                .presentation_group_id = group,
+                .terminal = group_terminality.get(group).?,
+            }
         else if (detail.lifecycle_id) |lifecycle|
-            .{ .turn_id = lifecycle.turn_id, .presentation_group_id = null }
+            .{
+                .turn_id = lifecycle.turn_id,
+                .presentation_group_id = null,
+                .terminal = detail.outcome != null,
+            }
         else
             continue;
         try entry_tool_identities.put(alloc, detail.entry_id, identity);
@@ -108,6 +142,8 @@ fn collectFinalityNominations(
                     .earliest_entry_id = entry_id,
                     .selected_entry_id = entry_id,
                     .selected_group_id = identity.presentation_group_id,
+                    .selected_group_terminal = identity.presentation_group_id != null and
+                        identity.terminal,
                 };
                 continue;
             }
@@ -116,12 +152,17 @@ fn collectFinalityNominations(
             const group_id = identity.presentation_group_id orelse {
                 turn.selected_entry_id = turn.earliest_entry_id;
                 turn.selected_group_id = null;
+                turn.selected_group_terminal = false;
                 continue;
             };
             const selected_group = turn.selected_group_id.?;
+            if (group_id.anchor_step_id == selected_group.anchor_step_id) {
+                continue;
+            }
             if (group_id.anchor_step_id > selected_group.anchor_step_id) {
                 turn.selected_entry_id = entry_id;
                 turn.selected_group_id = group_id;
+                turn.selected_group_terminal = identity.terminal;
             }
         }
     }
@@ -140,26 +181,65 @@ fn collectFinalityNominations(
         const identity = entry_tool_identities.get(entry_id) orelse continue;
         const turn = turn_nominations.get(identity.turn_id).?;
         if (turn.selected_entry_id != entry_id) continue;
+        // A later assistant entry closes a concrete group once all of its
+        // tools are terminal. Any subsequent tool start after visible text
+        // receives a new presentation-group identity.
+        if (assistant_tail_entry_id != null and
+            turn.selected_group_id != null and
+            turn.selected_group_terminal)
+        {
+            continue;
+        }
         try nominations.append(alloc, .{
             .entry_id = entry_id,
             .kind = .tool_turn,
             .turn_id = identity.turn_id,
         });
     }
-    if (self.entries.items.len > 0) {
-        const tail = self.entries.items[self.entries.items.len - 1];
-        if (tail == .assistant_turn and
-            omitted_entry_id != tail.id() and
-            !entryHiddenByActions(entry_actions, self.entries.items.len - 1))
-        {
-            try nominations.append(alloc, .{
-                .entry_id = tail.id(),
-                .kind = .assistant_tail,
-            });
-        }
+    if (assistant_tail_entry_id) |entry_id| {
+        try nominations.append(alloc, .{
+            .entry_id = entry_id,
+            .kind = .assistant_tail,
+        });
     }
     return nominations;
 }
+
+/// Coordinates for the one committed/attempted source, not another text history.
+/// Text remains owned by the recorded entries and the existing committed flow.
+pub const RetentionIdentity = struct {
+    pub const TextExtent = struct { entry_id: u32, bytes: usize };
+    lines: []const transcript_blocks.LineProvenance = &.{},
+    text_extents: []TextExtent = &.{},
+
+    pub fn deinit(self: *RetentionIdentity, alloc: Allocator) void {
+        alloc.free(self.lines);
+        alloc.free(self.text_extents);
+        self.* = .{};
+    }
+
+    pub fn clone(self: RetentionIdentity, alloc: Allocator) !RetentionIdentity {
+        const lines = try alloc.dupe(transcript_blocks.LineProvenance, self.lines);
+        errdefer alloc.free(lines);
+        return .{ .lines = lines, .text_extents = try alloc.dupe(TextExtent, self.text_extents) };
+    }
+
+    pub fn capture(self: anytype, alloc: Allocator, source: *const TranscriptPreparationSource) !RetentionIdentity {
+        var extents: std.ArrayList(TextExtent) = .empty;
+        errdefer extents.deinit(alloc);
+        for (self.entries.items) |entry| {
+            const bytes = switch (entry) {
+                .assistant_turn => |value| value.segments.text.items.len,
+                .raw_bytes => |value| value.bytes.len,
+                else => continue,
+            };
+            try extents.append(alloc, .{ .entry_id = entry.id(), .bytes = bytes });
+        }
+        const lines = try alloc.dupe(transcript_blocks.LineProvenance, source.line_provenance);
+        errdefer alloc.free(lines);
+        return .{ .lines = lines, .text_extents = try extents.toOwnedSlice(alloc) };
+    }
+};
 
 pub const TranscriptPreparationSource = struct {
     bytes: []u8,
@@ -235,6 +315,17 @@ pub const TranscriptPreparationSource = struct {
         self.transcript_visual_row_offsets = visual_row_offsets;
     }
 
+    pub fn byteAtVisualOffset(self: *const TranscriptPreparationSource, offset: u32) usize {
+        var line: usize = 0;
+        while (line < self.hard_line_starts.len) : (line += 1) {
+            if (self.transcript_visual_row_offsets[line + 1] <= offset) continue;
+            const start = self.hard_line_starts[line];
+            const end = if (line + 1 < self.hard_line_starts.len) self.hard_line_starts[line + 1] else self.bytes.len;
+            return start + transcript_blocks.skipVisualRowsInLine(self.bytes[start..end], self.cols, @intCast(offset - self.transcript_visual_row_offsets[line]));
+        }
+        return self.bytes.len;
+    }
+
     pub fn clone(self: *const TranscriptPreparationSource, alloc: Allocator) !TranscriptPreparationSource {
         const bytes = try alloc.dupe(u8, self.bytes);
         errdefer alloc.free(bytes);
@@ -293,6 +384,266 @@ pub fn prepareTranscriptSource(
         error.InputPending => unreachable,
         else => |other| return other,
     };
+}
+
+/// Retention needs entry identity even when diagnostic observation is disabled.
+pub fn prepareRetentionSource(self: anytype, alloc: Allocator) !TranscriptPreparationSource {
+    var source = try prepareTranscriptSourceInternal(self, alloc, null, null, null, null);
+    errdefer source.deinit(alloc);
+    try source.ensureLineIndex(alloc);
+    return source;
+}
+
+/// Maps boundaries through the producer's retained version of the same source.
+/// Entry identity, not rendered text equality, determines which rows survive.
+pub const RetentionEntryRows = struct {
+    entry_id: u32,
+    removed_bytes: usize,
+    before: []const usize,
+    retained: []const usize,
+    raw_before: ?[]const u8 = null,
+    raw_retained: []const u8 = &.{},
+    assistant_before: ?assistant_wrap.RetentionSourceMap = null,
+    assistant_retained: ?assistant_wrap.RetentionSourceMap = null,
+};
+
+pub const RetentionRebase = struct {
+    before: *const TranscriptPreparationSource,
+    retained: *const TranscriptPreparationSource,
+    entry_rows: []const RetentionEntryRows = &.{},
+    retained_ranges: std.AutoHashMapUnmanaged(EntryIdentity, Range) = .empty,
+
+    const EntryIdentity = @FieldType(transcript_blocks.LineProvenance, "entry");
+    const Range = struct { start: usize, end: usize };
+
+    pub fn init(alloc: Allocator, before: *const TranscriptPreparationSource, retained: *const TranscriptPreparationSource, entry_rows: []const RetentionEntryRows) !RetentionRebase {
+        var result = RetentionRebase{ .before = before, .retained = retained, .entry_rows = entry_rows };
+        errdefer result.deinit(alloc);
+        for (retained.line_provenance, 0..) |identity, index| {
+            if (identity != .entry) continue;
+            const range = try result.retained_ranges.getOrPut(alloc, identity.entry);
+            if (!range.found_existing) range.value_ptr.* = .{ .start = index, .end = index + 1 } else range.value_ptr.end = index + 1;
+        }
+        return result;
+    }
+
+    pub fn deinit(self: *RetentionRebase, alloc: Allocator) void {
+        self.retained_ranges.deinit(alloc);
+    }
+
+    pub fn line(self: RetentionRebase, old_line: usize) usize {
+        if (old_line >= self.before.line_provenance.len) return self.retained.hard_line_starts.len;
+        var probe = old_line;
+        while (probe < self.before.line_provenance.len) : (probe += 1) {
+            const identity = self.before.line_provenance[probe];
+            if (identity != .entry) continue;
+            const range = self.retained_ranges.get(identity.entry) orelse {
+                // Skip the entire absent entry, not a retained-document scan for
+                // each of its old rendered rows.
+                while (probe + 1 < self.before.line_provenance.len and
+                    std.meta.eql(self.before.line_provenance[probe + 1], identity)) : (probe += 1)
+                {}
+                continue;
+            };
+            const start = range.start;
+            const new_end = range.end;
+            if (probe != old_line) {
+                const previous = self.before.line_provenance[old_line];
+                if (previous == .entry and previous.entry.projection_part == .group_header and identity.entry.projection_part == .group_child) return start -| 1;
+                return if (self.before.line_provenance[old_line] == .block_separator)
+                    start -| @min(probe - old_line, start)
+                else
+                    start;
+            }
+            var old_start = probe;
+            while (old_start > 0 and std.meta.eql(self.before.line_provenance[old_start - 1], identity)) : (old_start -= 1) {}
+            const ordinal = old_line - old_start;
+            for (self.entry_rows) |rows| {
+                if (rows.entry_id != identity.entry.entry_id) continue;
+                if (ordinal >= rows.before.len or rows.retained.len == 0) return new_end;
+                const retained_byte = rows.before[ordinal] -| rows.removed_bytes;
+                var retained_row: usize = 0;
+                for (rows.retained, 0..) |source_byte, row| {
+                    if (source_byte > retained_byte) break;
+                    retained_row = row;
+                }
+                return @min(new_end, start + retained_row);
+            }
+            return @min(new_end, start + ordinal);
+        }
+        return self.retained.hard_line_starts.len;
+    }
+
+    pub fn visual(self: RetentionRebase, old_offset: u32) u32 {
+        const offsets = self.before.transcript_visual_row_offsets;
+        if (offsets.len == 0) return 0;
+        var old_line: usize = 0;
+        while (old_line + 1 < offsets.len and offsets[old_line + 1] <= old_offset) : (old_line += 1) {}
+        const new_line = self.line(old_line);
+        const new_offsets = self.retained.transcript_visual_row_offsets;
+        if (new_offsets.len == 0) return 0;
+        const base = new_offsets[@min(new_line, new_offsets.len - 1)];
+        if (old_line < self.before.line_provenance.len and new_line < self.retained.line_provenance.len and
+            !std.meta.eql(self.before.line_provenance[old_line], self.retained.line_provenance[new_line])) return base;
+        const partial = old_offset -| offsets[old_line];
+        if (old_line < self.before.line_provenance.len) {
+            const identity = self.before.line_provenance[old_line];
+            if (identity == .entry) for (self.entry_rows) |rows| {
+                const text = rows.raw_before orelse continue;
+                if (rows.entry_id != identity.entry.entry_id) continue;
+                var old_start = old_line;
+                while (old_start > 0 and std.meta.eql(self.before.line_provenance[old_start - 1], identity)) : (old_start -= 1) {}
+                const ordinal = old_line - old_start;
+                if (ordinal >= rows.before.len) return base;
+                const raw_start = rows.before[ordinal];
+                const raw_end = if (ordinal + 1 < rows.before.len) rows.before[ordinal + 1] else text.len;
+                const point = (raw_start + transcript_blocks.skipVisualRowsInLine(text[raw_start..raw_end], self.before.cols, @intCast(partial))) -| rows.removed_bytes;
+                var new_ordinal: usize = 0;
+                for (rows.retained, 0..) |start, index| {
+                    if (start > point) break;
+                    new_ordinal = index;
+                }
+                if (rows.retained.len == 0 or new_line >= self.retained.transcript_line_visual_rows.len) return base;
+                const start = rows.retained[new_ordinal];
+                const end = if (new_ordinal + 1 < rows.retained.len) rows.retained[new_ordinal + 1] else rows.raw_retained.len;
+                var lo: u16 = 0;
+                var hi = self.retained.transcript_line_visual_rows[new_line];
+                while (lo + 1 < hi) {
+                    const mid = lo + (hi - lo) / 2;
+                    if (transcript_blocks.skipVisualRowsInLine(rows.raw_retained[start..end], self.retained.cols, mid) <= point -| start) lo = mid else hi = mid;
+                }
+                return base + lo;
+            };
+        }
+        return base + if (new_line < self.retained.transcript_line_visual_rows.len)
+            @min(partial, self.retained.transcript_line_visual_rows[new_line] -| 1)
+        else
+            @as(u32, 0);
+    }
+
+    pub fn byte(self: RetentionRebase, old_offset: usize) usize {
+        if (old_offset >= self.before.bytes.len) return self.retained.bytes.len;
+        var old_line: usize = 0;
+        for (self.before.hard_line_starts, 0..) |start, index| {
+            if (start > old_offset) break;
+            old_line = index;
+        }
+        const new_line = self.line(old_line);
+        if (new_line >= self.retained.hard_line_starts.len) return self.retained.bytes.len;
+        const start = self.retained.hard_line_starts[new_line];
+        const end = if (new_line + 1 < self.retained.hard_line_starts.len) self.retained.hard_line_starts[new_line + 1] else self.retained.bytes.len;
+        if (old_line < self.before.line_provenance.len and self.before.line_provenance[old_line] == .entry) {
+            const identity = self.before.line_provenance[old_line];
+            for (self.entry_rows) |rows| {
+                if (rows.entry_id != identity.entry.entry_id) continue;
+                var old_start = old_line;
+                while (old_start > 0 and std.meta.eql(self.before.line_provenance[old_start - 1], identity)) : (old_start -= 1) {}
+                if (rows.assistant_before) |old_map| {
+                    const new_map = rows.assistant_retained.?;
+                    const source_point = old_map.sourceAt(old_offset - self.before.hard_line_starts[old_start]) -| rows.removed_bytes;
+                    const new_entry_start = self.line(old_start);
+                    return @min(self.retained.bytes.len, self.retained.hard_line_starts[new_entry_start] + new_map.renderedAt(source_point));
+                }
+                if (rows.raw_before == null) continue;
+                const point = (rows.before[old_line - old_start] + old_offset - self.before.hard_line_starts[old_line]) -| rows.removed_bytes;
+                var retained_start: usize = 0;
+                for (rows.retained) |source_byte| {
+                    if (source_byte > point) break;
+                    retained_start = source_byte;
+                }
+                return start + @min(point - retained_start, end - start);
+            }
+        }
+        if (old_line < self.before.line_provenance.len and new_line < self.retained.line_provenance.len and
+            !std.meta.eql(self.before.line_provenance[old_line], self.retained.line_provenance[new_line])) return start;
+        return start + @min(old_offset - self.before.hard_line_starts[old_line], end - start);
+    }
+};
+
+test "retention rebase uses entry identity for duplicate content" {
+    const alloc = std.testing.allocator;
+    var before = try prepareIndexedFullTranscriptWindowSourceInterruptible(alloc, try alloc.dupe(u8, "same\nsame\nsame\nsame"), 80, null);
+    defer before.deinit(alloc);
+    var retained = try prepareIndexedFullTranscriptWindowSourceInterruptible(alloc, try alloc.dupe(u8, "same\nsame"), 80, null);
+    defer retained.deinit(alloc);
+    const provenance = [_]transcript_blocks.LineProvenance{
+        .{ .entry = .{ .entry_id = 1, .entry_class = .unknown_raw } },
+        .{ .entry = .{ .entry_id = 2, .entry_class = .unknown_raw } },
+        .{ .entry = .{ .entry_id = 3, .entry_class = .unknown_raw } },
+        .{ .entry = .{ .entry_id = 4, .entry_class = .unknown_raw } },
+    };
+    before.line_provenance = try alloc.dupe(transcript_blocks.LineProvenance, &provenance);
+    retained.line_provenance = try alloc.dupe(transcript_blocks.LineProvenance, provenance[2..]);
+    var mapping = try RetentionRebase.init(alloc, &before, &retained, &.{});
+    defer mapping.deinit(alloc);
+    for ([_]u32{ 0, 0, 0, 1, 2 }, 0..) |expected, offset| {
+        try std.testing.expectEqual(expected, mapping.visual(@intCast(offset)));
+        try std.testing.expectEqual(@as(usize, expected), mapping.line(offset));
+    }
+    try std.testing.expectEqual(@as(usize, 0), mapping.byte(2));
+    try std.testing.expectEqual(@as(usize, 2), mapping.byte(12));
+    try std.testing.expectEqual(retained.bytes.len, mapping.byte(before.bytes.len));
+}
+
+test "retention rebase deleted soft wrapped entry does not transfer partial rows" {
+    const alloc = std.testing.allocator;
+    var before = try prepareIndexedFullTranscriptWindowSourceInterruptible(alloc, try alloc.dupe(u8, "abcdefghi\njklmnopqr"), 3, null);
+    defer before.deinit(alloc);
+    var after = try prepareIndexedFullTranscriptWindowSourceInterruptible(alloc, try alloc.dupe(u8, "jklmnopqr"), 3, null);
+    defer after.deinit(alloc);
+    const provenance = [_]transcript_blocks.LineProvenance{
+        .{ .entry = .{ .entry_id = 1, .entry_class = .unknown_raw } },
+        .{ .entry = .{ .entry_id = 2, .entry_class = .unknown_raw } },
+    };
+    before.line_provenance = try alloc.dupe(transcript_blocks.LineProvenance, &provenance);
+    after.line_provenance = try alloc.dupe(transcript_blocks.LineProvenance, provenance[1..]);
+    var mapping = try RetentionRebase.init(alloc, &before, &after, &.{});
+    defer mapping.deinit(alloc);
+    for (0..4) |offset| try std.testing.expectEqual(@as(u32, 0), mapping.visual(@intCast(offset)));
+    try std.testing.expectEqual(@as(usize, 0), mapping.byte(6));
+}
+
+test "retention rebase indexes a large removed entry run once" {
+    const alloc = std.testing.allocator;
+    var before = try prepareIndexedFullTranscriptWindowSourceInterruptible(alloc, try alloc.dupe(u8, "x\n" ** 20_000), 80, null);
+    defer before.deinit(alloc);
+    var after = try prepareIndexedFullTranscriptWindowSourceInterruptible(alloc, try alloc.dupe(u8, "x\n" ** 10_000), 80, null);
+    defer after.deinit(alloc);
+    const old_lines = try alloc.alloc(transcript_blocks.LineProvenance, 20_000);
+    before.line_provenance = old_lines;
+    for (old_lines, 0..) |*identity, index| identity.* = .{ .entry = .{ .entry_id = if (index < 10_000) 1 else 2, .entry_class = .unknown_raw } };
+    after.line_provenance = try alloc.dupe(transcript_blocks.LineProvenance, old_lines[10_000..]);
+    var mapping = try RetentionRebase.init(alloc, &before, &after, &.{});
+    defer mapping.deinit(alloc);
+    try std.testing.expectEqual(@as(u32, 1), mapping.retained_ranges.count());
+    for ([_]usize{ 0, 9_999, 10_000, 19_999, 20_000 }) |line_index| {
+        try std.testing.expectEqual(line_index -| 10_000, mapping.line(line_index));
+    }
+}
+
+test "retention rebase maps raw soft wraps and byte endpoints" {
+    const alloc = std.testing.allocator;
+    const text = "abcdefghi\njkl";
+    var before = try prepareIndexedFullTranscriptWindowSourceInterruptible(alloc, try alloc.dupe(u8, text), 3, null);
+    defer before.deinit(alloc);
+    var after = try prepareIndexedFullTranscriptWindowSourceInterruptible(alloc, try alloc.dupe(u8, text[2..]), 3, null);
+    defer after.deinit(alloc);
+    const provenance = [_]transcript_blocks.LineProvenance{.{ .entry = .{ .entry_id = 1, .entry_class = .unknown_raw } }} ** 2;
+    before.line_provenance = try alloc.dupe(transcript_blocks.LineProvenance, &provenance);
+    after.line_provenance = try alloc.dupe(transcript_blocks.LineProvenance, &provenance);
+    const entries = [_]RetentionEntryRows{.{
+        .entry_id = 1,
+        .removed_bytes = 2,
+        .before = &.{ 0, 10 },
+        .retained = &.{ 0, 8 },
+        .raw_before = text,
+        .raw_retained = text[2..],
+    }};
+    var mapping = try RetentionRebase.init(alloc, &before, &after, &entries);
+    defer mapping.deinit(alloc);
+    for ([_]u32{ 0, 0, 1, 3, 4 }, 0..) |expected, offset| try std.testing.expectEqual(expected, mapping.visual(@intCast(offset)));
+    try std.testing.expectEqual(@as(usize, 1), mapping.byte(3));
+    try std.testing.expectEqual(@as(usize, 8), mapping.byte(10));
 }
 
 pub fn prepareTranscriptSourceWithFocusedEntry(
@@ -413,6 +764,41 @@ pub fn prepareFullTranscriptViewportSourceInterruptible(
     };
 }
 
+/// Takes ownership of one bounded width-rendered full-transcript window and
+/// builds its reusable line index once on the page worker.
+pub fn prepareIndexedFullTranscriptWindowSourceInterruptible(
+    alloc: Allocator,
+    bytes: []u8,
+    cols: u16,
+    checkpoint: ?*build_checkpoint.BuildCheckpoint,
+) !TranscriptPreparationSource {
+    var source = TranscriptPreparationSource{
+        .bytes = bytes,
+        .folded_summary_indices = &.{},
+        .preview = .{ .natural_visual_rows = 0 },
+        .tail_kind = null,
+        .tracked_entry_id = null,
+        .tracked_entry_start_line = null,
+        .replaceable_last_line = false,
+        .replaceable_start = 0,
+        .replaceable_row = 1,
+        .welcome_cut_line = null,
+        .welcome_boundary = null,
+        .cols = cols,
+    };
+    errdefer source.deinit(alloc);
+    try source.ensureLineIndexInterruptible(alloc, checkpoint);
+    const total_rows = if (source.transcript_visual_row_offsets.len > 0)
+        source.transcript_visual_row_offsets[source.transcript_visual_row_offsets.len - 1]
+    else
+        0;
+    source.preview.natural_visual_rows = @intCast(@min(
+        total_rows,
+        std.math.maxInt(u16),
+    ));
+    return source;
+}
+
 fn prepareTranscriptSourceInternal(
     self: anytype,
     alloc: Allocator,
@@ -465,8 +851,7 @@ fn prepareTranscriptSourceInternal(
     errdefer finality.deinit(alloc);
     if (self.entries.items.len > 0 and self.layout.cols > 0) {
         rendered_from_entries = true;
-        const capture_provenance = observationEnabled(self, alloc) or
-            self.command_output_blocks.items.len > 0;
+        const capture_provenance = true;
         const replaceable_entry_id: ?u32 = if (self.replaceable_last_line and
             self.entries.items[self.entries.items.len - 1] == .raw_bytes)
             self.entries.items[self.entries.items.len - 1].raw_bytes.id
@@ -481,11 +866,11 @@ fn prepareTranscriptSourceInternal(
         defer finality_nominations.deinit(alloc);
         const finality_entry_ids = try alloc.alloc(u32, finality_nominations.items.len);
         defer alloc.free(finality_entry_ids);
-        const finality_entry_start_bytes = try alloc.alloc(?usize, finality_nominations.items.len);
-        defer alloc.free(finality_entry_start_bytes);
+        const finality_entry_floor_bytes = try alloc.alloc(?usize, finality_nominations.items.len);
+        defer alloc.free(finality_entry_floor_bytes);
         for (finality_nominations.items, 0..) |nomination, index| {
             finality_entry_ids[index] = nomination.entry_id;
-            finality_entry_start_bytes[index] = null;
+            finality_entry_floor_bytes[index] = null;
         }
         const summary_entry_ids = try alloc.alloc(?u32, self.folded_command_blocks.items.len);
         defer alloc.free(summary_entry_ids);
@@ -502,7 +887,7 @@ fn prepareTranscriptSourceInternal(
                 .target_entry_id = tracked_entry_id,
                 .target_byte_entry_id = replaceable_entry_id,
                 .finality_entry_ids = finality_entry_ids,
-                .finality_entry_start_bytes = finality_entry_start_bytes,
+                .finality_entry_floor_bytes = finality_entry_floor_bytes,
                 .omitted_entry_id = omitted_entry_id,
                 .folded_summary_entry_ids = summary_entry_ids,
                 .capture_provenance = capture_provenance,
@@ -519,22 +904,28 @@ fn prepareTranscriptSourceInternal(
         var tool_turn_floors: std.ArrayList(transcript_release.ToolTurnFloor) = .empty;
         errdefer tool_turn_floors.deinit(alloc);
         for (finality_nominations.items, 0..) |nomination, index| {
-            const start_byte = finality_entry_start_bytes[index] orelse blk: {
-                // A nominated entry that produced no bytes cannot anchor the
-                // boundary; hold the whole flow rather than release past it.
+            const floor_byte = finality_entry_floor_bytes[index] orelse blk: {
+                // An empty assistant tail contributes no mutable rendered
+                // bytes, so the complete prepared flow is final. Other empty
+                // nominations remain conservative because their state may
+                // still mutate an earlier rendered entry.
+                const fallback = switch (nomination.kind) {
+                    .assistant_tail => bytes.len,
+                    .mutation_pin, .tool_turn => 0,
+                };
                 debug_trace.logf(
                     "scroll",
-                    "finality_nomination_unrecorded entry_id={d} kind={s}",
-                    .{ nomination.entry_id, @tagName(nomination.kind) },
+                    "finality_nomination_empty entry_id={d} kind={s} fallback={d}",
+                    .{ nomination.entry_id, @tagName(nomination.kind), fallback },
                 );
-                break :blk 0;
+                break :blk fallback;
             };
             switch (nomination.kind) {
-                .mutation_pin => finality.mutation_pin_start = start_byte,
-                .assistant_tail => finality.assistant_tail_start = start_byte,
+                .mutation_pin => finality.mutation_pin_start = floor_byte,
+                .assistant_tail => finality.assistant_tail_start = @min(bytes.len, floor_byte),
                 .tool_turn => try tool_turn_floors.append(alloc, .{
                     .turn_id = nomination.turn_id,
-                    .start_byte = start_byte,
+                    .start_byte = floor_byte,
                 }),
             }
         }
@@ -747,6 +1138,7 @@ fn buildCompactTranscriptProjectionInterruptible(
         self.tool_details.items,
         self.layout.cols,
         focused_entry_id,
+        collapseToolCalls(self),
         .{
             .marker_style = user_message_card.promptMarkerStyle(),
             .text_style = ui_render.statusline_style,
@@ -858,6 +1250,14 @@ fn buildCommandOutputOverridesInterruptible(
         }
     }
     return overrides;
+}
+
+fn collapseToolCalls(self: anytype) bool {
+    const Shell = @TypeOf(self.*);
+    return if (comptime @hasField(Shell, "collapse_tool_calls"))
+        self.collapse_tool_calls
+    else
+        false;
 }
 
 fn observationEnabled(self: anytype, alloc: Allocator) bool {
