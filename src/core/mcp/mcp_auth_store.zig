@@ -489,7 +489,7 @@ fn normalizeAndVerifyPrivateDir(dir: std.Io.Dir) !void {
         compat.filePermissionsFromMode(0o700),
     );
     const stat = try dir.stat(io_mod.getIo());
-    if (stat.kind != .directory or compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
+    if (stat.kind != .directory or compat.dirPermissionsToMode(stat.permissions) & 0o777 != 0o700) {
         return error.PrivateStatePermissionsUnsupported;
     }
 }

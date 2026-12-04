@@ -211,7 +211,7 @@ fn openExistingPrivateFxDir(home_dir: *io_mod.VerifiedDir) !io_mod.VerifiedDir {
     }
     if (comptime !compat.is_windows) {
         const stat = try dir.stat(io_mod.getIo());
-        if (stat.kind != .directory or compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
+        if (stat.kind != .directory or compat.dirPermissionsToMode(stat.permissions) & 0o777 != 0o700) {
             return error.PrivateStatePermissionsUnsupported;
         }
     }

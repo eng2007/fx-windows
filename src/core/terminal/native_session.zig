@@ -1734,7 +1734,7 @@ const Session = struct {
         const child_pid: ?std.posix.pid_t = if (comptime compat.is_windows)
             null
         else if (durable.record.pid) |value|
-            std.fmt.parseInt(std.posix.pid_t, value, 10) catch null
+            compat.parsePid(value) catch null
         else
             null;
         const child_token = if (durable.record.process_token) |value|

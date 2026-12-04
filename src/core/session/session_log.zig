@@ -3341,9 +3341,36 @@ pub const Root = struct {
             options,
         );
         writable_owned = false;
-        errdefer loaded.deinit(alloc);
+        var loaded_owned = true;
+        errdefer if (loaded_owned) loaded.deinit(alloc);
         try loaded.conversation_writer.file.sync(io_mod.getIo());
         try io_mod.syncVerifiedDir(loaded.log.dir.dir);
+        if (comptime compat.is_windows) {
+            // Windows refuses to rename a directory while files inside it stay
+            // open without FILE_SHARE_DELETE. Release the staged writer, publish
+            // the directory, then reopen the published session.
+            loaded.deinit(alloc);
+            loaded_owned = false;
+            publishSessionDirectory(sessions.dir, staging_name, initial_state.id) catch |err| {
+                if (err == error.PathAlreadyExists) return error.SessionAlreadyExists;
+                debug_trace.logf("session", "session creation publication failed id={s} err={s}", .{ initial_state.id, @errorName(err) });
+                return err;
+            };
+            unpublished = false;
+            io_mod.syncVerifiedDir(sessions.dir) catch |err| {
+                debug_trace.logf("session", "session creation retained published state id={s} durability=uncertain err={s}", .{ initial_state.id, @errorName(err) });
+                return error.SessionStartFailed;
+            };
+            var reopen_writable = try self.openWritableSessionDir(
+                alloc,
+                initial_state.id,
+                options.session_lock_deadline_ms,
+            );
+            errdefer reopen_writable.deinit(alloc);
+            var reopened = try openConversationWritableSession(alloc, &reopen_writable);
+            reopened.freshly_started = true;
+            return reopened;
+        }
         publishSessionDirectory(sessions.dir, staging_name, initial_state.id) catch |err| {
             if (err == error.PathAlreadyExists) return error.SessionAlreadyExists;
             debug_trace.logf("session", "session creation publication failed id={s} err={s}", .{ initial_state.id, @errorName(err) });
@@ -3354,6 +3381,7 @@ pub const Root = struct {
             debug_trace.logf("session", "session creation retained published state id={s} durability=uncertain err={s}", .{ initial_state.id, @errorName(err) });
             return error.SessionStartFailed;
         };
+        loaded_owned = false;
         return loaded;
     }
 
@@ -3530,7 +3558,7 @@ fn validateLeaf(name: []const u8) !void {
 fn verifyPrivateDir(dir: std.Io.Dir, mode: OpenMode) !void {
     const stat = try dir.stat(io_mod.getIo());
     if (stat.kind != .directory) return error.SessionPathUnsafe;
-    if (mode == .writable and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
+    if (mode == .writable and compat.dirPermissionsToMode(stat.permissions) & 0o777 != 0o700) {
         return error.PrivateStatePermissionsUnsupported;
     }
 }

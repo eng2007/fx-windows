@@ -5465,7 +5465,7 @@ test "server_transport.connectServer completes NDJSON handshake against a real s
     try std.testing.expectEqual(@as(usize, 1), server.tool_catalog.tools.items.len);
     try std.testing.expectEqualStrings("echo", server.tool_catalog.tools.items[0].original_name);
     try std.testing.expectEqualStrings("mcp_ndjson_echo", server.tool_catalog.tools.items[0].prefixed_name);
-    const grandchild_pid = try std.fmt.parseInt(std.posix.pid_t, server.instructions.?, 10);
+    const grandchild_pid = try compat.parsePid(server.instructions.?);
 
     server.disconnect();
     try expectTestProcessExited(grandchild_pid);

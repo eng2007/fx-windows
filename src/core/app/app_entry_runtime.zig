@@ -997,34 +997,38 @@ test "app entry writes exact resume handoff after interactive teardown" {
 }
 
 test "app entry bounds graceful-exit SIGINT suppression to handoff lifetime" {
-    if (comptime builtin.os.tag == .windows) return error.SkipZigTest; // POSIX sigaction lifetime semantics.
-    const alloc = std.testing.allocator;
-    var original_action: std.posix.Sigaction = undefined;
-    const test_action: std.posix.Sigaction = .{
-        .handler = .{ .handler = testSigintHandler },
-        .mask = std.posix.sigemptyset(),
-        .flags = 0,
-    };
-    std.posix.sigaction(std.posix.SIG.INT, &test_action, &original_action);
-    defer std.posix.sigaction(std.posix.SIG.INT, &original_action, null);
-    test_sigint_count.store(0, .seq_cst);
+    // POSIX sigaction lifetime semantics.
+    if (comptime builtin.os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
+        const alloc = std.testing.allocator;
+        var original_action: std.posix.Sigaction = undefined;
+        const test_action: std.posix.Sigaction = .{
+            .handler = .{ .handler = testSigintHandler },
+            .mask = std.posix.sigemptyset(),
+            .flags = 0,
+        };
+        std.posix.sigaction(std.posix.SIG.INT, &test_action, &original_action);
+        defer std.posix.sigaction(std.posix.SIG.INT, &original_action, null);
+        test_sigint_count.store(0, .seq_cst);
 
-    var capture = TestCapture.init(.{ .interactive = .{} });
-    defer capture.deinit();
-    capture.resume_handoff_id = "session-123";
-    capture.raise_sigint_during_deinit = true;
+        var capture = TestCapture.init(.{ .interactive = .{} });
+        defer capture.deinit();
+        capture.resume_handoff_id = "session-123";
+        capture.raise_sigint_during_deinit = true;
 
-    const outcome = try runWithDeps(TestApp, alloc, &.{}, testConfig(), capture.deps());
+        const outcome = try runWithDeps(TestApp, alloc, &.{}, testConfig(), capture.deps());
 
-    try std.testing.expectEqual(RunOutcome.returned, outcome);
-    try std.testing.expectEqualStrings(
-        "Continue session with: fx --resume session-123\n",
-        capture.stdout.written(),
-    );
-    try std.testing.expectEqual(@as(usize, 0), test_sigint_count.load(.seq_cst));
+        try std.testing.expectEqual(RunOutcome.returned, outcome);
+        try std.testing.expectEqualStrings(
+            "Continue session with: fx --resume session-123\n",
+            capture.stdout.written(),
+        );
+        try std.testing.expectEqual(@as(usize, 0), test_sigint_count.load(.seq_cst));
 
-    _ = std.c.raise(std.posix.SIG.INT);
-    try std.testing.expectEqual(@as(usize, 1), test_sigint_count.load(.seq_cst));
+        _ = std.c.raise(std.posix.SIG.INT);
+        try std.testing.expectEqual(@as(usize, 1), test_sigint_count.load(.seq_cst));
+    }
 }
 
 test "app entry relaunches only after teardown with the validated handoff" {

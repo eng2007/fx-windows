@@ -4525,7 +4525,12 @@ test "disabled automatic reviewer returns a recoverable denial without a human p
         defer existing.close(io_mod.getIo());
         try existing.writeStreamingAll(io_mod.getIo(), "before");
     }
-    const args = try std.fmt.allocPrint(arena, "{{\"path\":\"{s}\",\"content\":\"hello\"}}", .{target});
+    var args_json: std.Io.Writer.Allocating = .init(arena);
+    defer args_json.deinit();
+    try args_json.writer.writeAll("{\"path\":");
+    try std.json.Stringify.value(target, .{}, &args_json.writer);
+    try args_json.writer.writeAll(",\"content\":\"hello\"}");
+    const args = try args_json.toOwnedSlice();
 
     const outcome = try tool_admission.requestPermissionOutcome(rt.context().admissionInput(), arena, .{
         .id = "external-write",

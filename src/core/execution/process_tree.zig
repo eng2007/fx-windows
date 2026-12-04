@@ -387,11 +387,7 @@ pub const Tracker = struct {
         defer task_dir.close(io_mod.getIo());
         var tasks = task_dir.iterate();
         while (try tasks.next(io_mod.getIo())) |entry| {
-            const tid = std.fmt.parseInt(
-                std.posix.pid_t,
-                entry.name,
-                10,
-            ) catch continue;
+            const tid = compat.parsePid(entry.name) catch continue;
             if (tid <= 0) continue;
             try self.appendLinuxTaskChildren(parent, tid);
         }
@@ -418,7 +414,7 @@ pub const Tracker = struct {
         if (!try self.parentIdentityMatches(parent)) return;
         var children = std.mem.tokenizeAny(u8, buffer[0..read_len], " \t\r\n");
         while (children.next()) |pid_text| {
-            const pid = std.fmt.parseInt(std.posix.pid_t, pid_text, 10) catch continue;
+            const pid = compat.parsePid(pid_text) catch continue;
             try self.trackChild(pid, parent.pid);
         }
     }
@@ -853,7 +849,7 @@ fn captureLinuxSnapshot(alloc: Allocator, pid: std.posix.pid_t) !ProcessSnapshot
     while (fields.next()) |field| : (field_number += 1) {
         if (field_number == 3) zombie = field.len == 1 and field[0] == 'Z';
         if (field_number == 4) {
-            parent_pid = std.fmt.parseInt(std.posix.pid_t, field, 10) catch
+            parent_pid = compat.parsePid(field) catch
                 return error.ProcessIdentityUnavailable;
         }
         if (field_number == 22) {

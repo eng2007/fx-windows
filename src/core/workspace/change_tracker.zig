@@ -169,44 +169,48 @@ fn expectSignalHandlerEqual(expected: std.posix.Sigaction, actual: std.posix.Sig
 }
 
 test "file size limit guard restores SIGXFSZ after normal use" {
-    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return error.SkipZigTest;
+    if (comptime builtin.os.tag != .linux and builtin.os.tag != .macos) {
+        return error.SkipZigTest;
+    } else {
+        var original: std.posix.Sigaction = std.mem.zeroes(std.posix.Sigaction);
+        std.posix.sigaction(std.posix.SIG.XFSZ, &.{
+            .handler = .{ .handler = std.posix.SIG.DFL },
+            .mask = std.posix.sigemptyset(),
+            .flags = 0,
+        }, &original);
+        defer std.posix.sigaction(std.posix.SIG.XFSZ, &original, null);
 
-    var original: std.posix.Sigaction = std.mem.zeroes(std.posix.Sigaction);
-    std.posix.sigaction(std.posix.SIG.XFSZ, &.{
-        .handler = .{ .handler = std.posix.SIG.DFL },
-        .mask = std.posix.sigemptyset(),
-        .flags = 0,
-    }, &original);
-    defer std.posix.sigaction(std.posix.SIG.XFSZ, &original, null);
+        var expected: std.posix.Sigaction = std.mem.zeroes(std.posix.Sigaction);
+        std.posix.sigaction(std.posix.SIG.XFSZ, null, &expected);
+        const guard = try limitFileSizeForTest(4096, false);
+        guard.restore();
 
-    var expected: std.posix.Sigaction = std.mem.zeroes(std.posix.Sigaction);
-    std.posix.sigaction(std.posix.SIG.XFSZ, null, &expected);
-    const guard = try limitFileSizeForTest(4096, false);
-    guard.restore();
-
-    var actual: std.posix.Sigaction = std.mem.zeroes(std.posix.Sigaction);
-    std.posix.sigaction(std.posix.SIG.XFSZ, null, &actual);
-    try expectSignalHandlerEqual(expected, actual);
+        var actual: std.posix.Sigaction = std.mem.zeroes(std.posix.Sigaction);
+        std.posix.sigaction(std.posix.SIG.XFSZ, null, &actual);
+        try expectSignalHandlerEqual(expected, actual);
+    }
 }
 
 test "file size limit setup restores SIGXFSZ on failure" {
-    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return error.SkipZigTest;
+    if (comptime builtin.os.tag != .linux and builtin.os.tag != .macos) {
+        return error.SkipZigTest;
+    } else {
+        var original: std.posix.Sigaction = std.mem.zeroes(std.posix.Sigaction);
+        std.posix.sigaction(std.posix.SIG.XFSZ, &.{
+            .handler = .{ .handler = std.posix.SIG.DFL },
+            .mask = std.posix.sigemptyset(),
+            .flags = 0,
+        }, &original);
+        defer std.posix.sigaction(std.posix.SIG.XFSZ, &original, null);
 
-    var original: std.posix.Sigaction = std.mem.zeroes(std.posix.Sigaction);
-    std.posix.sigaction(std.posix.SIG.XFSZ, &.{
-        .handler = .{ .handler = std.posix.SIG.DFL },
-        .mask = std.posix.sigemptyset(),
-        .flags = 0,
-    }, &original);
-    defer std.posix.sigaction(std.posix.SIG.XFSZ, &original, null);
+        var expected: std.posix.Sigaction = std.mem.zeroes(std.posix.Sigaction);
+        std.posix.sigaction(std.posix.SIG.XFSZ, null, &expected);
+        try std.testing.expectError(error.InjectedSetupFailure, limitFileSizeForTest(4096, true));
 
-    var expected: std.posix.Sigaction = std.mem.zeroes(std.posix.Sigaction);
-    std.posix.sigaction(std.posix.SIG.XFSZ, null, &expected);
-    try std.testing.expectError(error.InjectedSetupFailure, limitFileSizeForTest(4096, true));
-
-    var actual: std.posix.Sigaction = std.mem.zeroes(std.posix.Sigaction);
-    std.posix.sigaction(std.posix.SIG.XFSZ, null, &actual);
-    try expectSignalHandlerEqual(expected, actual);
+        var actual: std.posix.Sigaction = std.mem.zeroes(std.posix.Sigaction);
+        std.posix.sigaction(std.posix.SIG.XFSZ, null, &actual);
+        try expectSignalHandlerEqual(expected, actual);
+    }
 }
 
 test "undoLast returns empty on an initially empty stack" {

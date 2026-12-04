@@ -1219,7 +1219,7 @@ fn validateName(name: []const u8) !void {
 fn verifyPrivateDirectory(dir: std.Io.Dir) !void {
     const stat = try dir.stat(io_mod.getIo());
     if (stat.kind != .directory) return error.SessionPathUnsafe;
-    if (!compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
+    if (!compat.is_windows and compat.dirPermissionsToMode(stat.permissions) & 0o777 != 0o700) {
         return error.PrivateStatePermissionsUnsupported;
     }
 }

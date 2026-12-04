@@ -1,10 +1,12 @@
 //! Behavior for the columnar `/provider` picker.
 //!
-//! The picker walks left to right: provider, then the sign-in method for the
-//! gateway (`oauth`/`api-key`), then either the Vercel team (oauth with a live
-//! session), the which-key column (`env`/`saved`/`new`), or the masked key
-//! entry field. Each list column writes its choice into the composer, so the
-//! next column anchors under its own argument the way `/model` does.
+//! The picker walks left to right: provider, then the sign-in method when the
+//! provider offers multiple choices (`oauth`/`api-key` for the gateway), then
+//! either the Vercel team (oauth with a live session), the which-key column
+//! (`env`/`saved`/`new`), or the masked key entry field. A single auth method
+//! commits with the provider. Each list column writes its choice into the
+//! composer, so the next column anchors under its own argument the way
+//! `/model` does.
 //!
 //! Terminal actions are not reimplemented here. Every commit is expressed as an
 //! `auth_runtime.Choice` and handed to the auth runtime, which already owns
@@ -233,7 +235,7 @@ pub fn Runtime(comptime App: type) type {
             switch (query.stage) {
                 .provider => {
                     const provider = provider_catalog.parse(selected) orelse return false;
-                    if (provider_picker_catalog.providerMethods(provider).len == 0) return false;
+                    if (provider_picker_catalog.providerMethods(provider).len <= 1) return false;
                 },
                 .method => {
                     if (provider_picker_catalog.parseMethod(selected) != .api_key) return false;
@@ -259,12 +261,13 @@ pub fn Runtime(comptime App: type) type {
             switch (query.stage) {
                 .provider => {
                     const provider = provider_catalog.parse(selected) orelse return false;
-                    if (provider_picker_catalog.providerMethods(provider).len == 0) {
-                        try commit(app, .{ .provider = provider });
+                    if (providerSubmitChoice(provider)) |choice| {
+                        try commit(app, choice);
                         return true;
                     }
                     // Nothing is applied yet: the provider is only a heading
-                    // until the method, and then the team, are chosen too.
+                    // until one of its multiple methods, and then the team, are
+                    // chosen too.
                     const slug = provider_catalog.find(provider).slug;
                     try setComposerText(app, "{s}{s} ", .{ query.prefix, slug });
                     try app.input_runtime.picker.beginProviderPickerFlow(app.alloc, slug, "", .method);
@@ -573,6 +576,13 @@ pub fn Runtime(comptime App: type) type {
     };
 }
 
+/// Providers with zero or one auth method are complete choices. A method
+/// column only adds information when there are multiple alternatives.
+fn providerSubmitChoice(provider: model_provider.ProviderId) ?auth_runtime.Choice {
+    if (provider_picker_catalog.providerMethods(provider).len > 1) return null;
+    return .{ .provider = provider };
+}
+
 fn exactLabel(raw_query: []const u8, column: *const ColumnBuffer) ?[]const u8 {
     const query = std.mem.trim(u8, raw_query, " \t");
     if (query.len == 0) return null;
@@ -600,6 +610,17 @@ test "model provider identity stays aligned with the catalog slugs" {
         const id: model_provider.ProviderId = provider_catalog.parse(slug).?;
         try std.testing.expectEqualStrings(slug, provider_catalog.find(id).slug);
     }
+}
+
+test "single-method providers commit their provider choice immediately" {
+    for ([_]model_provider.ProviderId{ .codex, .grok }) |provider| {
+        const choice = providerSubmitChoice(provider).?;
+        try std.testing.expect((auth_runtime.Choice{ .provider = provider }).eql(choice));
+    }
+}
+
+test "multi-method provider still opens the method column" {
+    try std.testing.expect(providerSubmitChoice(.gateway) == null);
 }
 
 const core_input_runtime = @import("../input/runtime.zig");
@@ -755,13 +776,15 @@ test "method column marks the credential the active provider is using" {
     try std.testing.expectEqualStrings("current", column.annotations[1]);
 }
 
-test "a subscription provider has no method column to open" {
+test "a single-method provider exposes its method in the catalog" {
     const alloc = std.testing.allocator;
     var app = ColumnTestApp.init(alloc);
     defer app.deinit();
     try app.input_runtime.picker.beginProviderPickerFlow(alloc, "codex", "", .method);
 
-    try std.testing.expectEqual(@as(usize, 0), columnFor(&app, .method, "").count);
+    const column = columnFor(&app, .method, "");
+    try std.testing.expectEqual(@as(usize, 1), column.count);
+    try std.testing.expectEqualStrings("oauth", column.labels[0]);
 }
 
 test "key column is a masked field, not a list of options" {

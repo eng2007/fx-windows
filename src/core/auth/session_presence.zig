@@ -54,7 +54,7 @@ pub fn requireWritableInDir(dir: std.Io.Dir, file_name: []const u8) error{Creden
         if (err == error.FileNotFound) return false;
         return error.CredentialStorageUnavailable;
     };
-    if (stat.kind != .file or stat.nlink != 1 or compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600) {
+    if (stat.kind != .file or (comptime !compat.is_windows) and stat.nlink != 1 or compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o600) {
         return error.CredentialStorageUnavailable;
     }
     return true;
@@ -90,7 +90,7 @@ fn profileFileFromHome(
 
     const stat = file.stat(io_mod.getIo()) catch return .unavailable;
     if (stat.kind != .file or
-        stat.nlink != 1 or
+        (comptime !compat.is_windows) and stat.nlink != 1 or
         compat.filePermissionsToMode(stat.permissions) & 0o077 != 0 or
         stat.size == 0 or
         stat.size > max_bytes)
@@ -118,8 +118,61 @@ test "credential write admission accepts missing files and rejects read-only tar
     defer file.close(std.testing.io);
     try std.testing.expect(try requireWritableInDir(tmp.dir, "auth.json"));
     defer file.setPermissions(std.testing.io, compat.filePermissionsFromMode(0o600)) catch {};
-    for ([_]std.posix.mode_t{ 0o400, 0o200, 0o700 }) |mode| {
-        try file.setPermissions(std.testing.io, compat.filePermissionsFromMode(mode));
-        try std.testing.expectError(error.CredentialStorageUnavailable, requireWritableInDir(tmp.dir, "auth.json"));
+    if (comptime !compat.is_windows) {
+        for ([_]std.posix.mode_t{ 0o400, 0o200, 0o700 }) |mode| {
+            try file.setPermissions(std.testing.io, compat.filePermissionsFromMode(mode));
+            try std.testing.expectError(error.CredentialStorageUnavailable, requireWritableInDir(tmp.dir, "auth.json"));
+        }
+    }
+}
+
+test "credential write admission accepts ordinary writable file on Windows" {
+    if (comptime !compat.is_windows) return error.SkipZigTest;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var file = try tmp.dir.createFile(std.testing.io, "ordinary.json", .{
+        .read = true,
+        .permissions = compat.filePermissionsFromMode(0o600),
+    });
+    defer file.close(std.testing.io);
+
+    try std.testing.expect(try requireWritableInDir(tmp.dir, "ordinary.json"));
+}
+
+test "provider storage accepts Codex and Grok profile and lock files on Windows" {
+    if (comptime !compat.is_windows) return error.SkipZigTest;
+
+    const providers = [_]struct {
+        auth_file_name: []const u8,
+        lock_file_name: []const u8,
+    }{
+        .{
+            .auth_file_name = profile_paths.chatgpt_auth_file_name,
+            .lock_file_name = "chatgpt-auth.lock",
+        },
+        .{
+            .auth_file_name = profile_paths.grok_auth_file_name,
+            .lock_file_name = "grok-auth.lock",
+        },
+    };
+
+    inline for (providers) |provider| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+
+        var auth_file = try tmp.dir.createFile(std.testing.io, provider.auth_file_name, .{
+            .read = true,
+            .permissions = compat.filePermissionsFromMode(0o600),
+        });
+        defer auth_file.close(std.testing.io);
+        var lock_file = try tmp.dir.createFile(std.testing.io, provider.lock_file_name, .{
+            .read = true,
+            .permissions = compat.filePermissionsFromMode(0o600),
+        });
+        defer lock_file.close(std.testing.io);
+
+        try std.testing.expect(try requireWritableInDir(tmp.dir, provider.auth_file_name));
+        try std.testing.expect(try requireWritableInDir(tmp.dir, provider.lock_file_name));
     }
 }

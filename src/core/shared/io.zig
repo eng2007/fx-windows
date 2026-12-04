@@ -660,7 +660,7 @@ fn verifyPrivateDirectory(dir: std.Io.Dir) anyerror!void {
     const stat = try dir.stat(getIo());
     if (stat.kind != .directory) return error.DurablePathUnsafe;
     if (comptime !compat.is_windows) {
-        if (compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) return error.PrivateStatePermissionsUnsupported;
+        if (compat.dirPermissionsToMode(stat.permissions) & 0o777 != 0o700) return error.PrivateStatePermissionsUnsupported;
     }
 }
 

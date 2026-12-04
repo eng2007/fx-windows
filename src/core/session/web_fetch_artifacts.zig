@@ -272,7 +272,7 @@ fn ensureManagedDir(parent_path: []const u8, child_name: []const u8) !void {
         }
         const stat = try child.stat(zio);
         if (stat.kind != .directory or
-            (!compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700))
+            (!compat.is_windows and compat.dirPermissionsToMode(stat.permissions) & 0o777 != 0o700))
         {
             return error.CorruptArtifactStore;
         }

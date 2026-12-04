@@ -452,7 +452,7 @@ fn openUsageRecoveryProfileRoot(
     errdefer profile.close(zio);
     const stat = try profile.stat(zio);
     if (stat.kind != .directory or
-        (comptime !compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700))
+        (comptime !compat.is_windows and compat.dirPermissionsToMode(stat.permissions) & 0o777 != 0o700))
     {
         return error.InvalidUsageRecoveryIndex;
     }
@@ -475,7 +475,7 @@ fn openUsageRecoveryDir(
     errdefer dir.close(io_mod.getIo());
     const stat = try dir.stat(io_mod.getIo());
     if (stat.kind != .directory or
-        (comptime !compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700))
+        (comptime !compat.is_windows and compat.dirPermissionsToMode(stat.permissions) & 0o777 != 0o700))
     {
         return error.InvalidUsageRecoveryIndex;
     }
@@ -4557,7 +4557,7 @@ fn prepareWritableSessionDir(dir: std.Io.Dir) !void {
     }
     const stat = try dir.stat(io_mod.getIo());
     if (stat.kind != .directory) return error.SessionPathUnsafe;
-    if (comptime !compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
+    if (comptime !compat.is_windows and compat.dirPermissionsToMode(stat.permissions) & 0o777 != 0o700) {
         return error.PrivateStatePermissionsUnsupported;
     }
 }

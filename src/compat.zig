@@ -1015,3 +1015,39 @@ pub fn windowsFullPath(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
         return alloc.dupe(u8, std.mem.sliceTo(ptr, 0));
     }
 }
+
+// Windows C runtime has no POSIX signal-set API, yet std.posix exposes
+// sigemptyset/sigaddset/sigdelset/sigismember/sigprocmask on every target and
+// forwards them to libc. Any compiled POSIX signal path (even one that is never
+// reached at runtime) therefore leaves undefined symbols at link time. Windows
+// has no POSIX signal mask either, so these shims keep the link intact and
+// report an empty set. Signal delivery itself goes through win_api helpers.
+fn winSigSetEmpty(_: ?*anyopaque) callconv(.c) c_int {
+    return 0;
+}
+
+fn winSigSetAdd(_: ?*anyopaque, _: c_int) callconv(.c) c_int {
+    return 0;
+}
+
+fn winSigSetDel(_: ?*anyopaque, _: c_int) callconv(.c) c_int {
+    return 0;
+}
+
+fn winSigSetMember(_: ?*const anyopaque, _: c_int) callconv(.c) c_int {
+    return 0;
+}
+
+fn winSigProcMask(_: c_int, _: ?*const anyopaque, _: ?*anyopaque) callconv(.c) c_int {
+    return 0;
+}
+
+comptime {
+    if (is_windows) {
+        @export(&winSigSetEmpty, .{ .name = "sigemptyset" });
+        @export(&winSigSetAdd, .{ .name = "sigaddset" });
+        @export(&winSigSetDel, .{ .name = "sigdelset" });
+        @export(&winSigSetMember, .{ .name = "sigismember" });
+        @export(&winSigProcMask, .{ .name = "sigprocmask" });
+    }
+}

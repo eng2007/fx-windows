@@ -582,19 +582,22 @@ fn exitForegroundSessionSupervisor(term: std.process.Child.Term) noreturn {
     switch (term) {
         .exited => |code| std.process.exit(code),
         .signal => |signal| {
-            if (signal != std.posix.SIG.KILL and signal != std.posix.SIG.STOP) {
-                const default_action: std.posix.Sigaction = .{
-                    .handler = .{ .handler = std.posix.SIG.DFL },
-                    .mask = std.posix.sigemptyset(),
-                    .flags = 0,
-                };
-                std.posix.sigaction(signal, &default_action, null);
+            if (comptime !compat.is_windows) {
+                if (signal != std.posix.SIG.KILL and signal != std.posix.SIG.STOP) {
+                    const default_action: std.posix.Sigaction = .{
+                        .handler = .{ .handler = std.posix.SIG.DFL },
+                        .mask = std.posix.sigemptyset(),
+                        .flags = 0,
+                    };
+                    std.posix.sigaction(signal, &default_action, null);
+                }
+                var signal_mask = std.posix.sigemptyset();
+                std.posix.sigaddset(&signal_mask, signal);
+                std.posix.sigprocmask(std.posix.SIG.UNBLOCK, &signal_mask, null);
+                std.posix.raise(signal) catch {};
+                std.process.exit(128 + @as(u8, @truncate(@intFromEnum(signal))));
             }
-            var signal_mask = std.posix.sigemptyset();
-            std.posix.sigaddset(&signal_mask, signal);
-            std.posix.sigprocmask(std.posix.SIG.UNBLOCK, &signal_mask, null);
-            std.posix.raise(signal) catch {};
-            std.process.exit(128 + @as(u8, @truncate(@intFromEnum(signal))));
+            std.process.exit(127);
         },
         .stopped, .unknown => std.process.exit(127),
     }
@@ -3130,8 +3133,8 @@ test "foreground session owner loss kills the target and descendant before delay
     defer alloc.free(pids_text);
     try std.testing.expectEqual(true, pids_text.len > 0);
     var pids = std.mem.tokenizeAny(u8, pids_text, " \r\n\t");
-    const target_pid = try std.fmt.parseInt(std.posix.pid_t, pids.next() orelse return error.TestUnexpectedResult, 10);
-    const descendant_pid = try std.fmt.parseInt(std.posix.pid_t, pids.next() orelse return error.TestUnexpectedResult, 10);
+    const target_pid = try compat.parsePid(pids.next() orelse return error.TestUnexpectedResult);
+    const descendant_pid = try compat.parsePid(pids.next() orelse return error.TestUnexpectedResult);
     try std.testing.expect(pids.next() == null);
     defer signalProcess(target_pid, std.posix.SIG.KILL) catch {};
     defer signalProcess(descendant_pid, std.posix.SIG.KILL) catch {};
@@ -4481,11 +4484,7 @@ test "timeout terminates foreground process group descendants" {
 
     const pid_text = try readAbsoluteFile(alloc, ready_path, 64);
     defer alloc.free(pid_text);
-    const pid = try std.fmt.parseInt(
-        std.posix.pid_t,
-        std.mem.trim(u8, pid_text, " \t\r\n"),
-        10,
-    );
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"));
 
     const started_ms = io_mod.milliTimestamp();
     while (true) {
@@ -4534,11 +4533,7 @@ test "timeout terminates redirected descendant after setsid" {
 
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try std.fmt.parseInt(
-        std.posix.pid_t,
-        std.mem.trim(u8, pid_text, " \t\r\n"),
-        10,
-    );
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"));
     try expectProcessGone(pid);
 }
 
@@ -4577,11 +4572,7 @@ test "timeout terminates double-forked descendant after setsid" {
 
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try std.fmt.parseInt(
-        std.posix.pid_t,
-        std.mem.trim(u8, pid_text, " \t\r\n"),
-        10,
-    );
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"));
     try expectProcessGone(pid);
 }
 
@@ -4624,7 +4615,7 @@ test "timeout terminates environment-sanitized double-fork descendants" {
     defer pids.deinit(alloc);
     var lines = std.mem.tokenizeAny(u8, pid_text, " \t\r\n");
     while (lines.next()) |line| {
-        try pids.append(alloc, try std.fmt.parseInt(std.posix.pid_t, line, 10));
+        try pids.append(alloc, try compat.parsePid(line));
     }
     defer for (pids.items) |pid| {
         std.posix.kill(pid, std.posix.SIG.KILL) catch {};
@@ -4673,11 +4664,7 @@ test "natural command completion terminates background child inheriting pipes" {
 
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try std.fmt.parseInt(
-        std.posix.pid_t,
-        std.mem.trim(u8, pid_text, " \t\r\n"),
-        10,
-    );
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"));
     try expectProcessGone(pid);
 }
 
@@ -4709,11 +4696,7 @@ test "natural command completion terminates background child with redirected str
 
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try std.fmt.parseInt(
-        std.posix.pid_t,
-        std.mem.trim(u8, pid_text, " \t\r\n"),
-        10,
-    );
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"));
     try expectProcessGone(pid);
 }
 
@@ -4759,11 +4742,7 @@ test "natural command completion terminates redirected descendant after setsid" 
 
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try std.fmt.parseInt(
-        std.posix.pid_t,
-        std.mem.trim(u8, pid_text, " \t\r\n"),
-        10,
-    );
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"));
     try expectProcessGone(pid);
 }
 
@@ -4822,11 +4801,7 @@ test "cancellation preserves grace and removes an escaped descendant" {
     try std.testing.expectEqualStrings("TERM", term_text);
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try std.fmt.parseInt(
-        std.posix.pid_t,
-        std.mem.trim(u8, pid_text, " \t\r\n"),
-        10,
-    );
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"));
     try expectProcessGone(pid);
 }
 

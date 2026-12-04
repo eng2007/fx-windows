@@ -247,7 +247,7 @@ pub const Store = struct {
         }
         const stat = try self.durable_home.?.dir.stat(io_mod.getIo());
         if (stat.kind != .directory) return error.DurablePathUnsafe;
-        if (comptime !compat.is_windows and compat.filePermissionsToMode(stat.permissions) & 0o777 != 0o700) {
+        if (comptime !compat.is_windows and compat.dirPermissionsToMode(stat.permissions) & 0o777 != 0o700) {
             return error.PrivateStatePermissionsUnsupported;
         }
     }
