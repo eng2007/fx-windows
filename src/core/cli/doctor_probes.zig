@@ -1559,7 +1559,7 @@ fn holdUntilForkerMovesMore(root: std.posix.pid_t) void {
     var chunk: [64]u8 = undefined;
     // Bytes from before the listing ended say nothing about what it missed.
     while (movedBytesWithin(0)) {
-        const n = std.posix.read(moved_fd, &chunk) catch return;
+        const n = compat.readFd(moved_fd, &chunk) catch return;
         if (n == 0) return;
     }
     const limit = io_mod.milliTimestamp() + moves_wait_ms;
@@ -1567,7 +1567,7 @@ fn holdUntilForkerMovesMore(root: std.posix.pid_t) void {
     while (moved < moves_to_wait_for) {
         const left = limit - io_mod.milliTimestamp();
         if (left <= 0 or !movedBytesWithin(@intCast(left))) return;
-        const n = std.posix.read(moved_fd, &chunk) catch return;
+        const n = compat.readFd(moved_fd, &chunk) catch return;
         // The forker and every process it started are gone.
         if (n == 0) return;
         moved += n;

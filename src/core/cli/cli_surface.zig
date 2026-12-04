@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const io_mod = @import("../shared/io.zig");
 const terminal_env = @import("../shared/terminal_env.zig");
@@ -2732,8 +2733,8 @@ fn writePasteFailure(alloc: Allocator, deps: RunDeps, command: []const u8, probl
 }
 
 fn setupTerminalAvailableDefault(_: ?*anyopaque) bool {
-    return std.c.isatty(std.posix.STDIN_FILENO) != 0 and
-        std.c.isatty(std.posix.STDERR_FILENO) != 0;
+    return compat.isatty(compat.stdinFd()) and
+        compat.isatty(compat.stderrFd());
 }
 
 fn readMaskedKeyDefault(
@@ -2752,7 +2753,7 @@ fn readMaskedKeyDefault(
 
     while (input.items.len < 8 * 1024) {
         var byte: [1]u8 = undefined;
-        if (try std.posix.read(std.posix.STDIN_FILENO, &byte) == 0) return error.SetupCancelled;
+        if (try compat.readFd(compat.stdinFd(), &byte) == 0) return error.SetupCancelled;
         switch (byte[0]) {
             '\r', '\n' => {
                 if (input.items.len == 0) continue;
@@ -2780,18 +2781,24 @@ fn readMaskedKeyDefault(
 }
 
 const MaskedKeyRawMode = struct {
-    original: std.posix.termios = undefined,
+    original: compat.Termios = undefined,
     active: bool = false,
 
     fn enable() !MaskedKeyRawMode {
-        if (std.c.isatty(std.posix.STDIN_FILENO) == 0 or
-            std.c.isatty(std.posix.STDERR_FILENO) == 0)
+        if (!compat.isatty(compat.stdinFd()) or
+            !compat.isatty(compat.stderrFd()))
         {
             return error.NotATerminal;
         }
 
         var self: MaskedKeyRawMode = .{};
-        self.original = try io_mod.tcgetattr(std.posix.STDIN_FILENO);
+        if (comptime compat.is_windows) {
+            self.original = try compat.tcgetattr(compat.stdinFd());
+            try compat.enableRaw(compat.stdinFd());
+            self.active = true;
+            return self;
+        }
+        self.original = try compat.tcgetattr(compat.stdinFd());
         var raw = self.original;
         raw.iflag.BRKINT = false;
         raw.iflag.ICRNL = false;
@@ -2823,7 +2830,7 @@ const MaskedKeyRawMode = struct {
 
     fn disable(self: *MaskedKeyRawMode) void {
         if (!self.active) return;
-        io_mod.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, self.original) catch {};
+        compat.tcsetattr(compat.stdinFd(), .FLUSH, self.original) catch {};
         self.active = false;
     }
 };

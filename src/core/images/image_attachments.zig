@@ -1083,9 +1083,9 @@ pub fn noteAttachmentLocations(arena: std.mem.Allocator, messages: []const types
 }
 
 fn syncSnapshotDirectory(snapshot_dir: std.Io.Dir) !void {
-    io_mod.syncVerifiedDir(snapshot_dir) catch |err| switch (err) {
-        error.OperationUnsupported => {},
-        else => return err,
+    io_mod.syncVerifiedDir(snapshot_dir) catch |err| {
+        // A filesystem without directory sync is fine; anything else is not.
+        if (err != error.OperationUnsupported) return err;
     };
 }
 

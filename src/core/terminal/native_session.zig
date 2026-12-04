@@ -119,7 +119,7 @@ const LauncherWatchdog = struct {
             };
             if (poll_fds[0].revents == 0) continue;
             var byte: [1]u8 = undefined;
-            const count = std.posix.read(std.posix.STDIN_FILENO, &byte) catch 0;
+            const count = compat.readFd(compat.stdinFd(), &byte) catch 0;
             if (count != 0) {
                 if (byte[0] == command_release_byte) {
                     self.command_released.store(true, .release);

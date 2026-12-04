@@ -1722,7 +1722,7 @@ pub fn spawnDetachedSession(
         .environ_map = environ_map,
     });
     debug_trace.logf("core", "detached session supervisor spawned pid={?d} elapsed_ms={d}", .{
-        child.id,
+        if (child.id) |spawned_pid| compat.pidInt(spawned_pid) else null,
         io_mod.milliTimestamp() - started_ms,
     });
     var phase: ForegroundSessionPhase = .pre_ready;
@@ -1730,7 +1730,7 @@ pub fn spawnDetachedSession(
     try waitForForegroundSessionReady(&child, .{ .max_command_output_bytes = 0 });
     phase = .group_ready;
     debug_trace.logf("core", "detached session supervisor ready pid={?d} elapsed_ms={d}", .{
-        child.id,
+        if (child.id) |spawned_pid| compat.pidInt(spawned_pid) else null,
         io_mod.milliTimestamp() - started_ms,
     });
 
@@ -1749,7 +1749,7 @@ pub fn spawnDetachedSession(
     );
     try input.writeStreamingAll(io_mod.getIo(), &control);
     debug_trace.logf("core", "detached session released pid={?d} elapsed_ms={d}", .{
-        child.id,
+        if (child.id) |spawned_pid| compat.pidInt(spawned_pid) else null,
         io_mod.milliTimestamp() - started_ms,
     });
     return child;
@@ -1832,7 +1832,7 @@ fn waitForForegroundSessionReady(
         const revents = poll_fds[0].revents;
         if ((revents & compat.POLL_IN) != 0) {
             var marker: [1]u8 = undefined;
-            const marker_len = try std.posix.read(ready_read.handle, &marker);
+            const marker_len = try compat.readFd(ready_read.handle, &marker);
             if (marker_len == 0) return error.ForegroundSessionSetupFailed;
             if (marker[0] != foreground_session_ready_byte) {
                 return error.InvalidForegroundSessionReady;
@@ -2102,7 +2102,7 @@ fn fallbackCommandArtifactDir(alloc: Allocator) ![]u8 {
 }
 
 fn currentProcessId() u64 {
-    return @intCast(std.c.getpid());
+    return compat.getpid();
 }
 
 fn elapsedMs(started_ms: i64, finished_ms: i64) u64 {
@@ -4045,6 +4045,16 @@ fn signalProcessGroup(pid: std.posix.pid_t, signal: std.posix.SIG) !void {
 }
 
 fn terminateRemainingProcessGroup(pid: std.posix.pid_t) void {
+    if (comptime compat.is_windows) {
+        compat.killProcess(pid) catch |err| {
+            debug_trace.logf(
+                "core",
+                "remaining captured process group cleanup failed err={s}",
+                .{@errorName(err)},
+            );
+        };
+        return;
+    }
     signalProcessGroup(pid, std.posix.SIG.KILL) catch |err| {
         debug_trace.logf(
             "core",

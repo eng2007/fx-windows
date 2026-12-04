@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("./compat.zig");
 const agents = @import("core/agents/agents.zig");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
@@ -4758,7 +4759,7 @@ fn handleSigWinchWeb() callconv(.c) void {
     resize_interlock.noteResizeSignal();
 }
 
-const handle_sigwinch: app_lifecycle.ResizeHandler = if (host_target.is_wasm)
+const handle_sigwinch: app_lifecycle.ResizeHandler = if (host_target.is_wasm or compat.is_windows)
     handleSigWinchWeb
 else
     handleSigWinchNative;

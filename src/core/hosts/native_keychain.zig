@@ -721,9 +721,11 @@ fn stopMcpStoreInput(
     pid: std.posix.pid_t,
 ) void {
     watch.stop(select.io);
-    std.posix.kill(pid, .KILL) catch |err| {
-        debug_trace.logf("keychain", "store write kill failed err={s}", .{@errorName(err)});
-    };
+    if (comptime builtin.os.tag != .windows) {
+        std.posix.kill(pid, .KILL) catch |err| {
+            debug_trace.logf("keychain", "store write kill failed err={s}", .{@errorName(err)});
+        };
+    }
     while (select.cancel()) |_| {}
 }
 
@@ -747,11 +749,13 @@ fn abandonMcpStore(
         .watch => {},
     };
     if (reaped) return;
-    std.posix.kill(pid, .KILL) catch |err| {
-        debug_trace.logf("keychain", "store abandon kill failed err={s}", .{@errorName(err)});
-    };
-    while (std.c.waitpid(pid, null, 0) == -1) {
-        if (std.posix.errno(-1) != .INTR) break;
+    if (comptime builtin.os.tag != .windows) {
+        std.posix.kill(pid, .KILL) catch |err| {
+            debug_trace.logf("keychain", "store abandon kill failed err={s}", .{@errorName(err)});
+        };
+        while (std.c.waitpid(pid, null, 0) == -1) {
+            if (std.posix.errno(-1) != .INTR) break;
+        }
     }
 }
 

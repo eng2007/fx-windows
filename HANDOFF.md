@@ -35,14 +35,14 @@ Upstream v0.0.9 merged, every conflict resolved with Windows adaptations, focuse
 
 ### Build state right now (NOT green, expected)
 
-`zig build` with Zig 0.17.1 currently fails with roughly 25 errors, all in the same Windows adaptation families. Known remaining classes:
+`zig build` with Zig 0.17.1 currently fails with 9 errors after the first two forward-port rounds (down from 47 at the first attempt). Remaining classes:
 
-- pid values formatted with `{d}`/`{x}` where the pid is `*anyopaque` on Windows; format `compat.pidInt(pid)` instead.
-- Direct `std.posix.STDIN_FILENO`, `std.posix.read`, `std.posix.write`, `std.posix.fd_t` uses in `src/acp/jsonrpc.zig`, terminal client, and MCP host paths; use `compat.stdinFd()`, `compat.readFd`, `compat.writeFdRaw`, `compat.fd_t`.
-- Remaining `std.posix.pollfd`/`std.posix.poll` references the earlier sweep did not reach.
-- `src/mcp/io/process.zig`: stdio server process layer is POSIX-only (`waitpid`, process groups, `SIGKILL`, non-blocking `fcntl`). It must be gated (or reimplemented with Windows job objects). Until then, stdio MCP servers are unsupported on Windows.
-- `src/core/terminal/native_session.zig`: PTY/tmux terminal backend is POSIX-only (`std.c.kill`, `std.posix.fd_t`, `std.posix.read`); it needs the same treatment as `crash_panic.zig`.
-- `src/mcp/io/http.zig` and other MCP code may still surface Windows gaps.
+- `src/core/cli/doctor_probes.zig`: the `fx doctor` process probes are POSIX-shaped (`std.posix.pid_t` defaults and comparisons, `.pgid`, `Sigaction` stop handler). Needs a dedicated Windows pass that reports the probes unavailable instead of adapting each POSIX call.
+- One remaining `{d}` pid format plus a comptime `std.debug.assert` failure whose frames are hidden; both are likely inside `doctor_probes.zig`.
+- `src/acp/jsonrpc.zig`/test helpers, `src/core/mcp_host/owner.zig` test helpers, and `native_session.zig` may still surface `std.posix.read` on Windows; the coordinator paths are converted.
+
+Fixed in the second round: permission `fromMode`/`toMode` sweep, `compat.parsePid`, composer/picker raw-mode Windows branches (`compat.enableRaw`, `compat.Termios`), `ResizeHandler`/SIGWINCH gating, poll conversions in `http_fetch`, `mcp_call_bridge`, `net_connect`, `testing_listener`, MCP stdio process layer gated as unsupported on Windows, Windows `argv`/env building, `dirRealpathAlloc` for Windows, positional file helpers, crash-record and MCP-owner gates, transcript stdout default.
+
 
 ## Next work
 

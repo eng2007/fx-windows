@@ -1375,7 +1375,7 @@ fn unavailableWaitForEnter(_: ?*anyopaque, _: u64) bool {
 
 fn realWaitForEnter(_: ?*anyopaque, timeout_ms: u64) bool {
     var fds = [_]compat.SocketPollFd{.{
-        .fd = std.posix.STDIN_FILENO,
+        .fd = compat.stdinFd(),
         .events = compat.POLL_IN,
         .revents = 0,
     }};
@@ -1387,6 +1387,7 @@ fn realWaitForEnter(_: ?*anyopaque, timeout_ms: u64) bool {
 }
 
 fn discardStdinLine() void {
+    if (comptime builtin.os.tag == .windows) return;
     var buf: [256]u8 = undefined;
     while (true) {
         const n = std.posix.read(std.posix.STDIN_FILENO, &buf) catch return;
@@ -1565,7 +1566,7 @@ fn selectTeamInteractive(alloc: Allocator, teams: []const Team, default_index: u
 
 fn canUseInteractiveTeamPicker() bool {
     const stdin_tty = std.Io.File.stdin().isTty(io_mod.getIo()) catch false;
-    return stdin_tty and std.c.isatty(std.posix.STDOUT_FILENO) != 0;
+    return stdin_tty and compat.isatty(compat.stdoutFd());
 }
 
 fn renderTeamPicker(
@@ -1600,7 +1601,7 @@ const TeamPickerKey = union(enum) {
 
 fn readTeamPickerKey() !TeamPickerKey {
     var buf: [8]u8 = undefined;
-    const first_read = try std.posix.read(std.posix.STDIN_FILENO, buf[0..1]);
+    const first_read = try compat.readFd(compat.stdinFd(), buf[0..1]);
     if (first_read == 0) return .ignored;
 
     var len = first_read;
@@ -1608,13 +1609,13 @@ fn readTeamPickerKey() !TeamPickerKey {
         while (len < buf.len) {
             if (escapeSequenceComplete(buf[0..len])) break;
             var fds = [_]compat.SocketPollFd{.{
-                .fd = std.posix.STDIN_FILENO,
+                .fd = compat.stdinFd(),
                 .events = compat.POLL_IN,
                 .revents = 0,
             }};
             const ready = try compat.pollFds(&fds, 25);
             if (ready == 0 or (fds[0].revents & compat.POLL_IN) == 0) break;
-            const n = try std.posix.read(std.posix.STDIN_FILENO, buf[len .. len + 1]);
+            const n = try compat.readFd(compat.stdinFd(), buf[len .. len + 1]);
             if (n == 0) break;
             len += n;
         }
@@ -1653,16 +1654,22 @@ fn parseEscapeTeamPickerKey(bytes: []const u8) TeamPickerKey {
 }
 
 const TeamPickerRawMode = struct {
-    original: std.posix.termios = undefined,
+    original: compat.Termios = undefined,
     active: bool = false,
 
     fn enable() !TeamPickerRawMode {
-        if (std.c.isatty(std.posix.STDIN_FILENO) == 0 or std.c.isatty(std.posix.STDOUT_FILENO) == 0) {
+        if (!compat.isatty(compat.stdinFd()) or !compat.isatty(compat.stdoutFd())) {
             return error.NotATerminal;
         }
 
         var self = TeamPickerRawMode{};
-        self.original = try io_mod.tcgetattr(std.posix.STDIN_FILENO);
+        self.original = try compat.tcgetattr(compat.stdinFd());
+        if (comptime compat.is_windows) {
+            try compat.enableRaw(compat.stdinFd());
+            self.active = true;
+            return self;
+        }
+
         var raw = self.original;
 
         raw.iflag.BRKINT = false;
@@ -1686,14 +1693,14 @@ const TeamPickerRawMode = struct {
             raw.cc[vtime_idx] = 0;
         }
 
-        try io_mod.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, raw);
+        try compat.tcsetattr(compat.stdinFd(), .FLUSH, raw);
         self.active = true;
         return self;
     }
 
     fn disable(self: *TeamPickerRawMode) void {
         if (!self.active) return;
-        io_mod.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, self.original) catch {};
+        compat.tcsetattr(compat.stdinFd(), .FLUSH, self.original) catch {};
         self.active = false;
     }
 };

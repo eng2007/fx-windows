@@ -1405,6 +1405,13 @@ pub fn dirRealpathAlloc(alloc: std.mem.Allocator, dir: std.Io.Dir, sub_path: []c
     } else if (comptime builtin.target.os.tag == .wasi) {
         if (std.Io.Dir.path.isAbsolute(sub_path)) return alloc.dupe(u8, sub_path);
         return std.Io.Dir.path.resolveAlloc(alloc, &.{sub_path});
+    } else if (comptime builtin.target.os.tag == .windows) {
+        const dir_path = try compat.dirPathFromHandle(dir.handle);
+        if (sub_path.len == 0) return dir_path;
+        defer alloc.free(dir_path);
+        const joined = try std.Io.Dir.path.join(alloc, &.{ dir_path, sub_path });
+        defer alloc.free(joined);
+        return compat.windowsFullPath(alloc, joined);
     } else {
         @compileError("dirRealpathAlloc not implemented for this OS");
     }

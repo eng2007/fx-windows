@@ -5224,7 +5224,7 @@ pub const TranscriptRuntime = struct {
     /// The unfinished assistant text and blocks, drawn after the committed rows.
     assistant_tail: std.ArrayList(render_engine.transcript_blocks.TranscriptEntry) = .empty,
     stdout_file: std.Io.File = if (builtin.os.tag == .windows)
-        .{ .handle = std.os.windows.INVALID_HANDLE_VALUE }
+        .{ .handle = std.os.windows.INVALID_HANDLE_VALUE, .flags = .{ .nonblocking = false } }
     else
         std.Io.File.stdout(),
     test_frame_sink: if (@import("builtin").is_test) ?render_engine.terminal_diff.FrameSink else void = if (@import("builtin").is_test) null else {},

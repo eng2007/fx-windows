@@ -38,7 +38,7 @@ extern "c" fn unlockpt(fd: c_int) c_int;
 extern "c" fn ptsname(fd: c_int) ?[*:0]u8;
 
 pub const supports_resize_signal = resize_runtime.supports_resize_signal;
-pub const ResizeHandler = if (builtin.target.os.tag == .wasi)
+pub const ResizeHandler = if (builtin.target.os.tag == .wasi or compat.is_windows)
     *const fn () callconv(.c) void
 else
     std.posix.Sigaction.handler_fn;
@@ -65,8 +65,8 @@ pub const AlternateScreenOwner = enum {
 };
 
 pub const TerminalState = struct {
-    stdin_fd: std.posix.fd_t = std.posix.STDIN_FILENO,
-    original_termios: std.posix.termios = undefined,
+    stdin_fd: ?std.posix.fd_t = if (compat.is_windows) null else std.posix.STDIN_FILENO,
+    original_termios: compat.Termios = undefined,
     raw_enabled: bool = false,
     alternate_screen_owner: AlternateScreenOwner = .none,
     alternate_frame_layout: frame_layout.CommittedLayoutSnapshot = .{},
@@ -82,13 +82,17 @@ pub const TerminalState = struct {
         return self.alternate_screen_owner == .full_transcript;
     }
 
+    pub fn stdinHandle(self: *const TerminalState) std.posix.fd_t {
+        return self.stdin_fd orelse compat.stdinFd();
+    }
+
     pub fn catalogMenuScreenActive(self: TerminalState) bool {
         return self.alternate_screen_owner == .catalog_menu;
     }
 
     pub fn ensureInteractive(self: TerminalState) !void {
         if (comptime builtin.target.os.tag == .wasi) return;
-        if (std.c.isatty(self.stdin_fd) == 0 or std.c.isatty(std.posix.STDOUT_FILENO) == 0) {
+        if (!compat.isatty(self.stdinHandle()) or !compat.isatty(compat.stdoutFd())) {
             return error.NotATerminal;
         }
         // The session draws with cursor movement, which TERM=dumb lacks.
@@ -97,7 +101,7 @@ pub const TerminalState = struct {
 
     pub fn captureOriginalTermios(self: *TerminalState) !void {
         if (comptime builtin.target.os.tag == .wasi) return;
-        self.original_termios = try io_mod.tcgetattr(self.stdin_fd);
+        self.original_termios = try compat.tcgetattr(self.stdinHandle());
     }
 
     pub fn enableRawMode(self: *TerminalState) !void {
@@ -105,6 +109,12 @@ pub const TerminalState = struct {
             self.raw_enabled = true;
             return;
         }
+        if (comptime compat.is_windows) {
+            try compat.enableRaw(self.stdinHandle());
+            self.raw_enabled = true;
+            return;
+        }
+
         var raw = self.original_termios;
 
         raw.iflag.BRKINT = false;
@@ -130,20 +140,24 @@ pub const TerminalState = struct {
             raw.cc[vtime_idx] = 0;
         }
 
-        try io_mod.tcsetattr(self.stdin_fd, .NOW, raw);
+        try std.posix.tcsetattr(self.stdinHandle(), .NOW, raw);
         self.raw_enabled = true;
     }
 
     pub fn disableRawMode(self: *TerminalState) void {
         if (!self.raw_enabled) return;
         if (comptime builtin.target.os.tag != .wasi) {
-            io_mod.tcsetattr(self.stdin_fd, .FLUSH, self.original_termios) catch {};
+            compat.tcsetattr(self.stdinHandle(), .FLUSH, self.original_termios) catch {};
         }
         self.raw_enabled = false;
     }
 
     pub fn installResizeSignal(self: *TerminalState, handler: ResizeHandler) void {
         if (!supports_resize_signal) return;
+        if (comptime compat.is_windows) {
+            // Windows has no SIGWINCH; the console reports size changes itself.
+            return;
+        }
 
         const act: std.posix.Sigaction = .{
             .handler = .{ .handler = handler },
@@ -159,6 +173,10 @@ pub const TerminalState = struct {
 
     pub fn uninstallResizeSignal(self: *TerminalState) void {
         if (!supports_resize_signal or !self.signal_handler_installed) return;
+        if (comptime compat.is_windows) {
+            self.signal_handler_installed = false;
+            return;
+        }
         if (self.old_winch_action) |old| {
             std.posix.sigaction(std.posix.SIG.WINCH, &old, null);
         }
@@ -169,7 +187,7 @@ pub const TerminalState = struct {
         return if (comptime builtin.target.os.tag == .wasi)
             wasm_terminal.queryLayout(footer_rows)
         else
-            ui_terminal.queryLayout(self.stdin_fd, footer_rows);
+            ui_terminal.queryLayout(self.stdinHandle(), footer_rows);
     }
 
     pub fn queryCursorPosition(self: TerminalState) !CursorPosition {
@@ -253,7 +271,7 @@ pub const TerminalState = struct {
         if (comptime builtin.target.os.tag == .wasi) {
             return std.Io.File.stdin().readStreaming(io_mod.getIo(), &.{out});
         }
-        return std.posix.read(self.stdin_fd, out);
+        return compat.readFd(self.stdinHandle(), out);
     }
 
     pub fn pollInput(self: TerminalState, timeout_ms: i32) !PollResult {
@@ -265,7 +283,7 @@ pub const TerminalState = struct {
             };
         }
         var fds = [_]compat.SocketPollFd{.{
-            .fd = self.stdin_fd,
+            .fd = self.stdinHandle(),
             .events = compat.POLL_IN,
             .revents = 0,
         }};

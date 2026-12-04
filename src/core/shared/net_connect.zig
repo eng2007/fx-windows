@@ -20,6 +20,7 @@
 //! `posixConnect` no longer calls connect(2) after EINTR
 //! (https://codeberg.org/ziglang/zig/issues/31391).
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("debug_trace.zig");
 
@@ -156,8 +157,8 @@ fn resultName(err: net.IpAddress.ConnectError) []const u8 {
 
 fn awaitConnected(io: std.Io, fd: posix.fd_t) net.IpAddress.ConnectError!void {
     while (true) {
-        var fds = [_]posix.pollfd{.{ .fd = fd, .events = posix.POLL.OUT, .revents = 0 }};
-        const ready = posix.system.poll(&fds, fds.len, cancel_check_ms);
+        var fds = [_]compat.SocketPollFd{.{ .fd = fd, .events = compat.POLL_OUT, .revents = 0 }};
+        const ready = compat.socketPoll(&fds, cancel_check_ms) catch 0;
         switch (posix.errno(ready)) {
             .SUCCESS => if (ready > 0) return socketError(fd),
             .INTR => traceConnect(io, fd, "intr", null),

@@ -250,7 +250,7 @@ fn drainResponse(socket: std.posix.socket_t) void {
         var fds = [_]compat.SocketPollFd{.{ .fd = socket, .events = compat.POLL_IN, .revents = 0 }};
         const ready = compat.socketPoll(&fds, @intCast(remaining)) catch return;
         if (ready == 0) return;
-        const count = std.posix.read(socket, &buffer) catch return;
+        const count = compat.readFd(socket, &buffer) catch return;
         if (count == 0) return;
         if (std.mem.findScalar(u8, buffer[0..count], '\n') != null) return;
     }

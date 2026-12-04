@@ -627,7 +627,7 @@ pub const Runtime = struct {
 
         const backend = try alloc.create(Backend);
         errdefer alloc.destroy(backend);
-        backend.process_owner = try contracts.ProcessOwner.init(pid, token.view());
+        backend.process_owner = try contracts.ProcessOwner.init(@intCast(compat.pidInt(pid)), token.view());
         const owner_identity = try terminal_store.formatOwnerIdentity(
             &backend.owner_identity_bytes,
             &instance,

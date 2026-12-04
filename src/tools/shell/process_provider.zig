@@ -233,10 +233,9 @@ fn signalProcess(
         return error.InvalidPid;
     var tracker = try process_tree.Tracker.init(alloc);
     defer tracker.deinit();
-    tracker.refresh(pid) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.ProcessNotFound => return error.ProcessNotFound,
-        else => return error.ProcessIdentityUnavailable,
+    tracker.refresh(pid) catch |err| {
+        if (err == error.ProcessNotFound) return error.ProcessNotFound;
+        return error.ProcessIdentityUnavailable;
     };
     if (tracker.signalAll(std.posix.SIG.TERM) == 0) {
         return error.ProcessNotFound;
@@ -245,7 +244,9 @@ fn signalProcess(
     while (tracker.anyAlive() and io_mod.milliTimestamp() - started_ms < 250) {
         io_mod.sleep(25 * std.time.ns_per_ms);
     }
-    if (tracker.anyAlive()) _ = tracker.signalAll(std.posix.SIG.KILL);
+    if (tracker.anyAlive()) {
+        if (comptime !compat.is_windows) _ = tracker.signalAll(std.posix.SIG.KILL);
+    }
 }
 
 test "native process provider delegates tree signaling to the neutral tracker" {

@@ -219,9 +219,9 @@ pub const Tracker = struct {
     }
 
     pub fn refresh(self: *Tracker, root_pid: std.posix.pid_t) !void {
-        const root_snapshot: ?ProcessSnapshot = captureSnapshot(self.alloc, root_pid) catch |err| switch (err) {
-            error.ProcessNotFound => null,
-            else => return err,
+        const root_snapshot: ?ProcessSnapshot = captureSnapshot(self.alloc, root_pid) catch |err| blk: {
+            if (err == error.ProcessNotFound) break :blk null;
+            return err;
         };
         var traverse_root = false;
         if (root_snapshot) |snapshot| {
@@ -255,9 +255,9 @@ pub const Tracker = struct {
         self: *Tracker,
         root_pid: std.posix.pid_t,
     ) !void {
-        const snapshot = captureSnapshot(self.alloc, root_pid) catch |err| switch (err) {
-            error.ProcessNotFound => return,
-            else => return err,
+        const snapshot = captureSnapshot(self.alloc, root_pid) catch |err| {
+            if (err == error.ProcessNotFound) return;
+            return err;
         };
         try self.appendDirectChildren(.{
             .pid = root_pid,
@@ -341,13 +341,19 @@ pub const Tracker = struct {
         preserved_group: ?std.posix.pid_t,
         comptime Effects: type,
     ) DeliverySummary {
-        if (signal != std.posix.SIG.KILL) {
+        if (comptime builtin.target.os.tag == .windows) {
+            // Windows has no SIGKILL or stop/continue signals; delivery is one
+            // pass over the tracked processes.
             return self.signalProcessesOnceWith(signal, preserved_group, Effects);
+        } else {
+            if (signal != std.posix.SIG.KILL) {
+                return self.signalProcessesOnceWith(signal, preserved_group, Effects);
+            }
+            self.stopProcessesWith(preserved_group, Effects);
+            const summary = self.signalProcessesOnceWith(signal, preserved_group, Effects);
+            self.resumeStoppedWith(Effects);
+            return summary;
         }
-        self.stopProcessesWith(preserved_group, Effects);
-        const summary = self.signalProcessesOnceWith(signal, preserved_group, Effects);
-        self.resumeStoppedWith(Effects);
-        return summary;
     }
 
     /// Stops every tracked process before a SIGKILL. A parent whose child
@@ -454,8 +460,10 @@ pub const Tracker = struct {
             },
         };
         summary.delivered += 1;
-        if (signal == std.posix.SIG.STOP) process.stopped = true;
-        if (signal == std.posix.SIG.KILL) process.stopped = false;
+        if (comptime builtin.target.os.tag != .windows) {
+            if (signal == std.posix.SIG.STOP) process.stopped = true;
+            if (signal == std.posix.SIG.KILL) process.stopped = false;
+        }
     }
 
     pub fn anyAlive(self: *Tracker) bool {
@@ -1431,7 +1439,13 @@ fn captureSnapshot(alloc: Allocator, pid: std.posix.pid_t) !ProcessSnapshot {
     return switch (builtin.target.os.tag) {
         .linux => try captureLinuxSnapshot(alloc, pid),
         .macos => try captureMacOSSnapshot(pid),
-        else => error.ProcessTreeUnsupported,
+        else => blk: {
+            // Windows has no process tree here yet. `refresh` callers treat a
+            // missing process as "nothing to track", which is the right
+            // outcome while the tree is unavailable.
+            if (comptime builtin.target.os.tag == .windows) return error.ProcessNotFound;
+            break :blk error.ProcessTreeUnsupported;
+        },
     };
 }
 

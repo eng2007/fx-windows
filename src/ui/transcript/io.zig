@@ -7,7 +7,6 @@
 
 const std = @import("std");
 const compat = @import("../../compat.zig");
-
 const builtin = @import("builtin");
 const io_mod = @import("../../core/shared/io.zig");
 const record_tape = @import("../../core/workspace/record_tape.zig");
@@ -48,7 +47,7 @@ pub fn disableShadowVt(shell: anytype) void {
 pub fn writeFrameBytes(shell: anytype, metrics: *Metrics, bytes: []const u8) terminal_diff.FrameSinkWriteResult {
     var accepted_bytes: usize = 0;
     while (accepted_bytes < bytes.len) {
-        const written = shell.outputFile().writeStreaming(
+        const written = shell.stdout_file.writeStreaming(
             io_mod.getIo(),
             &.{},
             &.{bytes[accepted_bytes..]},
@@ -104,10 +103,6 @@ test "writeFrameBytes writes the frame without feeding shadow" {
     const FakeShell = struct {
         stdout_file: std.Io.File,
         shadow_vt: ?*vt_emulator.Grid = null,
-
-        fn outputFile(self: *@This()) std.Io.File {
-            return self.stdout_file;
-        }
     };
 
     var tmp = std.testing.tmpDir(.{});
@@ -133,10 +128,6 @@ test "standalone presentation bell is written without changing the shadow grid" 
     const FakeShell = struct {
         stdout_file: std.Io.File,
         shadow_vt: ?*vt_emulator.Grid = null,
-
-        fn outputFile(self: *@This()) std.Io.File {
-            return self.stdout_file;
-        }
     };
 
     var tmp = std.testing.tmpDir(.{});

@@ -19,6 +19,7 @@
 //! helper process stops what is left once the program is gone (`helper`).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const core = @import("../core/stdio_conn.zig");
 const wire = @import("../protocol/wire.zig");
 const lines = @import("lines.zig");
@@ -64,7 +65,7 @@ const helper = struct {
     var started = false;
     /// Its stdin; null when it never started or can't be told.
     var stdin: ?std.posix.fd_t = null;
-    var pid: std.posix.pid_t = 0;
+    var pid: std.posix.pid_t = undefined;
 
     const script =
         \\trap '' INT HUP
@@ -83,28 +84,34 @@ const helper = struct {
 
     /// Starts it, once, before the first server.
     fn start(io: std.Io) void {
-        mutex.lockUncancelable(io);
-        defer mutex.unlock(io);
-        if (started) return;
-        started = true;
-        const child = std.process.spawn(io, .{
-            .argv = &.{ "/bin/sh", "-c", script },
-            .stdin = .pipe,
-            .stdout = .ignore,
-            .stderr = .ignore,
-            // Its own group, so the terminal's Ctrl-C doesn't reach it.
-            .pgid = 0,
-        }) catch return;
-        const fd = child.stdin.?.handle;
-        // A write never waits on it.
-        _ = std.posix.system.fcntl(fd, std.posix.F.SETFL, @as(usize, 1) << @bitOffsetOf(std.posix.O, "NONBLOCK"));
-        stdin = fd;
-        pid = child.id.?;
+        if (comptime builtin.os.tag == .windows) {
+            // The helper is a POSIX shell script that signals process groups.
+            return;
+        } else {
+            mutex.lockUncancelable(io);
+            defer mutex.unlock(io);
+            if (started) return;
+            started = true;
+            const child = std.process.spawn(io, .{
+                .argv = &.{ "/bin/sh", "-c", script },
+                .stdin = .pipe,
+                .stdout = .ignore,
+                .stderr = .ignore,
+                // Its own group, so the terminal's Ctrl-C doesn't reach it.
+                .pgid = 0,
+            }) catch return;
+            const fd = child.stdin.?.handle;
+            // A write never waits on it.
+            _ = std.posix.system.fcntl(fd, std.posix.F.SETFL, @as(usize, 1) << @bitOffsetOf(std.posix.O, "NONBLOCK"));
+            stdin = fd;
+            pid = child.id.?;
+        }
     }
 
     /// Tells it a group started (`sign` '+') or was reaped ('-'). One that
     /// can't be told is stopped, so it never acts on a list out of date.
     fn tell(io: std.Io, sign: u8, group: std.posix.pid_t) void {
+        if (comptime builtin.os.tag == .windows) return;
         mutex.lockUncancelable(io);
         defer mutex.unlock(io);
         const fd = stdin orelse return;
@@ -160,7 +167,7 @@ pub const Incoming = union(enum) {
     timeout,
 };
 
-pub const SpawnError = std.process.SpawnError || std.Io.ConcurrentError;
+pub const SpawnError = std.process.SpawnError || std.Io.ConcurrentError || error{Unsupported};
 
 /// How a process ended: its exit code, or the signal that ended it.
 pub const Exit = union(enum) { code: u8, signal: u8 };
@@ -318,10 +325,12 @@ pub const Process = struct {
         everyone.mutex.unlock(p.io);
         p.pid_lock.lockUncancelable(p.io);
         if (p.pid) |pid| {
-            // The whole group, as `signal` does.
-            std.posix.kill(-pid, .KILL) catch std.posix.kill(pid, .KILL) catch {};
-            _ = std.c.waitpid(pid, null, 0);
-            helper.tell(p.io, '-', pid);
+            if (comptime builtin.os.tag != .windows) {
+                // The whole group, as `signal` does.
+                std.posix.kill(-pid, .KILL) catch std.posix.kill(pid, .KILL) catch {};
+                _ = std.c.waitpid(pid, null, 0);
+                helper.tell(p.io, '-', pid);
+            }
             p.pid = null;
         }
         p.pid_lock.unlock(p.io);
@@ -486,77 +495,94 @@ pub const Process = struct {
     }
 
     fn spawn(p: *Process, generation: core.Generation) SpawnError!void {
-        std.debug.assert(p.stdin == null);
-        helper.start(p.io);
-        const stdin = try p.gpa.create(Stdin);
-        const child = std.process.spawn(p.io, .{
-            .argv = p.options.argv,
-            .environ_map = p.options.environ_map,
-            .cwd = if (p.options.cwd) |dir| .{ .path = dir } else .inherit,
-            .stdin = .pipe,
-            .stdout = .pipe,
-            .stderr = .pipe,
-            // A new process group, led by the server.
-            .pgid = 0,
-        }) catch |err| {
-            p.gpa.destroy(stdin);
-            return err;
-        };
-        const pid = child.id.?;
-        p.pid_lock.lockUncancelable(p.io);
-        p.pid = pid;
-        p.pid_lock.unlock(p.io);
-        // Before the exit watcher, which reaps it, starts.
-        helper.tell(p.io, '+', pid);
-        // Started after `signalAllForExit` went through the list.
-        if (everyone.exiting.load(.seq_cst)) p.signal(.term);
-        stdin.* = .{ .file = child.stdin.?, .generation = generation, .queue = undefined };
-        stdin.queue = .init(&stdin.buffer);
-        p.tasks.concurrent(p.io, writeLines, .{ p, stdin }) catch |err| {
-            stdin.file.close(p.io);
-            p.gpa.destroy(stdin);
-            p.stopSpawned(child.stdout.?, child.stderr.?);
-            return err;
-        };
-        p.stdin = stdin;
-        // A reader that started closes its pipe; only the others are closed
-        // here.
-        var unread: [2]?std.Io.File = .{ child.stdout.?, child.stderr.? };
-        errdefer p.stopSpawned(unread[0], unread[1]);
-        try p.tasks.concurrent(p.io, readLines, .{ p, child.stdout.?, .{ .stdout = generation } });
-        unread[0] = null;
-        try p.tasks.concurrent(p.io, readLines, .{ p, child.stderr.?, .{ .stderr = generation } });
-        unread[1] = null;
-        try p.tasks.concurrent(p.io, watch, .{ p, generation, pid });
+        if (comptime builtin.os.tag == .windows) {
+            // A stdio server runs in a POSIX process group and is reaped with
+            // waitpid, neither of which Windows offers. The host reports the
+            // server as unsupported instead of pretending to start it.
+            return error.Unsupported;
+        } else {
+            std.debug.assert(p.stdin == null);
+            helper.start(p.io);
+            const stdin = try p.gpa.create(Stdin);
+            const child = std.process.spawn(p.io, .{
+                .argv = p.options.argv,
+                .environ_map = p.options.environ_map,
+                .cwd = if (p.options.cwd) |dir| .{ .path = dir } else .inherit,
+                .stdin = .pipe,
+                .stdout = .pipe,
+                .stderr = .pipe,
+                // A new process group, led by the server.
+                .pgid = 0,
+            }) catch |err| {
+                p.gpa.destroy(stdin);
+                return err;
+            };
+            const pid = child.id.?;
+            p.pid_lock.lockUncancelable(p.io);
+            p.pid = pid;
+            p.pid_lock.unlock(p.io);
+            // Before the exit watcher, which reaps it, starts.
+            helper.tell(p.io, '+', pid);
+            // Started after `signalAllForExit` went through the list.
+            if (everyone.exiting.load(.seq_cst)) p.signal(.term);
+            stdin.* = .{ .file = child.stdin.?, .generation = generation, .queue = undefined };
+            stdin.queue = .init(&stdin.buffer);
+            p.tasks.concurrent(p.io, writeLines, .{ p, stdin }) catch |err| {
+                stdin.file.close(p.io);
+                p.gpa.destroy(stdin);
+                p.stopSpawned(child.stdout.?, child.stderr.?);
+                return err;
+            };
+            p.stdin = stdin;
+            // A reader that started closes its pipe; only the others are closed
+            // here.
+            var unread: [2]?std.Io.File = .{ child.stdout.?, child.stderr.? };
+            errdefer p.stopSpawned(unread[0], unread[1]);
+            try p.tasks.concurrent(p.io, readLines, .{ p, child.stdout.?, .{ .stdout = generation } });
+            unread[0] = null;
+            try p.tasks.concurrent(p.io, readLines, .{ p, child.stderr.?, .{ .stderr = generation } });
+            unread[1] = null;
+            try p.tasks.concurrent(p.io, watch, .{ p, generation, pid });
+        }
     }
 
     /// Undoes a spawn whose tasks couldn't all start, closing the pipes no
     /// reader took.
     fn stopSpawned(p: *Process, stdout: ?std.Io.File, stderr: ?std.Io.File) void {
         p.signal(.kill);
-        p.pid_lock.lockUncancelable(p.io);
-        if (p.pid) |pid| {
-            _ = std.c.waitpid(pid, null, 0);
-            helper.tell(p.io, '-', pid);
+        if (comptime builtin.os.tag != .windows) {
+            p.pid_lock.lockUncancelable(p.io);
+            if (p.pid) |pid| {
+                _ = std.c.waitpid(pid, null, 0);
+                helper.tell(p.io, '-', pid);
+            }
+            p.pid = null;
+            p.pid_lock.unlock(p.io);
+        } else {
+            p.pid = null;
         }
-        p.pid = null;
-        p.pid_lock.unlock(p.io);
         p.closeStdin();
         if (stdout) |f| f.close(p.io);
         if (stderr) |f| f.close(p.io);
     }
 
     fn signal(p: *Process, which: core.Signal) void {
-        p.pid_lock.lockUncancelable(p.io);
-        defer p.pid_lock.unlock(p.io);
-        const pid = p.pid orelse return;
-        const sig: std.posix.SIG = switch (which) {
-            .term => .TERM,
-            .kill => .KILL,
-        };
-        // The whole group while its leader is unreaped, so the group id
-        // can't have been reused. If that fails, at least the server itself.
-        std.posix.kill(-pid, sig) catch std.posix.kill(pid, sig) catch {};
+        if (comptime builtin.os.tag == .windows) {
+            // No process group and no POSIX signals; a stdio server never
+            // starts there, so there is nothing to signal.
+            return;
+        } else {
+            p.pid_lock.lockUncancelable(p.io);
+            defer p.pid_lock.unlock(p.io);
+            const pid = p.pid orelse return;
+            const sig: std.posix.SIG = switch (which) {
+                .term => .TERM,
+                .kill => .KILL,
+            };
+            // The whole group while its leader is unreaped, so the group id
+            // can't have been reused. If that fails, at least the server itself.
+            std.posix.kill(-pid, sig) catch std.posix.kill(pid, sig) catch {};
+        }
     }
 
     /// Queues the outgoing message for stdin's writer. A server that stops

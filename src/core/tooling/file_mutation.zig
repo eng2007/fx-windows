@@ -1022,7 +1022,7 @@ fn validatePreimage(
             if (!identityEql(actual_identity, expected_identity)) break :blk .stale;
             if (compat.filePermissionsToMode(stat.permissions) & 0o222 == 0) break :blk .io_failure;
             if (expected_permissions) |permissions| {
-                if (compat.filePermissionsToMode(stat.permissions) != permissions.toMode()) break :blk .stale;
+                if (compat.filePermissionsToMode(stat.permissions) != compat.filePermissionsToMode(permissions)) break :blk .stale;
             }
 
             var hasher = std.crypto.hash.sha2.Sha256.init(.{});

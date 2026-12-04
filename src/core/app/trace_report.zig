@@ -777,7 +777,7 @@ fn writeAuthState(r: *Records, app: anytype) !void {
 }
 
 fn writeProcess(r: *Records, crash_report: bool) !void {
-    const pid = std.c.getpid();
+    const pid = compat.getpid();
     try r.beginObject("process");
     try r.number("pid", pid);
     if (countOpenFileDescriptors()) |fd_count| try r.number("open_fds", fd_count);
@@ -867,7 +867,8 @@ fn countOpenFileDescriptors() ?usize {
     return count;
 }
 
-fn processMemorySnapshot(alloc: std.mem.Allocator, pid: std.c.pid_t) ![]u8 {
+fn processMemorySnapshot(alloc: std.mem.Allocator, pid: u64) ![]u8 {
+    if (comptime @import("builtin").os.tag == .windows) return error.ProcessStatsUnavailable;
     const pid_text = try alloc.print("{d}", .{pid});
     defer alloc.free(pid_text);
     const result = try std.process.run(alloc, io_mod.getIo(), .{

@@ -296,11 +296,11 @@ fn acceptLoop() void {
         bridge.accept_waits += 1;
         bridge.changed.broadcast(io);
         bridge.mutex.unlock(io);
-        var fds = [_]posix.pollfd{
-            .{ .fd = listener.socket.handle, .events = posix.POLL.IN, .revents = 0 },
-            .{ .fd = wake_read, .events = posix.POLL.IN, .revents = 0 },
+        var fds = [_]compat.SocketPollFd{
+            .{ .fd = listener.socket.handle, .events = compat.POLL_IN, .revents = 0 },
+            .{ .fd = wake_read, .events = compat.POLL_IN, .revents = 0 },
         };
-        const ready = posix.poll(&fds, wake_safety_poll_ms) catch |err| {
+        const ready = compat.pollFds(&fds, wake_safety_poll_ms) catch |err| {
             debug_trace.logf("mcp-call", "bridge accept loop ended err={s}", .{@errorName(err)});
             return;
         };
@@ -355,11 +355,11 @@ fn readRequestLine(arena: Allocator, fd: posix.socket_t, wake_read: posix.fd_t) 
         bridge.request_polls += 1;
         bridge.changed.broadcast(io);
         bridge.mutex.unlock(io);
-        var fds = [_]posix.pollfd{
-            .{ .fd = fd, .events = posix.POLL.IN, .revents = 0 },
-            .{ .fd = wake_read, .events = posix.POLL.IN, .revents = 0 },
+        var fds = [_]compat.SocketPollFd{
+            .{ .fd = fd, .events = compat.POLL_IN, .revents = 0 },
+            .{ .fd = wake_read, .events = compat.POLL_IN, .revents = 0 },
         };
-        const ready = posix.poll(&fds, @intCast(@min(remaining, wake_safety_poll_ms))) catch return error.ReadFailed;
+        const ready = compat.pollFds(&fds, @intCast(@min(remaining, wake_safety_poll_ms))) catch return error.ReadFailed;
         if (fds[1].revents != 0) return error.Canceled;
         if (ready == 0 or fds[0].revents == 0) continue;
         const rc = std.c.recv(fd, &chunk, chunk.len, 0);
@@ -414,11 +414,11 @@ const Watch = struct {
     fn run(self: *Watch) void {
         const io = io_mod.getIo();
         while (!self.done.load(.acquire)) {
-            var fds = [_]posix.pollfd{
-                .{ .fd = self.fd, .events = posix.POLL.IN, .revents = 0 },
-                .{ .fd = self.wake[0], .events = posix.POLL.IN, .revents = 0 },
+            var fds = [_]compat.SocketPollFd{
+                .{ .fd = self.fd, .events = compat.POLL_IN, .revents = 0 },
+                .{ .fd = self.wake[0], .events = compat.POLL_IN, .revents = 0 },
             };
-            const ready = posix.poll(&fds, wake_safety_poll_ms) catch |err| {
+            const ready = compat.pollFds(&fds, wake_safety_poll_ms) catch |err| {
                 debug_trace.logf("mcp-call", "request={d} disconnect watch ended: poll failed err={s}", .{ @backingInt(self.id), @errorName(err) });
                 return;
             };
@@ -426,7 +426,7 @@ const Watch = struct {
             if (ready == 0) continue;
             var probe: [1]u8 = undefined;
             const rc = std.c.recv(self.fd, &probe, 1, posix.MSG.PEEK | posix.MSG.DONTWAIT);
-            const hung_up = (fds[0].revents & (posix.POLL.HUP | posix.POLL.ERR)) != 0;
+            const hung_up = (fds[0].revents & (compat.POLL_HUP | compat.POLL_ERR)) != 0;
             if (rc == 0 or hung_up) {
                 bridge.mutex.lockUncancelable(io);
                 _ = step(.{ .client_gone = self.id });
@@ -443,8 +443,8 @@ const Watch = struct {
                     debug_trace.logf("mcp-call", "request={d} client sent bytes after its request line; the watch leaves them unread", .{@backingInt(self.id)});
                 }
             }
-            var wake_only = [_]posix.pollfd{.{ .fd = self.wake[0], .events = posix.POLL.IN, .revents = 0 }};
-            _ = posix.poll(&wake_only, poll_ms) catch |err| {
+            var wake_only = [_]compat.SocketPollFd{.{ .fd = self.wake[0], .events = compat.POLL_IN, .revents = 0 }};
+            _ = compat.pollFds(&wake_only, poll_ms) catch |err| {
                 debug_trace.logf("mcp-call", "request={d} disconnect watch ended: poll failed err={s}", .{ @backingInt(self.id), @errorName(err) });
                 return;
             };

@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const agents = @import("../agents/agents.zig");
 const builtin = @import("builtin");
@@ -56,15 +57,19 @@ const GracefulExitSigintGuard = if (host_target.is_wasm) struct {
 
     fn install(enabled: bool) @This() {
         if (!enabled) return .{};
-
-        const ignore_action: std.posix.Sigaction = .{
-            .handler = .{ .handler = std.posix.SIG.IGN },
-            .mask = std.posix.sigemptyset(),
-            .flags = 0,
-        };
-        var saved_action: std.posix.Sigaction = undefined;
-        std.posix.sigaction(std.posix.SIG.INT, &ignore_action, &saved_action);
-        return .{ .saved_action = saved_action };
+        if (comptime compat.is_windows) {
+            // Windows has no SIGINT disposition to hold during the handoff.
+            return .{};
+        } else {
+            const ignore_action: std.posix.Sigaction = .{
+                .handler = .{ .handler = std.posix.SIG.IGN },
+                .mask = std.posix.sigemptyset(),
+                .flags = 0,
+            };
+            var saved_action: std.posix.Sigaction = undefined;
+            std.posix.sigaction(std.posix.SIG.INT, &ignore_action, &saved_action);
+            return .{ .saved_action = saved_action };
+        }
     }
 
     fn deinit(self: *@This()) void {

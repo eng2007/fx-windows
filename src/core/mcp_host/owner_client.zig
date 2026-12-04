@@ -10,6 +10,7 @@
 //! reached at all, `SharingUnavailable` lets the runtime run that server in its
 //! own engine.
 const std = @import("std");
+const builtin = @import("builtin");
 const compat = @import("../../compat.zig");
 
 const io_mod = @import("../shared/io.zig");
@@ -147,7 +148,7 @@ pub const Client = struct {
             .stdin = .ignore,
             .stdout = .ignore,
             .stderr = .ignore,
-            .pgid = 0,
+            .pgid = if (comptime builtin.os.tag == .windows) null else 0,
         }) catch |err| {
             debug_trace.logf("mcp-owner", "owner not started err={s}", .{@errorName(err)});
             return;
@@ -159,9 +160,9 @@ pub const Client = struct {
         // Kept until it exits, so a session that outlives its owner reaps it
         // rather than leaving a zombie in its process table.
         c.spawned.append(c.gpa, pid) catch |err| {
-            debug_trace.logf("mcp-owner", "owner pid not kept reason={s} pid={d}", .{ @errorName(err), pid });
+            debug_trace.logf("mcp-owner", "owner pid not kept reason={s} pid={d}", .{ @errorName(err), compat.pidInt(pid) });
         };
-        debug_trace.logf("mcp-owner", "owner started pid={d}", .{pid});
+        debug_trace.logf("mcp-owner", "owner started pid={d}", .{compat.pidInt(pid)});
     }
 
     /// Reaps the owners this session started that have exited, so none stays a
@@ -169,6 +170,12 @@ pub const Client = struct {
     /// and one already reaped, or that no longer waits for its parent, is
     /// dropped: either way nothing waits for it any more.
     fn reapSpawned(c: *Client) void {
+        if (comptime builtin.os.tag == .windows) {
+            // Windows reaps children through their handles; nothing is waited
+            // on here.
+            c.spawned.clearRetainingCapacity();
+            return;
+        }
         var i: usize = 0;
         while (i < c.spawned.items.len) {
             const pid: std.c.pid_t = @intCast(c.spawned.items[i]);
@@ -190,7 +197,7 @@ pub const Client = struct {
         errdefer stream.close(c.io);
         var client = c;
         c.write_mutex.lockUncancelable(c.io);
-        const sent = client.sendOn(stream, .{ .hello = .{ .pid = @intCast(std.c.getpid()) } });
+        const sent = client.sendOn(stream, .{ .hello = .{ .pid = @intCast(compat.getpid()) } });
         c.write_mutex.unlock(c.io);
         try sent;
         // The welcome names the owner, and its version must match ours.

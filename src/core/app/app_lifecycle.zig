@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const io_mod = @import("../shared/io.zig");
 const agent_steps = @import("../config/agent_steps.zig");
@@ -132,14 +133,17 @@ pub fn closeOnHangup(turn_running: bool) void {
     if (!turn_running) return;
     const saved = request_recovery.RequestRecovery.closeActive();
     debug_trace.logf("app", "event=closing cause=hangup records_saved={d} turn=left_open", .{saved});
-    if (io_mod.getenv("TMUX") != null) {
-        abnormalExitHandlerWithRestore(tmux_abnormal_exit_restore, std.posix.SIG.HUP);
-    } else {
-        abnormalExitHandlerWithRestore(abnormal_exit_restore, std.posix.SIG.HUP);
+    if (comptime !compat.is_windows) {
+        if (io_mod.getenv("TMUX") != null) {
+            abnormalExitHandlerWithRestore(tmux_abnormal_exit_restore, std.posix.SIG.HUP);
+        } else {
+            abnormalExitHandlerWithRestore(abnormal_exit_restore, std.posix.SIG.HUP);
+        }
     }
     // SIGHUP is blocked in this thread: end at once, with the status it
     // gives, as a death by SIGHUP would.
-    std.c._exit(128 + @as(c_int, @intCast(@backingInt(std.posix.SIG.HUP))));
+    const hup_status: c_int = 128 + if (comptime compat.is_windows) 1 else @as(c_int, @intCast(@backingInt(std.posix.SIG.HUP)));
+    std.c._exit(hup_status);
 }
 
 /// Starts the closer once per process. False when it cannot run.

@@ -4,6 +4,7 @@
 
 const builtin = @import("builtin");
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const io_mod = @import("io.zig");
 
 /// `NO_COLOR` set to anything but the empty string turns color off.
@@ -40,12 +41,12 @@ pub fn stdoutIsTerminal() bool {
 /// The width of the terminal stdout writes to, in columns; null when stdout
 /// is not a terminal or the terminal does not say.
 pub fn stdoutColumns() ?usize {
-    return terminalColumns(std.posix.STDOUT_FILENO);
+    return terminalColumns(compat.stdoutFd());
 }
 
 /// `stdoutColumns`, for the terminal stderr writes to.
 pub fn stderrColumns() ?usize {
-    return terminalColumns(std.posix.STDERR_FILENO);
+    return terminalColumns(compat.stderrFd());
 }
 
 fn terminalColumns(fd: std.posix.fd_t) ?usize {

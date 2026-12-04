@@ -1291,10 +1291,10 @@ fn waitForLogin(c: Context, arena: Allocator, host: *Host, waiter: *Waiter, open
 
 /// A complete line from stdin, waiting at most 100 ms for one.
 fn readPasted(arena: Allocator, line: *std.ArrayList(u8)) !?[]const u8 {
-    var fds = [_]compat.SocketPollFd{.{ .fd = std.posix.STDIN_FILENO, .events = compat.POLL_IN, .revents = 0 }};
+    var fds = [_]compat.SocketPollFd{.{ .fd = compat.stdinFd(), .events = compat.POLL_IN, .revents = 0 }};
     if (try compat.pollFds(&fds, 100) == 0) return null;
     var buffer: [1024]u8 = undefined;
-    const n = std.posix.read(std.posix.STDIN_FILENO, &buffer) catch return null;
+    const n = compat.readFd(compat.stdinFd(), &buffer) catch return null;
     if (n == 0) {
         // stdin closed: wait for the browser instead.
         io_mod.sleep(100 * std.time.ns_per_ms);
