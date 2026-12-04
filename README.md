@@ -1,25 +1,28 @@
+# fx for Windows
+
+An experimental native Windows port of [Vercel's fx](https://github.com/vercel-labs/fx),
+a Zig coding agent and CLI. The port includes Windows console I/O, path and
+file handling, and session persistence.
+
+## Windows quick start
+
+Use Windows x64, PowerShell, Git, and [Zig 0.16.0](https://ziglang.org/download/).
+
+```powershell
+git clone https://github.com/eng2007/fx-windows.git
+cd fx-windows
+zig build -Doptimize=ReleaseSafe
+.\zig-out\bin\fx.exe --help
 ```
- ⠀⠀⠀⠀⠀⠀⣠⣾⣿⣿⣿⠀⠀⠀⠀⠀⠀⠀⠀
- ⠀⠀⠀⠀⠀⢰⣿⡿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
- ⠀⠀⠀⣠⣶⣿⣿⣷⣶⡶⣶⣶⣆⠀⠀⠀⣴⣶⣶⠆
- ⠀⠀⠀⠉⢹⣿⣿⠉⠉⠀⠘⢿⣿⣧⣀⣾⣿⡿⠃⠀             Tiny, open, embeddable, native coding agent.
- ⠀⠀⠀⠀⣼⣿⡏⠀⠀⠀⠀⠀⠻⣿⣿⣿⠟⠀⠀⠀
- ⠀⠀⠀⢀⣿⣿⠃⠀⠀⠀⠀⢠⣦⠘⢿⣿⣷⡀⠀⠀             curl -fsSL https://fx.sh/setup.sh | bash
- ⠀⠀⠀⣸⣿⡟⠀⠀⠀⠀⣰⣿⣿⠗⠀⠻⣿⣿⣄⠀
- ⠀⠀⠀⣿⣿⠇⠀⠀⠀⠾⠿⠿⠋⠀⠀⠀⠘⠿⠿⠦             ⚠ Status: Experimental. Use at your own risk.
-  ⠀⣸⣿⡿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
- ⣿⣿⣿⠟⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
-```
 
-fx is a coding agent harness and CLI written in Zig, optimized for research and embeddability as part of larger systems.
+Run `.\zig-out\bin\fx.exe login` to configure a provider. To use the commands
+below, call `.\zig-out\bin\fx.exe` from the checkout or add its directory to
+your `PATH`. The port is experimental. See [Windows development notes](HANDOFF.md)
+for test coverage and known gaps.
 
-It focuses on minimalism and performance across the board, from system prompt design to its tools, feature set, and 7.8 MiB binary.
+## Upstream installer
 
-For end users, its CLI output style and form factor aim to be closer to a Unix shell than a heavy "IDE in the terminal" TUI.
-
-It's open source (Apache-2.0), model-agnostic, and suitable for both local and cloud inference.
-
-## Install
+The upstream project provides this installer for macOS and Linux.
 
 ```bash
 curl -fsSL https://fx.sh/setup.sh | bash
@@ -123,18 +126,9 @@ Add reusable instructions with [skills](https://fx.sh/docs/capabilities/skills),
 
 Read the [fx documentation](https://fx.sh/docs).
 
-## Build from source
+## Development
 
-Building fx requires [Zig 0.16.0+](https://ziglang.org/download/):
-
-```bash
-git clone https://github.com/vercel-labs/fx.git
-cd fx
-zig build -Doptimize=ReleaseSafe
-./zig-out/bin/fx
-```
-
-Run the test suite with `zig build test`. See [CONTRIBUTING.md](CONTRIBUTING.md) for development and contribution guidelines.
+Build the Windows port with the commands in [Windows quick start](#windows-quick-start). See [CONTRIBUTING.md](CONTRIBUTING.md) for upstream development and test commands and [Windows development notes](HANDOFF.md) for current Windows test limitations.
 
 ## License
 

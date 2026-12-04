@@ -2,7 +2,6 @@
 
 ## Current checkpoint
 
-- Repository: `C:\Users\n100\Desktop\GutHub\fx-windows`
 - Branch: `main`
 - Remote: `origin` (`eng2007/fx-windows`)
 - Current code commit before this handoff: `2101823 Fix Windows file reading and recovery paths`
