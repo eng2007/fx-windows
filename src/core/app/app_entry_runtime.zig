@@ -73,9 +73,14 @@ const GracefulExitSigintGuard = if (host_target.is_wasm) struct {
     }
 
     fn deinit(self: *@This()) void {
-        const saved_action = self.saved_action orelse return;
-        std.posix.sigaction(std.posix.SIG.INT, &saved_action, null);
-        self.saved_action = null;
+        if (comptime compat.is_windows) {
+            self.saved_action = null;
+            return;
+        } else {
+            const saved_action = self.saved_action orelse return;
+            std.posix.sigaction(std.posix.SIG.INT, &saved_action, null);
+            self.saved_action = null;
+        }
     }
 };
 

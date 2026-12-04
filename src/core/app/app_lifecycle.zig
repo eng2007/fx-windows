@@ -60,20 +60,26 @@ var old_sighup_action: ?std.posix.Sigaction = null;
 /// Restores terminal state, installs the default disposition, and re-raises.
 /// Must remain async-signal-safe: only `write(2)`, `sigaction(2)`, and `raise(3)`.
 fn abnormalExitHandlerWithRestore(comptime restore: []const u8, sig: std.posix.SIG) void {
-    // Signal context cannot recover from a failed async-signal-safe write.
-    _ = std.c.write(
-        std.posix.STDOUT_FILENO,
-        restore.ptr,
-        restore.len,
-    );
+    if (comptime compat.is_windows) {
+        // Windows has no POSIX signal dispositions or raise here; exit paths
+        // restore the terminal before they end.
+        return;
+    } else {
+        // Signal context cannot recover from a failed async-signal-safe write.
+        _ = std.c.write(
+            std.posix.STDOUT_FILENO,
+            restore.ptr,
+            restore.len,
+        );
 
-    const default_action: std.posix.Sigaction = .{
-        .handler = .{ .handler = std.posix.SIG.DFL },
-        .mask = std.posix.sigemptyset(),
-        .flags = 0,
-    };
-    std.posix.sigaction(sig, &default_action, null);
-    _ = std.c.raise(sig);
+        const default_action: std.posix.Sigaction = .{
+            .handler = .{ .handler = std.posix.SIG.DFL },
+            .mask = std.posix.sigemptyset(),
+            .flags = 0,
+        };
+        std.posix.sigaction(sig, &default_action, null);
+        _ = std.c.raise(sig);
+    }
 }
 
 fn abnormalExitHandler(sig: std.posix.SIG) callconv(.c) void {
@@ -170,6 +176,10 @@ fn startCloser(tmux: bool) bool {
 /// SIGINT.
 pub fn installAbnormalExitHandlers(tmux: ?[]const u8) void {
     if (!shell_runtime.supports_resize_signal) return;
+    if (comptime compat.is_windows) {
+        // Windows has no SIGHUP or SIGTERM disposition to install.
+        return;
+    } else {
 
     const handler: std.posix.Sigaction.handler_fn = if (startCloser(tmux != null))
         closeSignalHandler
@@ -190,10 +200,12 @@ pub fn installAbnormalExitHandlers(tmux: ?[]const u8) void {
     var old_hup: std.posix.Sigaction = undefined;
     std.posix.sigaction(std.posix.SIG.HUP, &act, &old_hup);
     old_sighup_action = old_hup;
+    }
 }
 
 pub fn uninstallAbnormalExitHandlers() void {
     if (!shell_runtime.supports_resize_signal) return;
+    if (comptime compat.is_windows) return;
 
     if (old_sigterm_action) |old| {
         std.posix.sigaction(std.posix.SIG.TERM, &old, null);

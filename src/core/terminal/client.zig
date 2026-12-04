@@ -619,7 +619,7 @@ pub const Runtime = struct {
 
         const pid = std.c.getpid();
         var pid_buffer: [32]u8 = undefined;
-        const pid_text = try std.mem.print(&pid_buffer, "{d}", .{pid});
+        const pid_text = try std.mem.print(&pid_buffer, "{d}", .{compat.pidInt(pid)});
         const token = try self.process_provider.captureToken(alloc, pid_text);
         var instance_bytes: [16]u8 = undefined;
         zio.random(&instance_bytes);
@@ -649,7 +649,7 @@ pub const Runtime = struct {
         debug_trace.logf(
             "terminal_client",
             "terminal backend opened pid={d}",
-            .{pid},
+            .{compat.pidInt(pid)},
         );
         return backend;
     }

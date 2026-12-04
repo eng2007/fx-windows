@@ -15,6 +15,7 @@ pub const Sig = struct {
     pub const TERM: u32 = 15;
     pub const INT: u32 = 2;
     pub const CONT: u32 = 18;
+    pub const HUP: u32 = 1;
 };
 
 pub const AF_INET: u16 = 2;

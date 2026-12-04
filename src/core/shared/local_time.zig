@@ -147,15 +147,21 @@ extern "c" fn localtime_r(timer: *const std.c.time_t, result: *Tm) ?*Tm;
 /// away.
 fn localZoneAt(epoch_s: i64) Zone {
     if (builtin.is_test) return test_zone;
-    if (!builtin.link_libc or builtin.target.os.tag == .wasi) return .utc;
-    const timer = std.math.cast(std.c.time_t, epoch_s) orelse return .utc;
-    var tm: Tm = undefined;
-    if (localtime_r(&timer, &tm) == null) return .utc;
-    const offset_s = std.math.cast(i32, tm.gmtoff) orelse return .utc;
-    return .{
-        .offset_s = offset_s,
-        .name = if (tm.zone) |name| std.mem.span(name) else "",
-    };
+    if (comptime builtin.target.os.tag == .windows) {
+        // The Windows C runtime's struct tm has no zone fields, so a local
+        // zone reader needs its own implementation; fx reports UTC until then.
+        return .utc;
+    } else {
+        if (!builtin.link_libc or builtin.target.os.tag == .wasi) return .utc;
+        const timer = std.math.cast(std.c.time_t, epoch_s) orelse return .utc;
+        var tm: Tm = undefined;
+        if (localtime_r(&timer, &tm) == null) return .utc;
+        const offset_s = std.math.cast(i32, tm.gmtoff) orelse return .utc;
+        return .{
+            .offset_s = offset_s,
+            .name = if (tm.zone) |name| std.mem.span(name) else "",
+        };
+    }
 }
 
 const ist: Zone = .{ .offset_s = 5 * 3600 + 30 * 60, .name = "IST" };

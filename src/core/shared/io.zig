@@ -523,6 +523,11 @@ pub fn absolutePath(value: ?[]const u8) ?[]const u8 {
 /// changes its environment.
 fn liveLibcEnviron() ?RawEnviron {
     if (comptime !builtin.link_libc) return null;
+    if (comptime builtin.target.os.tag == .windows) {
+        // The Windows CRT exposes the environment through wide-character
+        // APIs, not the POSIX `environ` array.
+        return null;
+    }
     return @ptrCast(std.c.environ);
 }
 
@@ -1325,7 +1330,31 @@ pub fn makeDirRecursive(path: []const u8) !void {
     }
 }
 
-pub fn realpathAlloc(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
+/// The names `realpathAlloc` fails with on every platform, so callers can
+/// switch on them without reaching each platform's own resolver.
+pub const RealpathError = error{
+    OutOfMemory,
+    FileNotFound,
+    NotDir,
+    SymLinkLoop,
+    AccessDenied,
+    PermissionDenied,
+    NameTooLong,
+    BadPathName,
+    InputOutput,
+    Unexpected,
+};
+
+pub fn realpathAlloc(alloc: std.mem.Allocator, path: []const u8) RealpathError![]u8 {
+    if (comptime builtin.target.os.tag == .windows) {
+        const resolved = compat.windowsFullPath(alloc, path) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.FileNotFound => return error.FileNotFound,
+            error.NameTooLong => return error.NameTooLong,
+            else => return error.Unexpected,
+        };
+        return resolved;
+    }
     var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path_z = std.mem.printSentinel(&buf, "{s}", .{path}, 0) catch return error.NameTooLong;
     var result_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;

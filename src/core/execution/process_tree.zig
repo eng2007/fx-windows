@@ -155,7 +155,11 @@ const SystemSignalEffects = struct {
     }
 
     fn send(pid: std.posix.pid_t, signal: std.posix.SIG) std.posix.KillError!void {
-        return std.posix.kill(pid, signal);
+        if (comptime builtin.target.os.tag == .windows) {
+            return error.ProcessNotFound;
+        } else {
+            return std.posix.kill(pid, signal);
+        }
     }
 };
 
@@ -366,6 +370,10 @@ pub const Tracker = struct {
         preserved_group: ?std.posix.pid_t,
         comptime Effects: type,
     ) void {
+        if (comptime builtin.target.os.tag == .windows) {
+            // Windows has no SIGSTOP; delivery is one pass over the processes.
+            return;
+        }
         var summary: DeliverySummary = .{};
         if (self.root) |*root| {
             self.signalTrackedProcessWith(root, std.posix.SIG.STOP, preserved_group, &summary, Effects);

@@ -20,6 +20,7 @@
 //! `posixConnect` no longer calls connect(2) after EINTR
 //! (https://codeberg.org/ziglang/zig/issues/31391).
 const std = @import("std");
+const windows_target = @import("builtin").os.tag == .windows;
 const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("debug_trace.zig");
@@ -314,6 +315,7 @@ const SigioHandler = struct {
     previous: posix.Sigaction,
 
     fn install() SigioHandler {
+        if (comptime !windows_target) {
         sigio_count.store(0, .monotonic);
         const action: posix.Sigaction = .{
             .handler = .{ .handler = countSignal },
@@ -323,10 +325,13 @@ const SigioHandler = struct {
         var previous: posix.Sigaction = undefined;
         posix.sigaction(.IO, &action, &previous);
         return .{ .previous = previous };
+        } else {
+            return .{ .previous = undefined };
+        }
     }
 
     fn restore(h: SigioHandler) void {
-        posix.sigaction(.IO, &h.previous, null);
+        if (comptime !windows_target) posix.sigaction(.IO, &h.previous, null);
     }
 };
 

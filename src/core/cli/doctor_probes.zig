@@ -164,7 +164,7 @@ pub const ProcessProbe = struct {
     child: std.process.Child = undefined,
     /// Taken at spawn, before the waiter can reap the child. It is also the
     /// id of the child's process group.
-    pid: std.posix.pid_t = 0,
+    pid: ?std.posix.pid_t = null,
     spawn_error: ?anyerror = null,
     /// Never started, because too little of the limit was left to start
     /// it, the limit came while it waited for a slot, or a signal came first.
@@ -201,6 +201,13 @@ pub const ProcessProbe = struct {
     /// reader, go nowhere and are never read. A spawn that fails, or a child
     /// no task can wait for, is done at once with `spawn_error` set.
     fn spawn(self: *ProcessProbe, waiters: *std.Io.Group, environ_map: ?*const std.process.Environ.Map) void {
+        if (comptime builtin.os.tag == .windows) {
+            // Doctor's probes need POSIX process groups and signals; on
+            // Windows every probe reports itself unavailable.
+            self.spawn_error = error.Unsupported;
+            self.done.store(true, .release);
+            return;
+        } else {
         // Before the first child exists, so a signal never ends doctor while
         // a child it started is left running.
         installStopHandler();
@@ -213,13 +220,13 @@ pub const ProcessProbe = struct {
             .stdin = .ignore,
             .stdout = if (self.status != null) .pipe else .ignore,
             .stderr = .ignore,
-            .pgid = 0,
+            .pgid = if (comptime builtin.os.tag == .windows) null else 0,
         }) catch |err| {
             self.spawn_error = err;
             self.done.store(true, .release);
             return;
         };
-        self.pid = self.child.id.?;
+        self.pid = self.child.id;
         waiters.concurrent(io, waitForExit, .{self}) catch |err| {
             // Nothing would read or reap it, so it stops now.
             debug_trace.logf("doctor", "check {s} has no task to wait for it err={s}; killing it with what it started", .{ self.name, @errorName(err) });
@@ -228,6 +235,7 @@ pub const ProcessProbe = struct {
             self.spawn_error = err;
             self.done.store(true, .release);
         };
+        }
     }
 
     fn waitForExit(self: *ProcessProbe) void {
@@ -253,7 +261,9 @@ pub const ProcessProbe = struct {
         _ = io.swapCancelProtection(protection);
         // Whatever the child started in its group goes with it. The group id
         // stays taken while any member lives, so this reaches only them.
-        std.posix.kill(-self.pid, .KILL) catch {};
+        if (comptime builtin.os.tag != .windows) {
+            if (self.pid) |pid| std.posix.kill(-pid, .KILL) catch {};
+        }
         self.done.store(true, .release);
     }
 };
@@ -266,14 +276,16 @@ pub const ProcessProbe = struct {
 /// after doctor looked; then each tree is walked and killed. Their waiters
 /// then reap them.
 fn stopTrees(probes: []const *ProcessProbe) void {
-    for (probes) |p| if (!p.done.load(.acquire) and p.pid != 0) std.posix.kill(-p.pid, .STOP) catch {};
+    if (comptime builtin.os.tag != .windows) {
+        for (probes) |p| if (!p.done.load(.acquire) and p.pid != null) std.posix.kill(-p.pid.?, .STOP) catch {};
+    }
     const limit = io_mod.milliTimestamp() + stop_land_ms;
     while (true) {
         var waiting = false;
         for (probes) |p| {
-            if (p.stop_landed or p.pid == 0) continue;
+            if (p.stop_landed or p.pid == null) continue;
             // A check that has exited can start nothing, so it counts as stopped.
-            if (p.done.load(.acquire) or (process_tree.processIsStopped(std.heap.c_allocator, p.pid) catch false)) {
+            if (p.done.load(.acquire) or (process_tree.processIsStopped(std.heap.c_allocator, p.pid.?) catch false)) {
                 p.stop_landed = true;
             } else {
                 waiting = true;
@@ -283,9 +295,9 @@ fn stopTrees(probes: []const *ProcessProbe) void {
         io_mod.sleep(std.time.ns_per_ms);
     }
     for (probes) |p| {
-        if (p.done.load(.acquire) or p.pid == 0) continue;
+        if (p.done.load(.acquire) or p.pid == null) continue;
         if (!p.stop_landed) debug_trace.logf("doctor", "check {s} did not stop within {d} ms; killing it with what it started anyway", .{ p.name, stop_land_ms });
-        killTree(p.pid);
+        killTree(p.pid.?);
     }
 }
 
@@ -305,57 +317,78 @@ var test_after_listing: if (builtin.is_test) ?*const fn (root: std.posix.pid_t) 
 /// resumed (`process_tree.Tracker`). Only for a child not yet reaped, so its
 /// id cannot have been reused.
 fn killTree(pid: std.posix.pid_t) void {
-    var tree = process_tree.Tracker.init(std.heap.c_allocator) catch return killGroup(pid);
-    defer tree.deinit();
-    tree.refresh(pid) catch |err| debug_trace.logf("doctor", "check {d}: could not list the processes it started err={s}", .{ pid, @errorName(err) });
-    if (builtin.is_test) if (test_after_listing) |hook| hook(pid);
-    const outside_group = tree.processes.items.len > 0;
-    if (outside_group) {
-        tree.stopAll();
-        // Anything a stop that had not landed yet let it start.
-        tree.refresh(pid) catch {};
+    if (comptime builtin.os.tag == .windows) {
+        // No POSIX process groups or signals; the probe child is ended by its
+        // handle when the probe is supported again.
+        compat.killProcess(pid) catch {};
+        return;
+    } else {
+        var tree = process_tree.Tracker.init(std.heap.c_allocator) catch return killGroup(pid);
+        defer tree.deinit();
+        tree.refresh(pid) catch |err| debug_trace.logf("doctor", "check {d}: could not list the processes it started err={s}", .{ pid, @errorName(err) });
+        if (builtin.is_test) if (test_after_listing) |hook| hook(pid);
+        const outside_group = tree.processes.items.len > 0;
+        if (outside_group) {
+            tree.stopAll();
+            // Anything a stop that had not landed yet let it start.
+            tree.refresh(pid) catch {};
+        }
+        // The group goes first, so the pass below, which resumes what it
+        // stopped and did not kill, cannot let the child run again.
+        killGroup(pid);
+        if (!outside_group) return;
+        const outside = tree.signalOutsideProcessGroupChecked(.KILL, pid);
+        if (outside.incomplete) debug_trace.logf("doctor", "check {d}: some processes it started outside its group could not be killed", .{pid});
     }
-    // The group goes first, so the pass below, which resumes what it
-    // stopped and did not kill, cannot let the child run again.
-    killGroup(pid);
-    if (!outside_group) return;
-    const outside = tree.signalOutsideProcessGroupChecked(.KILL, pid);
-    if (outside.incomplete) debug_trace.logf("doctor", "check {d}: some processes it started outside its group could not be killed", .{pid});
 }
 
 fn killGroup(pid: std.posix.pid_t) void {
+    if (comptime compat.is_windows) {
+        compat.killProcess(pid) catch {};
+        return;
+    }
     std.posix.kill(-pid, .KILL) catch std.posix.kill(pid, .KILL) catch {};
 }
 
 /// The signals that end doctor early. Each child is in its own group, so the
 /// terminal's Ctrl-C reaches only doctor, which then stops the children.
-const ending_signals = [_]std.posix.SIG{ .INT, .TERM, .HUP };
+const ending_signals = if (builtin.os.tag == .windows)
+    [_]std.posix.SIG{}
+else
+    [_]std.posix.SIG{ .INT, .TERM, .HUP };
 /// The first ending signal, or 0. The handler only records it. Doctor's own
 /// thread looks at it after each child it starts and in `wait`, stops every
 /// check, and then ends by it with the handler removed.
 var stop_signal: std.atomic.Value(@typeInfo(std.posix.SIG).@"enum".tag_type) = .init(0);
-var previous_actions: [ending_signals.len]std.posix.Sigaction = undefined;
+var previous_actions: [ending_signals.len]std.posix.Sigaction = if (builtin.os.tag == .windows) .{} else undefined;
 var handles_ending_signals = false;
 
 /// Only doctor's own thread calls this, before it starts a child.
 fn installStopHandler() void {
     if (handles_ending_signals or builtin.is_test) return;
-    handles_ending_signals = true;
-    const action: std.posix.Sigaction = .{
-        .handler = .{ .handler = recordStopSignal },
-        .mask = std.posix.sigemptyset(),
-        .flags = 0,
-    };
-    for (ending_signals, &previous_actions) |sig, *previous| {
-        std.posix.sigaction(sig, &action, previous);
-        // A signal doctor was started to ignore stays ignored.
-        if (previous.handler.handler == std.posix.SIG.IGN) std.posix.sigaction(sig, previous, null);
+    if (comptime builtin.os.tag == .windows) {
+        // Windows has no POSIX ending signals to record; doctor ends by its
+        // own deadline and its probe children are unsupported there.
+        return;
+    } else {
+        handles_ending_signals = true;
+        const action: std.posix.Sigaction = .{
+            .handler = .{ .handler = recordStopSignal },
+            .mask = std.posix.sigemptyset(),
+            .flags = 0,
+        };
+        for (ending_signals, &previous_actions) |sig, *previous| {
+            std.posix.sigaction(sig, &action, previous);
+            // A signal doctor was started to ignore stays ignored.
+            if (previous.handler.handler == std.posix.SIG.IGN) std.posix.sigaction(sig, previous, null);
+        }
     }
 }
 
 fn restoreSignalActions() void {
     if (!handles_ending_signals) return;
     handles_ending_signals = false;
+    if (comptime builtin.os.tag == .windows) return;
     for (ending_signals, previous_actions) |sig, previous| std.posix.sigaction(sig, &previous, null);
 }
 
@@ -551,7 +584,7 @@ pub fn wait(deadline: i64, catalog: ?*CatalogProbe, processes: []const *ProcessP
     const why = if (stopRequested()) "before doctor got a signal" else "by the deadline";
     if (catalog) |c| c.finish(io);
     const stopped_at = io_mod.milliTimestamp();
-    for (processes) |p| if (!p.done.load(.acquire) and p.pid != 0) {
+    for (processes) |p| if (!p.done.load(.acquire) and p.pid != null) {
         debug_trace.logf("doctor", "check {s} did not finish {s}; killing it with what it started and dropping its late result", .{ p.name, why });
         p.stopped_after_ms = stopped_at - p.started_at;
         p.stopped.store(true, .release);

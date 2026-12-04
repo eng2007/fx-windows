@@ -109,6 +109,7 @@ const SignalCounter = struct {
     }
 
     fn install() void {
+        if (comptime std.posix.Sigaction == void) return;
         count.store(0, .monotonic);
         const act: std.posix.Sigaction = .{
             .handler = .{ .handler = handler },
@@ -119,7 +120,7 @@ const SignalCounter = struct {
     }
 
     fn uninstall() u32 {
-        std.posix.sigaction(.IO, &previous, null);
+        if (comptime std.posix.Sigaction != void) std.posix.sigaction(.IO, &previous, null);
         return count.load(.monotonic);
     }
 };

@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const toolbox = @import("../tooling/toolbox.zig");
 const command_specs = @import("../slash_commands/command_specs.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
@@ -6392,9 +6393,15 @@ fn sendRequestedSigints(state: *CrossThreadSigintState) void {
             std.Thread.yield() catch std.atomic.spinLoopHint();
             continue;
         }
-        std.posix.kill(std.c.getpid(), std.posix.SIG.INT) catch {
+        if (comptime compat.is_windows) {
+            // Windows has no self-directed SIGINT; the headless interrupt
+            // scope is unsupported there.
             state.failed.store(true, .seq_cst);
-        };
+        } else {
+            std.posix.kill(std.c.getpid(), std.posix.SIG.INT) catch {
+                state.failed.store(true, .seq_cst);
+            };
+        }
         state.sent.store(true, .seq_cst);
     }
 }

@@ -1347,7 +1347,7 @@ pub fn formatOwnerIdentity(
     return std.mem.print(buffer, "{s}{s}/{d}/{s}", .{
         owner_identity_prefix,
         instance_hex,
-        pid,
+        compat.pidInt(pid),
         token.view(),
     });
 }

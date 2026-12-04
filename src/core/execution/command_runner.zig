@@ -215,13 +215,15 @@ pub fn runForegroundSessionBootstrap(args: []const [:0]const u8) !void {
 
     @as(*volatile std.c.sig_atomic_t, &foreground_session_termination_request).* =
         @backingInt(ForegroundSessionTerminationRequest.none);
-    const supervisor_action: std.posix.Sigaction = .{
-        .handler = .{ .handler = recordForegroundSessionTermination },
-        .mask = foregroundSupervisorSignalMask(),
-        .flags = 0,
-    };
-    std.posix.sigaction(std.posix.SIG.TERM, &supervisor_action, null);
-    std.posix.sigaction(foreground_session_force_signal, &supervisor_action, null);
+    if (comptime !compat.is_windows) {
+        const supervisor_action: std.posix.Sigaction = .{
+            .handler = .{ .handler = recordForegroundSessionTermination },
+            .mask = foregroundSupervisorSignalMask(),
+            .flags = 0,
+        };
+        std.posix.sigaction(std.posix.SIG.TERM, &supervisor_action, null);
+        std.posix.sigaction(foreground_session_force_signal, &supervisor_action, null);
+    }
     if (comptime builtin.target.os.tag == .linux) {
         _ = try std.posix.prctl(.SET_CHILD_SUBREAPER, .{@as(usize, 1)});
     }
@@ -274,12 +276,14 @@ pub fn runForegroundSessionBootstrap(args: []const [:0]const u8) !void {
         // written while the target runs. The target already exec'd with the
         // default SIGPIPE disposition; ignoring it here only keeps a target
         // that stops reading from killing the supervisor.
-        const ignore_action: std.posix.Sigaction = .{
-            .handler = .{ .handler = std.posix.SIG.IGN },
-            .mask = std.posix.sigemptyset(),
-            .flags = 0,
-        };
-        std.posix.sigaction(std.posix.SIG.PIPE, &ignore_action, null);
+        if (comptime !compat.is_windows) {
+            const ignore_action: std.posix.Sigaction = .{
+                .handler = .{ .handler = std.posix.SIG.IGN },
+                .mask = std.posix.sigemptyset(),
+                .flags = 0,
+            };
+            std.posix.sigaction(std.posix.SIG.PIPE, &ignore_action, null);
+        }
         script_writer = std.Thread.spawn(
             .{},
             writeForegroundTargetScript,
@@ -1858,14 +1862,18 @@ fn cleanupForegroundSessionChild(
         .pre_ready => pid,
         .group_ready => -pid,
     };
-    std.posix.kill(target_pid, std.posix.SIG.KILL) catch |err| switch (err) {
-        error.ProcessNotFound => {},
-        else => debug_trace.logf(
-            "core",
-            "foreground session cleanup kill failed phase={s} err={s}",
-            .{ @tagName(phase), @errorName(err) },
-        ),
-    };
+    if (comptime compat.is_windows) {
+        child.kill(io_mod.getIo());
+    } else {
+        std.posix.kill(target_pid, std.posix.SIG.KILL) catch |err| switch (err) {
+            error.ProcessNotFound => {},
+            else => debug_trace.logf(
+                "core",
+                "foreground session cleanup kill failed phase={s} err={s}",
+                .{ @tagName(phase), @errorName(err) },
+            ),
+        };
+    }
     _ = child.wait(io_mod.getIo()) catch |err| {
         debug_trace.logf(
             "core",
@@ -4034,6 +4042,13 @@ fn emitOutputChunk(
 }
 
 fn signalProcess(pid: std.posix.pid_t, signal: std.posix.SIG) !void {
+    if (comptime compat.is_windows) {
+        compat.killSig(pid, signal) catch |err| switch (err) {
+            error.ProcessNotFound => {},
+            else => return err,
+        };
+        return;
+    }
     std.posix.kill(pid, signal) catch |err| switch (err) {
         error.ProcessNotFound => {},
         else => return err,
