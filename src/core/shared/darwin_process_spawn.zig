@@ -1,29 +1,9 @@
 const std = @import("std");
-const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 
 var wrapped_vtable: std.Io.VTable = undefined;
 var wrapped_original_vtable: ?*const std.Io.VTable = null;
-
-fn fdFromInt(comptime value: usize) std.posix.fd_t {
-    return if (comptime builtin.os.tag == .windows)
-        @ptrFromInt(if (value == 0) 1 else value)
-    else
-        value;
-}
-
-fn nextFd(fd: std.posix.fd_t) std.posix.fd_t {
-    return if (comptime builtin.os.tag == .windows)
-        @ptrFromInt(@intFromPtr(fd) + 1)
-    else
-        fd + 1;
-}
-
-fn fdNumber(fd: std.posix.fd_t) usize {
-    return if (comptime builtin.os.tag == .windows) @intFromPtr(fd) else @intCast(fd);
-}
-
-const preferred_inherited_fd_target: std.posix.fd_t = fdFromInt(64);
+const preferred_inherited_fd_target: std.posix.fd_t = 64;
 
 pub fn wrap(original: std.Io) std.Io {
     if (wrapped_original_vtable) |original_vtable| {
@@ -53,7 +33,7 @@ pub fn spawn_inheriting_fd(
     options: std.process.SpawnOptions,
     inherited_fd: std.posix.fd_t,
 ) std.process.SpawnError!std.process.Child {
-    if (comptime builtin.os.tag != .macos) return error.OperationUnsupported;
+    if (comptime builtin.target.os.tag != .macos) return error.OperationUnsupported;
     return process_spawn_inheriting_fd(io.userdata, options, inherited_fd);
 }
 
@@ -62,8 +42,10 @@ fn process_spawn_inheriting_fd(
     options: std.process.SpawnOptions,
     inherited_fd: ?std.posix.fd_t,
 ) std.process.SpawnError!std.process.Child {
-    if (comptime builtin.os.tag != .macos) return error.OperationUnsupported;
+    if (comptime builtin.target.os.tag != .macos) return error.OperationUnsupported;
     if (options.uid != null or options.gid != null) return error.OperationUnsupported;
+    if (options.exe != .detect) return error.OperationUnsupported;
+    if (options.inherit_dirs.len != 0 or options.inherit_files.len != 0) return error.OperationUnsupported;
     if (options.argv.len == 0) return error.InvalidName;
     if (options.expand_arg0 == .expand) return error.OperationUnsupported;
 
@@ -82,10 +64,10 @@ fn process_spawn_inheriting_fd(
 
     const argv = try arena.allocSentinel(?[*:0]const u8, options.argv.len, null);
     for (options.argv, 0..) |arg, index| {
-        argv[index] = (try arena.dupeZ(u8, arg)).ptr;
+        argv[index] = (try arena.dupeSentinel(u8, arg, 0)).ptr;
     }
 
-    const progress_fileno: std.posix.fd_t = fdFromInt(3);
+    const progress_fileno: std.posix.fd_t = 3;
     const child_environment = if (options.environ_map) |environment|
         try environment.createPosixBlock(arena, .{
             .zig_progress_fd = if (progress_pipe == null) -1 else progress_fileno,
@@ -100,9 +82,9 @@ fn process_spawn_inheriting_fd(
     defer _ = std.c.posix_spawn_file_actions_destroy(&actions);
 
     try add_cwd_action(&actions, options.cwd, arena);
-    try add_stdio_action(&actions, options.stdin, stdin_pipe, compat.stdinFd(), true);
-    try add_stdio_action(&actions, options.stdout, stdout_pipe, compat.stdoutFd(), false);
-    try add_stdio_action(&actions, options.stderr, stderr_pipe, compat.stderrFd(), false);
+    try add_stdio_action(&actions, options.stdin, stdin_pipe, std.posix.STDIN_FILENO, true);
+    try add_stdio_action(&actions, options.stdout, stdout_pipe, std.posix.STDOUT_FILENO, false);
+    try add_stdio_action(&actions, options.stderr, stderr_pipe, std.posix.STDERR_FILENO, false);
     if (progress_pipe) |pipe| {
         try add_inherit_or_dup(&actions, pipe[1], progress_fileno);
     }
@@ -117,7 +99,6 @@ fn process_spawn_inheriting_fd(
     var flags: std.c.POSIX_SPAWN = .{
         .CLOEXEC_DEFAULT = true,
         .START_SUSPENDED = options.start_suspended,
-        .DISABLE_ASLR = options.disable_aslr,
     };
     if (options.pgid) |process_group| {
         flags.SETPGROUP = true;
@@ -174,7 +155,6 @@ fn inherited_environment() std.process.Environ {
 }
 
 fn create_pipe(nonblocking: bool) std.process.SpawnError![2]std.posix.fd_t {
-    if (comptime builtin.os.tag != .macos) return error.OperationUnsupported;
     var pipe: [2]std.posix.fd_t = undefined;
     const result = std.posix.system.pipe(&pipe);
     switch (std.posix.errno(result)) {
@@ -222,7 +202,7 @@ fn add_cwd_action(
             std.c.posix_spawn_file_actions_addfchdir_np(actions, dir.handle),
         ),
         .path => |path| {
-            const path_z = try arena.dupeZ(u8, path);
+            const path_z = try arena.dupeSentinel(u8, path, 0);
             try check_spawn_call(
                 std.c.posix_spawn_file_actions_addchdir_np(actions, path_z.ptr),
             );
@@ -282,7 +262,7 @@ fn add_inherit_or_dup(
 
 pub fn inherited_fd_target(source: std.posix.fd_t) std.posix.fd_t {
     return if (source == preferred_inherited_fd_target)
-        nextFd(preferred_inherited_fd_target)
+        preferred_inherited_fd_target + 1
     else
         preferred_inherited_fd_target;
 }
@@ -298,21 +278,21 @@ fn set_process_group(
 ) std.process.SpawnError!void {
     const result = posix_spawnattr_setpgroup(attributes, process_group);
     if (result == 0) return;
-    const err: std.posix.E = @enumFromInt(@as(u16, @intCast(result)));
+    const err: std.posix.E = @fromBackingInt(@intCast(result));
     if (err == .INVAL) return error.InvalidProcessGroupId;
     return map_errno(err);
 }
 
 fn check_spawn_call(result: c_int) std.process.SpawnError!void {
     if (result == 0) return;
-    return map_errno(@enumFromInt(@as(u16, @intCast(result))));
+    return map_errno(@fromBackingInt(@intCast(result)));
 }
 
 fn map_spawn_error(
     result: c_int,
     options: std.process.SpawnOptions,
 ) std.process.SpawnError {
-    const err: std.posix.E = @enumFromInt(@as(u16, @intCast(result)));
+    const err: std.posix.E = @fromBackingInt(@intCast(result));
     if (err == .INVAL and options.pgid != null) return error.InvalidProcessGroupId;
     return map_errno(err);
 }
@@ -352,7 +332,7 @@ fn close_fd(fd: std.posix.fd_t) void {
 }
 
 fn darwin_io() !std.Io {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    if (builtin.target.os.tag != .macos) return error.SkipZigTest;
     return wrap(std.testing.io);
 }
 
@@ -381,7 +361,7 @@ const ChildPidSnapshot = struct {
     len: usize,
 
     fn contains(self: ChildPidSnapshot, pid: std.posix.pid_t) bool {
-        return std.mem.containsAtLeastScalar(std.posix.pid_t, self.pids[0..self.len], 1, pid);
+        return std.mem.containsAtLeastScalar(std.posix.pid_t, self.pids[0..self.len], pid, 1);
     }
 };
 
@@ -392,7 +372,7 @@ extern "c" fn proc_listchildpids(
 ) c_int;
 
 fn child_pid_snapshot() !ChildPidSnapshot {
-    if (comptime builtin.os.tag != .macos) return error.OperationUnsupported;
+    if (comptime builtin.target.os.tag != .macos) return error.OperationUnsupported;
     var snapshot: ChildPidSnapshot = .{ .len = 0 };
     const result = proc_listchildpids(
         std.c.getpid(),
@@ -448,10 +428,10 @@ fn reap_child(io: std.Io, pid: std.posix.pid_t) void {
     }
 }
 
-const max_tracked_fd = if (builtin.os.tag == .macos) std.c.OPEN_MAX else 256;
+const max_tracked_fd = if (builtin.target.os.tag == .macos) std.c.OPEN_MAX else 256;
 
 fn open_fd_snapshot() [max_tracked_fd]bool {
-    var result = [_]bool{false} ** max_tracked_fd;
+    var result: [max_tracked_fd]bool = @splat(false);
     for (&result, 0..) |*open, fd| {
         const rc = std.posix.system.fcntl(@intCast(fd), std.posix.F.GETFD, @as(usize, 0));
         open.* = std.posix.errno(rc) == .SUCCESS;
@@ -466,8 +446,6 @@ fn close_new_fds(before: [max_tracked_fd]bool, after: [max_tracked_fd]bool) void
 }
 
 test "Darwin spawn resolves argv through parent PATH and replaces the child environment" {
-    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
-
     const io = try darwin_io();
     const alloc = std.testing.allocator;
     var environment = std.process.Environ.Map.init(alloc);
@@ -488,32 +466,30 @@ test "Darwin spawn resolves argv through parent PATH and replaces the child envi
 }
 
 test "Darwin explicit inherited descriptor avoids low user descriptors" {
-    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
-
     const io = try darwin_io();
     for ([_]std.posix.fd_t{
-        fdFromInt(0),
-        fdFromInt(3),
+        0,
+        3,
         preferred_inherited_fd_target,
-        nextFd(preferred_inherited_fd_target),
-        fdFromInt(255),
+        preferred_inherited_fd_target + 1,
+        255,
     }) |source_fd| {
         const selected_fd = inherited_fd_target(source_fd);
-        try std.testing.expect(fdNumber(selected_fd) >= fdNumber(preferred_inherited_fd_target));
+        try std.testing.expect(selected_fd >= preferred_inherited_fd_target);
         try std.testing.expect(selected_fd != source_fd);
     }
     const pipe = try create_pipe(false);
     defer close_pipe(pipe);
     const target_fd = inherited_fd_target(pipe[1]);
     try std.testing.expect(pipe[1] != target_fd);
-    try std.testing.expect(fdNumber(target_fd) >= fdNumber(preferred_inherited_fd_target));
+    try std.testing.expect(target_fd >= preferred_inherited_fd_target);
     var source_buffer: [32]u8 = undefined;
-    const source = try std.fmt.bufPrint(&source_buffer, "{d}", .{fdNumber(pipe[1])});
+    const source = try std.mem.print(&source_buffer, "{d}", .{pipe[1]});
     var target_buffer: [32]u8 = undefined;
-    const target = try std.fmt.bufPrint(
+    const target = try std.mem.print(
         &target_buffer,
         "{d}",
-        .{fdNumber(target_fd)},
+        .{target_fd},
     );
     var child = try spawn_inheriting_fd(io, .{
         .argv = &.{
@@ -550,10 +526,10 @@ test "Darwin inherited descriptor survives Bash script execution" {
         );
     }
     var fd_buffer: [32]u8 = undefined;
-    const fd_text = try std.fmt.bufPrint(
+    const fd_text = try std.mem.print(
         &fd_buffer,
         "{d}",
-        .{fdNumber(target_fd)},
+        .{target_fd},
     );
     var child = try spawn_inheriting_fd(io, .{
         .argv = &.{ "/bin/bash", "inherit-fd.sh", fd_text },
@@ -566,13 +542,11 @@ test "Darwin inherited descriptor survives Bash script execution" {
 }
 
 test "Darwin spawn accepts path and directory working directories" {
-    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
-
     const io = try darwin_io();
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path_len = try tmp.dir.realPath(io, &path_buffer);
     const expected = path_buffer[0..path_len];
 
@@ -596,8 +570,6 @@ test "Darwin spawn accepts path and directory working directories" {
 }
 
 test "Darwin spawn preserves pipe stdio in every direction" {
-    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
-
     const io = try darwin_io();
     const alloc = std.testing.allocator;
     var child = try std.process.spawn(io, .{
@@ -622,8 +594,6 @@ test "Darwin spawn preserves pipe stdio in every direction" {
 }
 
 test "Darwin spawn preserves inherit ignore file and close stdio modes" {
-    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
-
     const io = try darwin_io();
 
     var inherited = try std.process.spawn(io, .{
@@ -667,8 +637,6 @@ test "Darwin spawn preserves inherit ignore file and close stdio modes" {
 }
 
 test "Darwin spawn reports launch errors and preserves wait and kill" {
-    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
-
     const io = try darwin_io();
     const missing_before = try child_pid_snapshot();
     try std.testing.expectError(error.FileNotFound, std.process.spawn(io, .{
@@ -688,7 +656,7 @@ test "Darwin spawn reports launch errors and preserves wait and kill" {
     });
     defer if (signaled.id != null) signaled.kill(io);
     switch (try signaled.wait(io)) {
-        .signal => |signal| try std.testing.expectEqual(compat.Sig.TERM, signal),
+        .signal => |signal| try std.testing.expectEqual(std.posix.SIG.TERM, signal),
         else => return error.UnexpectedTermination,
     }
 
@@ -708,8 +676,6 @@ test "Darwin spawn reports launch errors and preserves wait and kill" {
 extern "c" fn getpgid(pid: std.posix.pid_t) std.posix.pid_t;
 
 test "Darwin spawn creates and joins a pipeline process group" {
-    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
-
     const io = try darwin_io();
     const alloc = std.testing.allocator;
     var producer = try std.process.spawn(io, .{
@@ -775,8 +741,6 @@ const ParallelSpawn = struct {
 };
 
 test "parallel Darwin spawns isolate descriptors and each output reaches EOF" {
-    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
-
     const io = try darwin_io();
     var start: std.Io.Semaphore = .{ .permits = 0 };
     var workers = [_]ParallelSpawn{
@@ -805,8 +769,6 @@ test "parallel Darwin spawns isolate descriptors and each output reaches EOF" {
 }
 
 test "Darwin spawn partial setup failure closes every parent descriptor" {
-    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
-
     const io = try darwin_io();
     const before = open_fd_snapshot();
     const children_before = try child_pid_snapshot();
@@ -825,8 +787,6 @@ test "Darwin spawn partial setup failure closes every parent descriptor" {
 }
 
 test "Darwin spawn partial setup failure leaves no child behind" {
-    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
-
     const io = try darwin_io();
     const before = try child_pid_snapshot();
     try std.testing.expectError(error.FileNotFound, std.process.spawn(io, .{

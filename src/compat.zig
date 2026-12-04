@@ -922,7 +922,7 @@ pub fn addrBuildV4(storage: *SockaddrBuffer, port: u16, addr: [4]u8) usize {
             .sin_family = win.AF_INET,
             .sin_port = std.mem.nativeToBig(u16, port),
             .sin_addr = .{ .S_un = .{ .S_addr = std.mem.readInt(u32, &addr, .little) } },
-            .sin_zero = [_]u8{0} ** 8,
+            .sin_zero = @splat(0),
         };
         return @sizeOf(win.sockaddr_in);
     } else {

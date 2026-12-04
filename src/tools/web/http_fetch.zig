@@ -1,8 +1,7 @@
 const std = @import("std");
-const builtin = @import("builtin");
-const compat = @import("../../compat.zig");
 const debug_trace = @import("../../core/shared/debug_trace.zig");
 const io_mod = @import("../../core/shared/io.zig");
+const select_watch = @import("../../core/shared/select_watch.zig");
 const url_policy = @import("url_policy.zig");
 
 const Allocator = std.mem.Allocator;
@@ -318,13 +317,13 @@ fn cloneUrl(alloc: Allocator, source: url_policy.ValidatedUrl) !url_policy.Valid
 fn hostHeader(alloc: Allocator, target: url_policy.ValidatedUrl) ![]u8 {
     const host = try hostForHeader(alloc, target.canonical_host);
     defer alloc.free(host);
-    if (target.explicit_port) |port| return std.fmt.allocPrint(alloc, "{s}:{d}", .{ host, port });
+    if (target.explicit_port) |port| return alloc.print("{s}:{d}", .{ host, port });
     return alloc.dupe(u8, host);
 }
 
 fn hostForHeader(alloc: Allocator, canonical_host: []const u8) ![]u8 {
     if (std.mem.findScalar(u8, canonical_host, ':') == null) return alloc.dupe(u8, canonical_host);
-    return std.fmt.allocPrint(alloc, "[{s}]", .{canonical_host});
+    return alloc.print("[{s}]", .{canonical_host});
 }
 
 fn isRedirectStatus(status: std.http.Status) bool {
@@ -344,26 +343,52 @@ fn resolveDefault(_: *anyopaque, alloc: Allocator, host: []const u8, port: u16, 
 
 const ResolveSelect = union(enum) {
     lookup: anyerror![]IpAddress,
-    timeout: anyerror!void,
+    watch: std.Io.Cancelable!select_watch.Outcome,
 };
+
+/// Ends a DNS lookup's watch when the hop deadline passes. Cancellation is
+/// checked by the lookup itself. See `select_watch` for why the resolver stops
+/// the watch instead of cancelling it.
+const ResolveCondition = struct {
+    deadline: Deadline,
+
+    pub fn cancelled(_: ResolveCondition) bool {
+        return false;
+    }
+
+    pub fn expired(condition: ResolveCondition, _: std.Io) bool {
+        return monotonicMillis() >= condition.deadline.deadline_ms;
+    }
+};
+
+const ResolveWatch = select_watch.Watch(ResolveCondition);
 
 fn resolveWithDeadline(alloc: Allocator, host_name: std.Io.net.HostName, port: u16, deadline: Deadline, options: FetchOptions) anyerror![]IpAddress {
     const zio = io_mod.getIo();
+    var watch: ResolveWatch = .{};
     var select_buffer: [2]ResolveSelect = undefined;
     var select: std.Io.Select(ResolveSelect) = .init(zio, &select_buffer);
 
-    try select.concurrent(.lookup, collectLookup, .{ alloc, host_name, port, options });
-    try select.concurrent(.timeout, waitForDeadline, .{deadline});
+    try select.concurrent(.watch, ResolveWatch.run, .{ &watch, zio, ResolveCondition{ .deadline = deadline } });
+    select.concurrent(.lookup, collectLookup, .{ alloc, host_name, port, options }) catch |err| {
+        watch.finish(&select);
+        return err;
+    };
 
-    const result = try select.await();
+    const result = select.await() catch |err| {
+        watch.stop(zio);
+        cancelResolveSelect(alloc, &select);
+        return err;
+    };
     switch (result) {
         .lookup => |lookup_result| {
-            select.cancelDiscard();
+            watch.finish(&select);
             return lookup_result;
         },
-        .timeout => |timeout_result| {
+        // getaddrinfo cannot be stopped any other way, so the lookup is cancelled.
+        .watch => |watch_result| {
             cancelResolveSelect(alloc, &select);
-            try timeout_result;
+            _ = try watch_result;
             return error.Timeout;
         },
     }
@@ -392,22 +417,13 @@ fn collectLookup(alloc: Allocator, host_name: std.Io.net.HostName, port: u16, op
     return addresses.toOwnedSlice(alloc);
 }
 
-fn waitForDeadline(deadline: Deadline) anyerror!void {
-    const timestamp: std.Io.Clock.Timestamp = .{
-        .clock = .awake,
-        .raw = std.Io.Timestamp.fromNanoseconds(@as(i96, deadline.deadline_ms) * std.time.ns_per_ms),
-    };
-    try timestamp.wait(io_mod.getIo());
-    return error.Timeout;
-}
-
 fn cancelResolveSelect(alloc: Allocator, select: *std.Io.Select(ResolveSelect)) void {
     while (select.cancel()) |item| switch (item) {
         .lookup => |lookup_result| {
             const addresses = lookup_result catch continue;
             alloc.free(addresses);
         },
-        .timeout => {},
+        .watch => {},
     };
 }
 
@@ -616,7 +632,7 @@ fn readResponse(
 
         const head_end = complete_head_end.?;
         var parsed = try parseHead(alloc, received.items[0 .. head_end - "\r\n\r\n".len]);
-        const status_code = @intFromEnum(parsed.status);
+        const status_code = @backingInt(parsed.status);
         if (status_code >= 100 and status_code < 200) {
             if (status_code == 101) {
                 parsed.deinit(alloc);
@@ -631,7 +647,7 @@ fn readResponse(
             parsed.deinit(alloc);
 
             const pending_len = received.items.len - head_end;
-            std.mem.copyForwards(u8, received.items[0..pending_len], received.items[head_end..]);
+            @memmove(received.items[0..pending_len], received.items[head_end..]);
             received.items.len = pending_len;
             continue;
         }
@@ -650,9 +666,9 @@ fn readResponse(
     errdefer body.deinit(alloc);
     const pending_body = received.items[final_head_end..];
     switch (framing) {
-        .no_body => {
-            if (pending_body.len > 0) return error.UnexpectedBodyForBodylessResponse;
-        },
+        // A 204 or 304 ends at its head (RFC 9112 section 6.3). Like bytes after a framed
+        // body, later bytes belong to no response, since each connection carries one request.
+        .no_body => {},
         .chunked => {
             var chunk_reader = BodyReader.init(reader, pending_body, options);
             try readChunkedBody(&chunk_reader, &body, alloc, cap);
@@ -869,7 +885,7 @@ fn responseBodyFraming(status: StatusLine, framing: ResponseFramingState) !BodyF
     if (status.version == .http_1_0 and transfer_coding.present)
         return error.InvalidHttpResponse;
 
-    const status_code = @intFromEnum(status.status);
+    const status_code = @backingInt(status.status);
     return if (status_code == 204 or status_code == 304)
         .no_body
     else if (transfer_coding.present and framing.content_length_present)
@@ -906,7 +922,7 @@ fn parseStatusLine(line: []const u8) !StatusLine {
     }
     return .{
         .version = version,
-        .status = @enumFromInt(code),
+        .status = @fromBackingInt(@intCast(code)),
     };
 }
 
@@ -1225,32 +1241,28 @@ fn readChunkedTrailers(reader: *BodyReader, alloc: Allocator) !void {
 
 fn connectPinned(address: IpAddress, options: FetchOptions) !posix.fd_t {
     try checkControl(options);
-    const family: u16 = switch (address) {
-        .ip4 => compat.AF_INET,
-        .ip6 => compat.AF_INET6,
+    const family: posix.sa_family_t = switch (address) {
+        .ip4 => posix.AF.INET,
+        .ip6 => posix.AF.INET6,
     };
     const fd = try openSocket(family);
     errdefer closeFd(fd);
 
-    var storage: compat.SockaddrBuffer = .{};
-    switch (address) {
-        .ip4 => |ip4| _ = compat.addrBuildV4(&storage, ip4.port, ip4.bytes),
-        .ip6 => |ip6| _ = compat.addrBuildV6(&storage, ip6.port, ip6.bytes, ip6.interface.index),
-    }
-    while (true) {
-        compat.socketConnect(fd, &storage) catch |err| switch (err) {
-            error.ConnectInterrupted => {
-                try checkControl(options);
-                continue;
-            },
-            error.ConnectInProgress => {
-                try pollFd(fd, compat.POLL_OUT, options);
-                try checkSocketError(fd);
-                return fd;
-            },
-            else => |root| return root,
-        };
-    }
+    var storage: PosixAddress = undefined;
+    const len = addressToPosix(address, &storage);
+    while (true) switch (posix.errno(posix.system.connect(fd, &storage.any, len))) {
+        .SUCCESS => return fd,
+        .INTR => {
+            try checkControl(options);
+            continue;
+        },
+        .INPROGRESS, .AGAIN, .ALREADY => {
+            try pollFd(fd, posix.POLL.OUT, options);
+            try checkSocketError(fd);
+            return fd;
+        },
+        else => |err| return classifyConnectErrno(err),
+    };
 }
 
 fn classifyConnectErrno(err: posix.E) anyerror {
@@ -1296,20 +1308,56 @@ fn addressToPosix(address: IpAddress, storage: *PosixAddress) posix.socklen_t {
     };
 }
 
-fn openSocket(family: u16) !posix.fd_t {
-    const fd = try compat.socketCreate(family);
+/// A socket for one fetch, close-on-exec and non-blocking from the moment it
+/// exists where `socket` takes those flags, as std's own sockets are. macOS
+/// takes neither, so there `fcntl` sets both right after it opens.
+fn openSocket(family: posix.sa_family_t) !posix.fd_t {
+    const flags: u32 = posix.SOCK.STREAM | if (std.Io.Threaded.socket_flags_unsupported) 0 else posix.SOCK.CLOEXEC | posix.SOCK.NONBLOCK;
+    const fd = while (true) {
+        const rc = posix.system.socket(family, flags, 0);
+        switch (posix.errno(rc)) {
+            .SUCCESS => break @as(posix.fd_t, @intCast(rc)),
+            .INTR => continue,
+            .AFNOSUPPORT => return error.AddressFamilyUnsupported,
+            .MFILE => return error.ProcessFdQuotaExceeded,
+            .NFILE => return error.SystemFdQuotaExceeded,
+            .NOBUFS, .NOMEM => return error.SystemResources,
+            else => return error.SocketOpenFailed,
+        }
+    };
     errdefer closeFd(fd);
-    try setCloexec(fd);
-    try setNonblocking(fd);
+    if (std.Io.Threaded.socket_flags_unsupported) {
+        try setCloexec(fd);
+        try setNonblocking(fd);
+    }
     return fd;
 }
 
 fn setCloexec(fd: posix.fd_t) !void {
-    return compat.socketSetCloexec(fd);
+    while (true) switch (posix.errno(posix.system.fcntl(fd, posix.F.SETFD, @as(usize, posix.FD_CLOEXEC)))) {
+        .SUCCESS => return,
+        .INTR => continue,
+        else => return error.SocketOptionFailed,
+    };
 }
 
 fn setNonblocking(fd: posix.fd_t) !void {
-    return compat.socketSetNonblocking(fd);
+    const current = while (true) {
+        const rc = posix.system.fcntl(fd, posix.F.GETFL, @as(usize, 0));
+        switch (posix.errno(rc)) {
+            .SUCCESS => break rc,
+            .INTR => continue,
+            else => return error.SocketOptionFailed,
+        }
+    };
+    const current_flags: usize = @intCast(current);
+    const nonblock_flag: usize = @as(usize, 1) << @bitOffsetOf(posix.O, "NONBLOCK");
+    const next: usize = current_flags | nonblock_flag;
+    while (true) switch (posix.errno(posix.system.fcntl(fd, posix.F.SETFL, next))) {
+        .SUCCESS => return,
+        .INTR => continue,
+        else => return error.SocketOptionFailed,
+    };
 }
 
 fn checkSocketError(fd: posix.fd_t) !void {
@@ -1317,7 +1365,7 @@ fn checkSocketError(fd: posix.fd_t) !void {
     var len: std.c.socklen_t = @sizeOf(c_int);
     if (std.c.getsockopt(fd, posix.SOL.SOCKET, posix.SO.ERROR, &value, &len) != 0) return error.ConnectionFailed;
     if (value == 0) return;
-    const socket_error: posix.E = @enumFromInt(value);
+    const socket_error: posix.E = @fromBackingInt(@intCast(value));
     return classifyConnectErrno(socket_error);
 }
 
@@ -1465,15 +1513,25 @@ fn DeadlineWriter(comptime buffer_len: usize) type {
     };
 }
 
-const PollError = compat.SocketPollError;
+const PollError = posix.PollError || error{Interrupted};
 
 const Poller = struct {
     ctx: ?*anyopaque,
-    poll_fn: *const fn (?*anyopaque, []compat.SocketPollFd, i32) PollError!usize,
+    poll_fn: *const fn (?*anyopaque, []posix.pollfd, i32) PollError!usize,
 };
 
-fn pollDefault(_: ?*anyopaque, fds: []compat.SocketPollFd, timeout_ms: i32) PollError!usize {
-    return compat.socketPoll(fds, timeout_ms);
+fn pollDefault(_: ?*anyopaque, fds: []posix.pollfd, timeout_ms: i32) PollError!usize {
+    const fds_count = std.math.cast(posix.nfds_t, fds.len) orelse
+        return error.SystemResources;
+    const rc = posix.system.poll(fds.ptr, fds_count, timeout_ms);
+    return switch (posix.errno(rc)) {
+        .SUCCESS => @intCast(rc),
+        .INTR => error.Interrupted,
+        .NOMEM => error.SystemResources,
+        .NETDOWN => error.NetworkDown,
+        .FAULT, .INVAL => unreachable,
+        else => |err| posix.unexpectedErrno(err),
+    };
 }
 
 const default_poller: Poller = .{
@@ -1553,7 +1611,7 @@ fn rawReadWith(
     syscall: ReadSyscall,
 ) !usize {
     while (true) {
-        try pollFdWith(fd, compat.POLL_IN, options, poller);
+        try pollFdWith(fd, posix.POLL.IN, options, poller);
         switch (syscall.read_fn(syscall.ctx, fd, buf)) {
             .count => |count| return count,
             .failure => |err| switch (classifyReadErrno(err)) {
@@ -1574,22 +1632,22 @@ fn rawWriteAll(fd: posix.fd_t, bytes: []const u8, options: FetchOptions) !void {
 fn rawWriteAllWith(fd: posix.fd_t, bytes: []const u8, options: FetchOptions, poller: Poller) !void {
     var written: usize = 0;
     while (written < bytes.len) {
-        try pollFdWith(fd, compat.POLL_OUT, options, poller);
-        const n = compat.socketWrite(fd, bytes[written..]) catch |err| {
-            const e: posix.E = switch (err) {
-                error.WouldBlock => .AGAIN,
-                error.Interrupted => .INTR,
-                error.ConnectionResetByPeer => .CONNRESET,
-                else => .IO,
-            };
-            switch (classifyWriteErrno(e)) {
-                .retry => {
-                    if (e == .INTR) try checkControl(options);
-                    continue;
-                },
-                .failure => |root| return root,
-            }
+        try pollFdWith(fd, posix.POLL.OUT, options, poller);
+        const rc = std.c.send(
+            fd,
+            bytes[written..].ptr,
+            bytes.len - written,
+            @intCast(posix.MSG.NOSIGNAL),
+        );
+        const errno = posix.errno(rc);
+        if (errno != .SUCCESS) switch (classifyWriteErrno(errno)) {
+            .retry => {
+                if (errno == .INTR) try checkControl(options);
+                continue;
+            },
+            .failure => |root| return root,
         };
+        const n: usize = @intCast(rc);
         if (n == 0) return error.UnexpectedClose;
         written += n;
     }
@@ -1601,7 +1659,7 @@ fn pollFd(fd: posix.fd_t, events: i16, options: FetchOptions) !void {
 
 fn pollFdWith(fd: posix.fd_t, events: i16, options: FetchOptions, poller: Poller) !void {
     while (true) {
-        var fds = [_]compat.SocketPollFd{.{
+        var fds = [_]posix.pollfd{.{
             .fd = fd,
             .events = events,
             .revents = 0,
@@ -1623,11 +1681,11 @@ fn pollFdWith(fd: posix.fd_t, events: i16, options: FetchOptions, poller: Poller
 }
 
 fn classifyPollEvents(fd: posix.fd_t, events: i16, revents: i16) !void {
-    if ((revents & compat.POLL_NVAL) != 0) return error.InvalidDescriptor;
+    if ((revents & posix.POLL.NVAL) != 0) return error.InvalidDescriptor;
     if ((revents & events) != 0) return;
-    if (events == compat.POLL_IN and (revents & compat.POLL_HUP) != 0) return;
-    if ((revents & compat.POLL_ERR) != 0) return pollSocketError(fd);
-    if ((revents & compat.POLL_HUP) != 0) return error.UnexpectedClose;
+    if (events == posix.POLL.IN and (revents & posix.POLL.HUP) != 0) return;
+    if ((revents & posix.POLL.ERR) != 0) return pollSocketError(fd);
+    if ((revents & posix.POLL.HUP) != 0) return error.UnexpectedClose;
     return error.UnexpectedClose;
 }
 
@@ -1637,7 +1695,7 @@ fn pollSocketError(fd: posix.fd_t) !void {
     if (std.c.getsockopt(fd, posix.SOL.SOCKET, posix.SO.ERROR, &value, &len) != 0)
         return error.UnexpectedClose;
     if (value == 0) return error.UnexpectedClose;
-    const socket_error: posix.E = @enumFromInt(value);
+    const socket_error: posix.E = @fromBackingInt(@intCast(value));
     return switch (socket_error) {
         .CONNREFUSED => error.ConnectionRefused,
         .CONNRESET => error.ConnectionResetByPeer,
@@ -1732,7 +1790,7 @@ fn expectResponseBody(payload: []const u8, expected_status: u16, expected_body: 
     var response = try readResponse(alloc, &reader, max_body_bytes, .{}, &failure_stage);
     defer response.deinit(alloc);
 
-    try std.testing.expectEqual(expected_status, @intFromEnum(response.status));
+    try std.testing.expectEqual(expected_status, @backingInt(response.status));
     try std.testing.expectEqualStrings(expected_body, response.body);
 }
 
@@ -1856,7 +1914,7 @@ test "web_fetch transfer encoding parser validates ordered coding members" {
     );
 }
 
-test "web_fetch bodyless response framing ignores fields and rejects pending body" {
+test "web_fetch bodyless response framing ignores fields" {
     try expectResponseBody(
         "HTTP/1.1 204 No Content\r\nTransfer-Encoding: gzip\r\nContent-Length: 99\r\n\r\n",
         204,
@@ -1867,10 +1925,26 @@ test "web_fetch bodyless response framing ignores fields and rejects pending bod
         304,
         "",
     );
-    try expectResponseError(
-        error.UnexpectedBodyForBodylessResponse,
-        "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\nunexpected",
-    );
+}
+
+test "web_fetch bodyless response ends at its head however the bytes after it are split" {
+    const alloc = std.testing.allocator;
+    const cases = [_]struct { head: []const u8, status: u16 }{
+        .{ .head = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n", .status = 204 },
+        .{ .head = "HTTP/1.1 304 Not Modified\r\n\r\n", .status = 304 },
+    };
+    for (cases) |case| {
+        const wire = try alloc.print("{s}unexpected", .{case.head});
+        defer alloc.free(wire);
+        const whole = [_]usize{wire.len};
+        const at_head = [_]usize{ case.head.len, wire.len };
+        for ([_][]const usize{ &whole, &at_head }) |splits| {
+            var response = try readFuzzResponse(alloc, wire, splits, max_body_bytes);
+            defer response.deinit(alloc);
+            try std.testing.expectEqual(case.status, @backingInt(response.status));
+            try std.testing.expectEqualStrings("", response.body);
+        }
+    }
 }
 
 test "web_fetch response parser consumes informational heads before final response" {
@@ -1880,8 +1954,7 @@ test "web_fetch response parser consumes informational heads before final respon
         "103 Early Hints",
     };
     for (informational) |status_line| {
-        const payload = try std.fmt.allocPrint(
-            std.testing.allocator,
+        const payload = try std.testing.allocator.print(
             "HTTP/1.1 {s}\r\nX-Interim: yes\r\n\r\n" ++
                 "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
             .{status_line},
@@ -2474,8 +2547,8 @@ fn pipeBackedTlsBoundaryReader(
     errdefer closeFd(fds[0]);
     errdefer closeFd(fds[1]);
 
-    const written = try compat.writeFdRaw(fds[1], payload.ptr, payload.len);
-    if (written != payload.len) return error.PipeWriteFailed;
+    const written = std.c.write(fds[1], payload.ptr, payload.len);
+    if (written < 0 or @as(usize, @intCast(written)) != payload.len) return error.PipeWriteFailed;
     closeFd(fds[1]);
 
     transport_reader.init(fds[0], .{ .deadline = .{ .deadline_ms = monotonicMillis() + 1000 } });
@@ -2484,7 +2557,6 @@ fn pipeBackedTlsBoundaryReader(
 }
 
 test "web_fetch TLS boundary completes self delimited response without reading eof" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var transport_reader: PlainDeadlineReader = undefined;
     var boundary_reader: ScriptedTlsBoundaryReader = undefined;
@@ -2509,7 +2581,6 @@ test "web_fetch TLS boundary completes self delimited response without reading e
 }
 
 test "web_fetch TLS boundary accepts clean close delimited eof" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var transport_reader: PlainDeadlineReader = undefined;
     var boundary_reader: ScriptedTlsBoundaryReader = undefined;
@@ -2531,7 +2602,6 @@ test "web_fetch TLS boundary accepts clean close delimited eof" {
 }
 
 test "web_fetch TLS boundary unwraps truncated close delimited eof" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var transport_reader: PlainDeadlineReader = undefined;
     var boundary_reader: ScriptedTlsBoundaryReader = undefined;
@@ -2612,7 +2682,6 @@ test "web_fetch response parser ignores pending bytes beyond content length" {
 }
 
 test "web_fetch TLS encrypted transport buffers satisfy stdlib minimums" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     var reader: TlsDeadlineReader = undefined;
     reader.init(-1, .{});
     try std.testing.expect(reader.interface.buffer.len >= std.crypto.tls.Client.min_buffer_len);
@@ -2623,15 +2692,15 @@ test "web_fetch TLS encrypted transport buffers satisfy stdlib minimums" {
 }
 
 test "web_fetch TLS deadline reader fills internal buffer for zero length readVec" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     var fds: [2]std.c.fd_t = undefined;
     if (std.c.pipe(&fds) != 0) return error.PipeFailed;
     defer closeFd(fds[0]);
     defer closeFd(fds[1]);
 
     const payload = "HTTP";
-    const written = try compat.writeFdRaw(fds[1], payload.ptr, payload.len);
-    try std.testing.expectEqual(payload.len, written);
+    const written = std.c.write(fds[1], payload.ptr, payload.len);
+    if (written < 0) return error.PipeWriteFailed;
+    try std.testing.expectEqual(payload.len, @as(usize, @intCast(written)));
 
     var reader: TlsDeadlineReader = undefined;
     reader.init(fds[0], .{ .deadline = .{ .deadline_ms = monotonicMillis() + 1000 } });
@@ -2655,7 +2724,7 @@ const FakeResolver = struct {
     calls: usize = 0,
     last_host: ?[]u8 = null,
     last_port: ?u16 = null,
-    deadlines: [fake_recorded_calls]?i64 = [_]?i64{null} ** fake_recorded_calls,
+    deadlines: [fake_recorded_calls]?i64 = @splat(null),
 
     fn resolver(self: *@This()) Resolver {
         return .{ .ctx = @ptrCast(self), .resolve = resolve };
@@ -2692,7 +2761,7 @@ const FakeConnector = struct {
     last_first_admitted_address: ?IpAddress = null,
     last_max_body_bytes: ?usize = null,
     last_deadline_ms: ?i64 = null,
-    deadlines: [fake_recorded_calls]?i64 = [_]?i64{null} ** fake_recorded_calls,
+    deadlines: [fake_recorded_calls]?i64 = @splat(null),
     sleep_after_first_call_ms: u64 = 0,
 
     fn connector(self: *@This()) Connector {
@@ -3341,13 +3410,12 @@ fn expectAndTraceTlsTruncation(
 }
 
 test "web_fetch transport traces stable stages and redact sensitive values" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
     defer alloc.free(root);
-    const trace_path = try std.fs.path.join(alloc, &.{ root, "web-fetch-transport.log" });
+    const trace_path = try std.Io.Dir.path.join(alloc, &.{ root, "web-fetch-transport.log" });
     defer alloc.free(trace_path);
 
     debug_trace.resetForTest();
@@ -3426,7 +3494,7 @@ const ScriptedDialer = struct {
     errors: []const ?anyerror,
     returned_fds: []const posix.fd_t,
     attempts: [4]IpAddress = undefined,
-    deadlines: [4]?i64 = [_]?i64{null} ** 4,
+    deadlines: [4]?i64 = @splat(null),
     calls: usize = 0,
     cancel_after_call: ?usize = null,
     cancel_flag: ?*std.atomic.Value(bool) = null,
@@ -3453,7 +3521,6 @@ const ScriptedDialer = struct {
 };
 
 test "web_fetch admitted dialing preserves order and one shared deadline" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     var fds: [2]std.c.fd_t = undefined;
     if (std.c.pipe(&fds) != 0) return error.PipeFailed;
     defer closeFd(fds[1]);
@@ -3481,7 +3548,6 @@ test "web_fetch admitted dialing preserves order and one shared deadline" {
 }
 
 test "web_fetch admitted dialing stops on control and local resource failures" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const addresses = [_]IpAddress{
         try ip("93.184.216.34", 443),
         try ip("93.184.216.35", 443),
@@ -3597,18 +3663,17 @@ const ScriptedPoller = struct {
 };
 
 test "web_fetch poll events preserve requested readiness and hangup semantics" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
-    try classifyPollEvents(-1, compat.POLL_IN, compat.POLL_IN | compat.POLL_HUP);
-    try classifyPollEvents(-1, compat.POLL_IN, compat.POLL_IN | compat.POLL_ERR);
-    try classifyPollEvents(-1, compat.POLL_OUT, compat.POLL_OUT | compat.POLL_HUP);
-    try classifyPollEvents(-1, compat.POLL_IN, compat.POLL_HUP);
+    try classifyPollEvents(-1, posix.POLL.IN, posix.POLL.IN | posix.POLL.HUP);
+    try classifyPollEvents(-1, posix.POLL.IN, posix.POLL.IN | posix.POLL.ERR);
+    try classifyPollEvents(-1, posix.POLL.OUT, posix.POLL.OUT | posix.POLL.HUP);
+    try classifyPollEvents(-1, posix.POLL.IN, posix.POLL.HUP);
     try std.testing.expectError(
         error.UnexpectedClose,
-        classifyPollEvents(-1, compat.POLL_OUT, compat.POLL_HUP),
+        classifyPollEvents(-1, posix.POLL.OUT, posix.POLL.HUP),
     );
     try std.testing.expectError(
         error.InvalidDescriptor,
-        classifyPollEvents(-1, compat.POLL_IN, compat.POLL_NVAL),
+        classifyPollEvents(-1, posix.POLL.IN, posix.POLL.NVAL),
     );
 
     var sockets: [2]std.c.fd_t = undefined;
@@ -3618,45 +3683,44 @@ test "web_fetch poll events preserve requested readiness and hangup semantics" {
     defer closeFd(sockets[1]);
     try std.testing.expectError(
         error.UnexpectedClose,
-        classifyPollEvents(sockets[0], compat.POLL_IN, compat.POLL_ERR),
+        classifyPollEvents(sockets[0], posix.POLL.IN, posix.POLL.ERR),
     );
 }
 
 test "web_fetch injected poll failures and arguments remain exact" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     var interrupted = ScriptedPoller{
         .result = .interrupted_once,
-        .revents = compat.POLL_IN,
+        .revents = posix.POLL.IN,
     };
     try pollFdWith(
         42,
-        compat.POLL_IN,
+        posix.POLL.IN,
         .{ .deadline = .{ .deadline_ms = monotonicMillis() + 1000 } },
         interrupted.poller(),
     );
     try std.testing.expectEqual(@as(usize, 2), interrupted.calls);
-    try std.testing.expectEqual(compat.POLL_IN, interrupted.observed_events);
+    try std.testing.expectEqual(posix.POLL.IN, interrupted.observed_events);
 
     var resources = ScriptedPoller{ .result = .system_resources };
     try std.testing.expectError(error.SystemResources, pollFdWith(
         42,
-        compat.POLL_IN,
+        posix.POLL.IN,
         .{},
         resources.poller(),
     ));
     try std.testing.expectEqual(@as(usize, 1), resources.calls);
-    try std.testing.expectEqual(compat.POLL_IN, resources.observed_events);
+    try std.testing.expectEqual(posix.POLL.IN, resources.observed_events);
     try std.testing.expectEqual(@as(i32, 1000), resources.observed_timeout_ms);
 
     var network_down = ScriptedPoller{ .result = .network_down };
     try std.testing.expectError(error.NetworkDown, pollFdWith(
         42,
-        compat.POLL_OUT,
+        posix.POLL.OUT,
         .{},
         network_down.poller(),
     ));
     try std.testing.expectEqual(@as(usize, 1), network_down.calls);
-    try std.testing.expectEqual(compat.POLL_OUT, network_down.observed_events);
+    try std.testing.expectEqual(posix.POLL.OUT, network_down.observed_events);
 }
 
 fn noOpSignalHandler(_: posix.SIG) callconv(.c) void {}
@@ -3675,7 +3739,6 @@ const PollSignalStorm = struct {
 };
 
 test "web_fetch poll deadline is not extended by interrupted syscalls" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     const action: posix.Sigaction = .{
         .handler = .{ .handler = noOpSignalHandler },
         .mask = posix.sigemptyset(),
@@ -3708,7 +3771,7 @@ test "web_fetch poll deadline is not extended by interrupted syscalls" {
 
     try std.testing.expectError(error.Timeout, pollFd(
         fds[0],
-        compat.POLL_IN,
+        posix.POLL.IN,
         .{ .deadline = .{ .deadline_ms = deadline_ms } },
     ));
     const elapsed_ms = monotonicMillis() - started_ms;
@@ -3769,9 +3832,8 @@ const InterruptingRead = struct {
 };
 
 test "web_fetch interrupted socket read rechecks cancellation before retry" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     var cancel_flag: std.atomic.Value(bool) = .init(false);
-    var poller = ScriptedPoller{ .revents = compat.POLL_IN };
+    var poller = ScriptedPoller{ .revents = posix.POLL.IN };
     var read = InterruptingRead{ .cancel_flag = &cancel_flag };
     var buf: [1]u8 = undefined;
 
@@ -3787,14 +3849,14 @@ test "web_fetch interrupted socket read rechecks cancellation before retry" {
 }
 
 test "web_fetch deadline reader drains bytes after hangup and then returns eof" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     var fds: [2]std.c.fd_t = undefined;
     if (std.c.pipe(&fds) != 0) return error.PipeFailed;
     defer closeFd(fds[0]);
 
     const payload = "final bytes";
-    const written = try compat.writeFdRaw(fds[1], payload.ptr, payload.len);
-    try std.testing.expectEqual(payload.len, written);
+    const written = std.c.write(fds[1], payload.ptr, payload.len);
+    if (written < 0) return error.PipeWriteFailed;
+    try std.testing.expectEqual(payload.len, @as(usize, @intCast(written)));
     closeFd(fds[1]);
 
     var reader: PlainDeadlineReader = undefined;
@@ -3812,7 +3874,6 @@ test "web_fetch deadline reader drains bytes after hangup and then returns eof" 
 }
 
 test "web_fetch deadline adapters retain invalid descriptor causes" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     var fds: [2]std.c.fd_t = undefined;
     if (std.c.pipe(&fds) != 0) return error.PipeFailed;
     closeFd(fds[0]);
@@ -3838,8 +3899,24 @@ test "web_fetch deadline adapters retain invalid descriptor causes" {
     try std.testing.expectEqual(error.InvalidDescriptor, writer.err.?);
 }
 
+test "web_fetch sockets are close-on-exec and non-blocking from the start" {
+    for ([_]posix.sa_family_t{ posix.AF.INET, posix.AF.INET6 }) |family| {
+        const fd = openSocket(family) catch |err| switch (err) {
+            error.AddressFamilyUnsupported => continue,
+            else => return err,
+        };
+        defer closeFd(fd);
+        const fd_flags = posix.system.fcntl(fd, posix.F.GETFD, @as(usize, 0));
+        try std.testing.expect(fd_flags >= 0);
+        try std.testing.expect(@as(usize, @intCast(fd_flags)) & posix.FD_CLOEXEC != 0);
+        const status = posix.system.fcntl(fd, posix.F.GETFL, @as(usize, 0));
+        try std.testing.expect(status >= 0);
+        const nonblock: usize = @as(usize, 1) << @bitOffsetOf(posix.O, "NONBLOCK");
+        try std.testing.expect(@as(usize, @intCast(status)) & nonblock != 0);
+    }
+}
+
 test "web_fetch closed peer write returns a cause without terminating process" {
-    if (comptime builtin.os.tag == .windows or builtin.os.tag == .wasi) return error.SkipZigTest;
     var sockets: [2]std.c.fd_t = undefined;
     if (std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &sockets) != 0)
         return error.SocketPairFailed;
@@ -3848,7 +3925,7 @@ test "web_fetch closed peer write returns a cause without terminating process" {
         return error.SocketShutdownFailed;
     closeFd(sockets[1]);
 
-    var poller = ScriptedPoller{ .revents = compat.POLL_OUT | compat.POLL_HUP };
+    var poller = ScriptedPoller{ .revents = posix.POLL.OUT | posix.POLL.HUP };
     rawWriteAllWith(
         sockets[0],
         "x",
@@ -3859,4 +3936,137 @@ test "web_fetch closed peer write returns a cause without terminating process" {
         return;
     };
     return error.TestExpectedError;
+}
+
+test "web_fetch response parser reads a response the same however it is split" {
+    try std.testing.fuzz({}, fuzzResponseParser, .{
+        .corpus = &(.{""} ++ @import("fuzz_corpus").http_response.*),
+    });
+}
+
+const fuzz_response_pieces = [_][]const u8{
+    "HTTP/1.1 ",        "HTTP/1.0 ",                  "200",          "301",           "100", " OK", "\r\n", "\r\n\r\n",
+    "Content-Length:",  "Transfer-Encoding: chunked", "Location: /a", "Content-Type:", " ",   "0",   "5",    "a",
+    "ffffffffffffffff", ";x=1",                       ";q=\"v\"",     "hello",         "\n",  ":",   "gzip", ",",
+};
+
+const fuzz_statuses = [_]struct { code: u16, text: []const u8 }{
+    .{ .code = 200, .text = "OK" },    .{ .code = 201, .text = "Created" },   .{ .code = 301, .text = "Moved Permanently" },
+    .{ .code = 302, .text = "Found" }, .{ .code = 404, .text = "Not Found" }, .{ .code = 500, .text = "" },
+};
+
+/// Appends a well-formed response and returns its body.
+fn appendFuzzResponse(alloc: Allocator, smith: *std.testing.Smith, wire: *std.ArrayList(u8), body: *std.ArrayList(u8)) !u16 {
+    for (0..smith.valueRangeAtMost(u8, 0, 2)) |_| try wire.appendSlice(alloc, "HTTP/1.1 100 Continue\r\n\r\n");
+    const status = fuzz_statuses[smith.index(fuzz_statuses.len)];
+    try wire.print(alloc, "HTTP/1.1 {d} {s}\r\n", .{ status.code, status.text });
+    if (smith.value(bool)) try wire.appendSlice(alloc, "Content-Type: text/plain; charset=utf-8\r\n");
+    if (status.code == 301 or status.code == 302) try wire.appendSlice(alloc, "Location: /next?q=1\r\n");
+    if (smith.value(bool)) try wire.appendSlice(alloc, "X-Extra:  value with spaces \r\n");
+
+    for (0..smith.valueRangeAtMost(u16, 0, 320)) |_| try body.append(alloc, smith.value(u8));
+    switch (smith.valueRangeAtMost(u8, 0, 2)) {
+        0 => {
+            const name = if (smith.value(bool)) "Content-Length" else "content-length";
+            try wire.print(alloc, "{s}: {d}\r\n\r\n", .{ name, body.items.len });
+            try wire.appendSlice(alloc, body.items);
+        },
+        1 => {
+            try wire.appendSlice(alloc, "Transfer-Encoding: chunked\r\n\r\n");
+            var sent: usize = 0;
+            while (sent < body.items.len) {
+                const size = @min(body.items.len - sent, @as(usize, smith.valueRangeAtMost(u16, 1, 80)));
+                if (smith.value(bool)) try wire.print(alloc, "{X}", .{size}) else try wire.print(alloc, "{x}", .{size});
+                if (smith.valueRangeAtMost(u8, 0, 3) == 0) try wire.appendSlice(alloc, ";ext=\"a b\"");
+                try wire.appendSlice(alloc, "\r\n");
+                try wire.appendSlice(alloc, body.items[sent .. sent + size]);
+                try wire.appendSlice(alloc, "\r\n");
+                sent += size;
+            }
+            try wire.appendSlice(alloc, "0\r\n");
+            if (smith.value(bool)) try wire.appendSlice(alloc, "X-Trailer: ignored\r\n");
+            try wire.appendSlice(alloc, "\r\n");
+        },
+        else => {
+            // Without a length the body runs to the end of the connection.
+            try wire.appendSlice(alloc, "Connection: close\r\n\r\n");
+            try wire.appendSlice(alloc, body.items);
+        },
+    }
+    return status.code;
+}
+
+fn fuzzResponseParser(_: void, smith: *std.testing.Smith) !void {
+    const alloc = std.testing.allocator;
+    var wire: std.ArrayList(u8) = .empty;
+    defer wire.deinit(alloc);
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(alloc);
+    const well_formed = smith.valueRangeAtMost(u8, 0, 3) != 0;
+    var status: u16 = 0;
+    if (well_formed) {
+        status = try appendFuzzResponse(alloc, smith, &wire, &body);
+    } else {
+        for (0..smith.valueRangeAtMost(u8, 0, 24)) |_| {
+            if (smith.valueRangeAtMost(u8, 0, 5) == 0) {
+                try wire.append(alloc, smith.value(u8));
+            } else {
+                try wire.appendSlice(alloc, fuzz_response_pieces[smith.index(fuzz_response_pieces.len)]);
+            }
+        }
+    }
+    const cap = @as(usize, smith.valueRangeAtMost(u16, 0, 400));
+
+    var splits: std.ArrayList(usize) = .empty;
+    defer splits.deinit(alloc);
+    var at: usize = 0;
+    while (at < wire.items.len) {
+        at = @min(wire.items.len, at + @as(usize, smith.valueRangeAtMost(u16, 1, 64)));
+        try splits.append(alloc, at);
+    }
+
+    const whole_splits = [_]usize{wire.items.len};
+    var whole = readFuzzResponse(alloc, wire.items, &whole_splits, cap);
+    defer if (whole) |*response| response.deinit(alloc) else |_| {};
+    var pieces = readFuzzResponse(alloc, wire.items, splits.items, cap);
+    defer if (pieces) |*response| response.deinit(alloc) else |_| {};
+
+    if (whole) |response| {
+        const other = try pieces;
+        try std.testing.expectEqual(response.status, other.status);
+        try std.testing.expectEqualStrings(response.body, other.body);
+        try expectEqualOptionalStrings(response.location, other.location);
+        try expectEqualOptionalStrings(response.content_type, other.content_type);
+        try expectEqualOptionalStrings(response.content_encoding, other.content_encoding);
+        try std.testing.expect(response.body.len <= cap);
+        if (well_formed) {
+            try std.testing.expectEqual(status, @backingInt(response.status));
+            try std.testing.expectEqualStrings(body.items, response.body);
+        }
+    } else |err| {
+        try std.testing.expectError(err, pieces);
+        if (well_formed) {
+            try std.testing.expect(body.items.len > cap);
+            try std.testing.expectEqual(error.BodyTooLarge, err);
+        }
+    }
+}
+
+fn readFuzzResponse(alloc: Allocator, wire: []const u8, splits: []const usize, cap: usize) anyerror!ConnectorResponse {
+    const calls = try alloc.alloc(std.testing.Reader.Call, splits.len);
+    defer alloc.free(calls);
+    var start: usize = 0;
+    for (splits, calls) |end, *call| {
+        call.* = .{ .buffer = wire[start..end] };
+        start = end;
+    }
+    var buffer: [64]u8 = undefined;
+    var reader: std.testing.Reader = .init(&buffer, calls);
+    var failure_stage: FailureStage = .response_head;
+    return readResponse(alloc, &reader.interface, cap, .{}, &failure_stage);
+}
+
+fn expectEqualOptionalStrings(expected: ?[]const u8, actual: ?[]const u8) !void {
+    if (expected) |value| return std.testing.expectEqualStrings(value, actual orelse return error.TestExpectedEqual);
+    try std.testing.expect(actual == null);
 }

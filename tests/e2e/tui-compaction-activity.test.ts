@@ -1,24 +1,66 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { traceReportNames, waitForNewTraceReport } from "./trace-report";
+import { logLines, onlySessionId, savedText, sessionDir } from "./saved-sessions";
+import { bearer, rotateFxLogin, startFakeIssuer, writeFxLogin } from "./fx-login-fakes";
 
 // The shared tmux helper imports eval helpers; do not load repository dotenv files.
 process.env.FX_E2E_DISABLE_DOTENV = "1";
 const {
-  FAKE_GATEWAY_MODEL, TmuxSession, fakeGatewayFinalText,
-  heldFakeGatewayFinalText, startDynamicFakeGateway, hasEmptyComposer,
-  tmuxAvailable,
+  FAKE_GATEWAY_MODEL, TmuxSession, fakeGatewayFinalText, fakeGatewayToolCall,
+  fakeShellRun, heldFakeGatewayFinalText, startDynamicFakeGateway,
+  hasEmptyComposer, tmuxAvailable,
+  turnSettled,
 } = await import("./tmux-helpers");
+const { HAS_API_KEY } = await import("../evals/eval-helpers");
 
 const binary = resolve(import.meta.dir, "../../zig-out/bin/fx");
 const HEAD = "HISTORY_HEAD_29b7";
 const TAIL = "HISTORY_TAIL_16d3";
-const HANDOFF = `INTERNAL_HANDOFF_4e12: preserve ${HEAD} and ${TAIL}; follow the latest user request.`;
+// A fact entry, which the compacted conversation keeps whatever the turn
+// numbers.
+const HANDOFF = `Facts:\nF1: INTERNAL_HANDOFF_4e12: preserve ${HEAD} and ${TAIL}; follow the latest user request.`;
 const FOLLOWUP = "FOLLOWUP_OK_732c";
 const REOPEN = "REOPEN_OK_492a";
-const ACTIVITY = /Compacting \((?:\d+h)?(?:\d+m)?\d+s\)/;
-const COMPACTION_OUTPUT = /Compacting|compaction|Context compacted|No context to compact|Your existing context was kept|Synthetic summary rejection|INTERNAL_HANDOFF_4e12/i;
+const ACTIVITY = /Compacting \d+% \((?:\d+h)?(?:\d+m)?\d+s\)/;
+// The share of the summary written, then the compaction row's own clock.
+const COMPACTION_CLOCK = /Compacting (\d+)% \(((?:\d+h)?(?:\d+m)?\d+s)\)/;
+const TURN_CLOCK = /Thinking \(((?:\d+h)?(?:\d+m)?\d+s)\)/;
+function clockSeconds(clock: string): number {
+  const [, hours, minutes, seconds] = /^(?:(\d+)h)?(?:(\d+)m)?(\d+)s$/.exec(clock)!;
+  return Number(hours ?? 0) * 3600 + Number(minutes ?? 0) * 60 + Number(seconds);
+}
+// The summary line a finished turn leaves after it, such as `  12s (↑34 ↓433)`.
+const TURN_SUMMARY_LINE = /^  (\d+s|\d+m \d+s|\d+h \d{2}m)(?: \(↑[^\n]*\))?$/m;
+/// The seconds on the summary line of the turn whose prompt holds `prompt`,
+/// or null before that turn has finished.
+function turnSummarySeconds(pane: string, prompt: string): number | null {
+  const at = pane.lastIndexOf(prompt);
+  if (at < 0) return null;
+  const line = TURN_SUMMARY_LINE.exec(pane.slice(at));
+  if (!line) return null;
+  const [, hours, minutes, seconds] = /^(?:(\d+)h)?(?: ?(\d+)m)?(?: ?(\d+)s)?$/.exec(line[1]!)!;
+  return Number(hours ?? 0) * 3600 + Number(minutes ?? 0) * 60 + Number(seconds ?? 0);
+}
+const COMPACTION_OUTPUT = /Compacting|compaction|Context compacted|No context to compact|Synthetic summary rejection|INTERNAL_HANDOFF_4e12/i;
+// The line a successful compaction leaves in the transcript, with the time
+// its row showed last.
+const COMPACTED_LINE = /Context compacted \(((?:\d+h)?(?:\d+m)?\d+s)\)/g;
+function compactedSeconds(text: string): number[] {
+  return [...text.matchAll(COMPACTED_LINE)].map((match) => clockSeconds(match[1]!));
+}
+function withoutCompactedLines(text: string): string {
+  return text.replace(COMPACTED_LINE, "");
+}
+// Ctrl+O gives each compaction's model call its own line, as for every call;
+// nothing else there may speak of compaction.
+const COMPACTION_CALL_LINE = /^  (?:[A-Z][a-z]{2} \d{1,2} )?\d{2}:\d{2}:\d{2} · [^\n]* \(compaction\)$/gm;
+function withoutCompactionCallLines(full: string): string {
+  return full.replace(COMPACTION_CALL_LINE, "");
+}
 
 type Trigger = "manual" | "auto" | "overflow" | "ordinary";
 type Outcome = "success" | "cancel" | "empty" | "provider-error";
@@ -27,9 +69,16 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+/// A session log's conversation: what a close or a reopen leaves as it was,
+/// since the store adds only its own `closed` and `snapshot` lines then.
+function conversationLines(text: string): string[] {
+  return text.split("\n").filter(Boolean).filter((line) => !["closed", "snapshot"].includes(JSON.parse(line).kind));
+}
+
+/// The compactions a session log holds.
 function checkpoints(bytes: Buffer): number {
   return bytes.toString().trim().split("\n").filter(Boolean)
-    .map((line) => JSON.parse(line)).filter((frame) => frame.event?.context_checkpoint).length;
+    .map((line) => JSON.parse(line)).filter((line) => line.kind === "compacted").length;
 }
 
 async function until(predicate: () => boolean, label: string, timeout = 20_000) {
@@ -40,13 +89,14 @@ async function until(predicate: () => boolean, label: string, timeout = 20_000) 
   }
 }
 
-async function fixture(trigger: Trigger, outcome: Outcome = "success", longResume = false) {
+async function fixture(trigger: Trigger, outcome: Outcome = "success", longResume = false, overflowDelayMs = 0) {
   // Ctrl+O includes the recording path; keep it free of forbidden notice words.
   const root = mkdtempSync(join(tmpdir(), "fx-activity-"));
   const home = join(root, "home");
   const workspace = join(root, "workspace");
   mkdirSync(join(home, ".fx"), { recursive: true });
   mkdirSync(workspace);
+  writeFileSync(join(workspace, "seed-notes.txt"), "seed notes\n");
   writeFileSync(join(home, ".fx/settings.json"), JSON.stringify({
     model: FAKE_GATEWAY_MODEL, auto_upgrade: false, startup_scrollback: false,
   }));
@@ -74,21 +124,26 @@ async function fixture(trigger: Trigger, outcome: Outcome = "success", longResum
     if (summary) {
       summaries++;
       if (phase === "attempt" && outcome === "provider-error") {
-        return Response.json({ error: { message: "Synthetic summary rejection" } }, { status: 400 });
+        return Response.json({ error: { message: "Synthetic summary rejection for Bearer abcdef0123456789xyz" } }, { status: 400 });
       }
       if (phase === "attempt" && summaries === 1) return summaryHold.response;
       // Each chunk/retry needs a fresh Response, not a consumed held body.
       return fakeGatewayFinalText(phase === "attempt" && outcome === "empty" ? "" : HANDOFF);
     }
+    // Each seed turn reads a note before replying, so compaction has work to
+    // summarize. That extra request is not counted as ordinary.
+    const seedRead = `seed-read-${ordinary + 1}`;
+    if (phase === "seed" && !raw.includes(`"${seedRead}"`)) return fakeGatewayToolCall(seedRead, "read_file", { path: "seed-notes.txt" });
     ordinary++;
     if (phase === "seed") return fakeGatewayFinalText(seedReply(ordinary));
     if (phase === "attempt") {
       if (trigger === "overflow" && !overflowSent) {
         overflowSent = true;
-        return Response.json({ error: {
+        const overflow = Response.json({ error: {
           type: "invalid_request_error", code: "context_length_exceeded",
           message: "This model's maximum context length is 128000 tokens. The request exceeds the context window.",
         } }, { status: 400 });
+        return overflowDelayMs > 0 ? Bun.sleep(overflowDelayMs).then(() => overflow) : overflow;
       }
       return ordinaryHold.response;
     }
@@ -97,11 +152,11 @@ async function fixture(trigger: Trigger, outcome: Outcome = "success", longResum
   const env = {
     PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: root,
     TERM: "xterm-256color", AI_GATEWAY_API_KEY: "synthetic-compaction-key",
-    FX_DISABLE_KEYCHAIN: "1", FX_E2E_DISABLE_DOTENV: "1", FX_SKIP_ONBOARDING: "1",
+    FX_DISABLE_KEYCHAIN: "1", FX_E2E_DISABLE_DOTENV: "1", FX_TEST_SKIP_ONBOARDING: "1",
     FX_SOUND: "0", FX_AUTO_UPGRADE: "0", FX_MODEL: FAKE_GATEWAY_MODEL,
     FX_GATEWAY_BASE_URL: gateway.baseUrl, FX_GATEWAY_CHAT_URL: gateway.chatUrl,
-    FX_E2E_GATEWAY_CHAT_URL: gateway.chatUrl,
-    FX_E2E_GATEWAY_MODELS_URL: `${gateway.baseUrl}/coding-agent/v1/models`,
+    FX_TEST_GATEWAY_CHAT_URL: gateway.chatUrl,
+    FX_TEST_GATEWAY_MODELS_URL: `${gateway.baseUrl}/coding-agent/v1/models`,
   };
   let sessionId = "";
   let eventsPath = "";
@@ -109,17 +164,17 @@ async function fixture(trigger: Trigger, outcome: Outcome = "success", longResum
   let launchIndex = 0;
   const stderrPaths: string[] = [];
   const tapes: string[] = [];
-  async function cli(args: string[]) {
+  async function cli(args: string[], expectedStderr = "") {
     const child = Bun.spawn([binary, ...args], { cwd: workspace, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const timer = setTimeout(() => child.kill(), 30_000);
     try {
       const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
       expect(code).toBe(0);
-      expect(stderr).toBe("");
+      expect(stderr).toBe(expectedStderr);
       return JSON.parse(stdout);
     } finally { clearTimeout(timer); }
   }
-  async function launch(withoutCredential = false) {
+  async function launch(withoutCredential = false, withTraceLog = true) {
     const tape = join(root, `terminal-${++launchIndex}.fxtape`);
     const stderr = join(root, `terminal-${launchIndex}.stderr`);
     tapes.push(tape);
@@ -129,6 +184,10 @@ async function fixture(trigger: Trigger, outcome: Outcome = "success", longResum
       FX_TRACE_SCOPES: "input,worker,session,scroll,agent,gateway,compaction",
     };
     if (withoutCredential) delete terminalEnv.AI_GATEWAY_API_KEY;
+    if (!withTraceLog) {
+      delete terminalEnv.FX_TRACE_LOG;
+      delete terminalEnv.FX_TRACE_SCOPES;
+    }
     // Do not inherit provider overrides, credentials, shell startup or dotenv state.
     const command = `/usr/bin/env -i ${Object.entries(terminalEnv).map(([key, value]) => shellQuote(`${key}=${value}`)).join(" ")} ${shellQuote(binary)} --resume ${shellQuote(sessionId)}`;
     terminal = await TmuxSession.create({
@@ -187,17 +246,18 @@ async function fixture(trigger: Trigger, outcome: Outcome = "success", longResum
   }
   try {
     for (let turn = 1; turn <= seedTurns; turn++) {
-      const reply = await cli(["ask", "--json", "--auto", ...(sessionId ? ["--resume", sessionId] : []), `Seed ordinary historical turn ${turn}.`]);
+      const reply = await cli(["ask", "--json", "--auto", ...(sessionId ? ["--resume", sessionId] : []), `Seed ordinary historical turn ${turn}.`], "Reading seed-notes.txt\n");
       if (sessionId) expect(reply.session_id).toBe(sessionId);
       else sessionId = reply.session_id;
       expect(sessionId).toBeTruthy();
       expect(ordinary).toBe(turn);
       expect(summaries).toBe(0);
     }
-    eventsPath = join(home, ".fx/sessions", sessionId, "events.jsonl");
+    eventsPath = join(sessionDir(home, sessionId), "log.jsonl");
     initial = readFileSync(eventsPath);
-    expect(initial.toString()).toContain(HEAD);
-    expect(initial.toString()).toContain(TAIL);
+    // A large read's body is one of the session's blobs (D44).
+    expect(savedText(home, sessionId)).toContain(HEAD);
+    expect(savedText(home, sessionId)).toContain(TAIL);
     expect(checkpoints(initial)).toBe(0);
     expect(summaries).toBe(0);
     expect(ordinary).toBe(seedTurns);
@@ -213,17 +273,22 @@ async function fixture(trigger: Trigger, outcome: Outcome = "success", longResum
   } catch (error) { await cleanup(false); throw error; }
 }
 
-async function assertSilent(terminal: InstanceType<typeof TmuxSession>, root: string, label: string) {
+/// Compaction leaves nothing in the transcript but one `Context compacted`
+/// line for each compaction that succeeded on this screen.
+async function assertCompactionQuiet(terminal: InstanceType<typeof TmuxSession>, root: string, label: string, compacted = 0) {
   const inline = await terminal.captureFullScrollbackEscapes();
   writeFileSync(join(root, `${label}.scrollback.ansi`), inline);
   expect(inline.length).toBeGreaterThan(0);
-  expect(inline).not.toMatch(COMPACTION_OUTPUT);
+  expect(compactedSeconds(inline)).toHaveLength(compacted);
+  expect(withoutCompactedLines(inline)).not.toMatch(COMPACTION_OUTPUT);
   await terminal.sendKeys("C-o");
-  await terminal.waitForText("full detail", 5000);
+  await terminal.waitForText("esc close · pgup/pgdn scroll", 5000);
   await terminal.sendKeys("End");
-  const full = await terminal.waitForPane((pane) => pane.includes("full detail"), 5000);
+  const full = await terminal.waitForPane((pane) => pane.includes("esc close · pgup/pgdn scroll"), 5000);
   writeFileSync(join(root, `${label}.full-transcript.txt`), full);
-  expect(full).not.toMatch(COMPACTION_OUTPUT);
+  // The full transcript shows one page, which may not reach the line.
+  expect(compactedSeconds(full).length).toBeLessThanOrEqual(compacted);
+  expect(withoutCompactedLines(withoutCompactionCallLines(full))).not.toMatch(COMPACTION_OUTPUT);
   await terminal.sendKeys("C-o");
   await terminal.waitForComposer(5000);
 }
@@ -236,7 +301,7 @@ async function assertLive(terminal: InstanceType<typeof TmuxSession>) {
     const rows = pane.split("\n").filter((line) => ACTIVITY.test(line));
     if (rows.length === 0) return false;
     expect(rows).toHaveLength(1);
-    expect(rows[0]).not.toMatch(/[↑↓]|tokens|chunk|%/i);
+    expect(rows[0]).not.toMatch(/[↑↓]|tokens|chunk/i);
     markers.add(rows[0].includes("•"));
     return markers.size === 2 && !rows[0].includes(clock);
   }, 5000);
@@ -258,7 +323,7 @@ describe.skipIf(!tmuxAvailable())("tui: compaction activity", () => {
         expect(f.counts().ordinary).toBe(f.seedTurns + (trigger === "overflow" ? 1 : 0));
         if (trigger === "manual") {
           await terminal.sendKeys("C-o");
-          await terminal.waitForText("full detail", 5000);
+          await terminal.waitForText("esc close · pgup/pgdn scroll", 5000);
           expect(await terminal.capturePane()).not.toMatch(COMPACTION_OUTPUT);
           await terminal.sendKeys("C-o");
           await terminal.waitForText(ACTIVITY, 5000);
@@ -269,9 +334,11 @@ describe.skipIf(!tmuxAvailable())("tui: compaction activity", () => {
         f.summaryHold.release(HANDOFF);
         await until(() => f.durable() > 0, "acknowledged checkpoint");
         if (trigger === "manual") {
-          await terminal.waitForPane((pane) => !ACTIVITY.test(pane) && hasEmptyComposer(pane), 10_000);
+          await terminal.waitForPane((pane) => !ACTIVITY.test(pane) && hasEmptyComposer(pane) && compactedSeconds(pane).length === 1, 10_000);
           expect(f.counts().ordinary).toBe(f.seedTurns);
-          expect(f.counts().summaries).toBeGreaterThan(1);
+          // The reply holds only facts, so fx asks once more for the notes
+          // of the turn that did work.
+          expect(f.counts().summaries).toBe(2);
         } else {
           await until(() => f.counts().ordinary === f.seedTurns + (trigger === "overflow" ? 2 : 1), "ordinary request after compaction");
           const pane = await terminal.waitForText(/Thinking \(/, 10_000);
@@ -279,17 +346,17 @@ describe.skipIf(!tmuxAvailable())("tui: compaction activity", () => {
           expect(f.lastRequest()).toContain("INTERNAL_HANDOFF_4e12");
           f.ordinaryHold.release("CURRENT_TURN_OK_f713");
           await f.waitForResumeHandoff();
-          await terminal.waitForPane((pane) => pane.includes("CURRENT_TURN_OK_f713") && hasEmptyComposer(pane), 10_000);
+          await terminal.waitForPane((pane) => pane.includes("CURRENT_TURN_OK_f713") && hasEmptyComposer(pane) && turnSettled(pane), 10_000);
         }
         expect(f.counts().overflowSent).toBe(trigger === "overflow");
         expect(f.durable()).toBe(1);
         const before = f.counts();
         f.phase("followup");
         await terminal.sendText("Follow the latest request.");
-        await terminal.waitForPane((pane) => pane.includes(FOLLOWUP) && hasEmptyComposer(pane), 10_000);
+        await terminal.waitForPane((pane) => pane.includes(FOLLOWUP) && hasEmptyComposer(pane) && turnSettled(pane), 10_000);
         expect(f.counts()).toEqual({ ...before, ordinary: before.ordinary + 1 });
         expect(f.lastRequest()).toContain("INTERNAL_HANDOFF_4e12");
-        await assertSilent(terminal, f.root, "completed");
+        await assertCompactionQuiet(terminal, f.root, "completed", 1);
         await f.close();
         f.phase("reopen");
         const reopened = await f.launch();
@@ -299,7 +366,8 @@ describe.skipIf(!tmuxAvailable())("tui: compaction activity", () => {
         expect(f.counts()).toEqual({ ...before, ordinary: before.ordinary + 2 });
         expect(f.durable()).toBe(1);
         expect(f.lastRequest()).toContain("INTERNAL_HANDOFF_4e12");
-        await assertSilent(reopened, f.root, "reopened");
+        // The line is not saved, so the reopened session does not show it.
+        await assertCompactionQuiet(reopened, f.root, "reopened");
         await f.close();
         for (const tape of f.tapes) {
           const replay = await f.cli(["replay", tape, "--json"]);
@@ -310,6 +378,144 @@ describe.skipIf(!tmuxAvailable())("tui: compaction activity", () => {
       } finally { await f.cleanup(passed); }
     }, 120_000);
   }
+
+  test("manual: the row moves while the model reads, then counts the summary as it is written", async () => {
+    const f = await fixture("manual", "success");
+    let passed = false;
+    try {
+      const terminal = await f.launch();
+      await terminal.sendText("/compact");
+      await until(() => f.counts().summaries === 1, "first summary request");
+      const seen: number[] = [];
+      const record = (pane: string) => {
+        const rows = pane.split("\n").filter((line) => COMPACTION_CLOCK.test(line));
+        if (rows.length === 0) return null;
+        expect(rows).toHaveLength(1);
+        const value = Number(COMPACTION_CLOCK.exec(rows[0]!)![1]);
+        seen.push(value);
+        return value;
+      };
+      // The reply is held, so nothing of the summary has arrived. The row
+      // moves all the same: the request earns a share of the row for its wait.
+      await terminal.waitForPane((pane) => (record(pane) ?? 0) >= 2, 15_000);
+      const waited = seen.at(-1)!;
+      // A wait earns less than half of the row.
+      expect(waited).toBeLessThan(50);
+      // Two of the five sections arrive; the rest is held. They are a third
+      // of the notes, far more than a wait of this length can earn.
+      f.summaryHold.send("Rules:\nnone\n\nDecisions:\nnone\n\n");
+      const counted = await terminal.waitForPane((pane) => (record(pane) ?? 0) >= waited + 20, 10_000);
+      const count = seen.at(-1)!;
+      expect(count).toBeLessThan(100);
+      // Once its notes arrive, only notes move the row: its clock runs on
+      // for three seconds and the count holds.
+      const since = clockSeconds(COMPACTION_CLOCK.exec(counted)![2]!);
+      await terminal.waitForPane((pane) => {
+        const row = COMPACTION_CLOCK.exec(pane);
+        if (row === null) return false;
+        expect(record(pane)).toBe(count);
+        return clockSeconds(row[2]!) >= since + 3;
+      }, 15_000);
+      f.summaryHold.release(HANDOFF);
+      await until(() => f.durable() > 0, "acknowledged checkpoint");
+      await terminal.waitForPane((pane) => {
+        record(pane);
+        return !ACTIVITY.test(pane) && hasEmptyComposer(pane) && compactedSeconds(pane).length === 1;
+      }, 10_000);
+      // The percentage only goes up.
+      for (let i = 1; i < seen.length; i++) expect(seen[i]!).toBeGreaterThanOrEqual(seen[i - 1]!);
+      expect(seen.some((value) => value > 0 && value < 100)).toBe(true);
+      await f.close();
+      passed = true;
+    } finally { await f.cleanup(passed); }
+  }, 120_000);
+
+  test("manual: a summary stream that breaks midway keeps its count while another model finishes", async () => {
+    const f = await fixture("manual", "success");
+    let passed = false;
+    try {
+      const terminal = await f.launch();
+      await terminal.sendText("/compact");
+      await until(() => f.counts().summaries === 1, "first summary request");
+      const seen: number[] = [];
+      const record = (pane: string) => {
+        const row = COMPACTION_CLOCK.exec(pane);
+        if (row) seen.push(Number(row[1]));
+        return row ? Number(row[1]) : null;
+      };
+      // The row is up while the reply is held.
+      await terminal.waitForPane((pane) => record(pane) !== null, 10_000);
+      f.summaryHold.send("Rules:\nnone\n\nDecisions:\nnone\n\n");
+      // The two sections are counted: a wait this short earns far less.
+      await terminal.waitForPane((pane) => (record(pane) ?? 0) >= 20, 10_000);
+      const before = seen.at(-1)!;
+      // The stream ends before the reply is finished; fx asks another model.
+      f.summaryHold.dispose();
+      await until(() => f.counts().summaries >= 2, "a second summary request");
+      await until(() => f.durable() > 0, "acknowledged checkpoint");
+      await terminal.waitForPane((pane) => {
+        record(pane);
+        return !ACTIVITY.test(pane) && hasEmptyComposer(pane) && compactedSeconds(pane).length === 1;
+      }, 10_000);
+      for (let i = 1; i < seen.length; i++) expect(seen[i]!).toBeGreaterThanOrEqual(seen[i - 1]!);
+      expect(Math.min(...seen.slice(seen.indexOf(before)))).toBeGreaterThanOrEqual(before);
+      await f.close();
+      passed = true;
+    } finally { await f.cleanup(passed); }
+  }, 120_000);
+
+  test("overflow: compaction counts its own time from zero with its count, and the turn clock goes on from where it stopped", async () => {
+    // The turn's first request answers with the overflow only after 3 s, so
+    // the turn clock is past zero when compaction starts.
+    const f = await fixture("overflow", "success", false, 3000);
+    let passed = false;
+    try {
+      const terminal = await f.launch();
+      await terminal.sendText("Continue the current turn.");
+      let before = -1;
+      const started = await terminal.waitForPane((pane) => {
+        const turn = TURN_CLOCK.exec(pane);
+        if (turn) before = Math.max(before, clockSeconds(turn[1]!));
+        return COMPACTION_CLOCK.test(pane);
+      }, 15_000);
+      expect(before).toBeGreaterThanOrEqual(2);
+      expect(clockSeconds(COMPACTION_CLOCK.exec(started)![2]!)).toBeLessThanOrEqual(1);
+      // The summary is held, so the row's count stays below 100% while its
+      // own clock runs well past what the turn showed.
+      let most = 0;
+      await terminal.waitForPane((pane) => {
+        const row = COMPACTION_CLOCK.exec(pane);
+        if (row) most = Math.max(most, clockSeconds(row[2]!));
+        return row !== null && Number(row[1]) < 100 && clockSeconds(row[2]!) >= 6;
+      }, 15_000);
+      f.summaryHold.release(HANDOFF);
+      await until(() => f.durable() > 0, "acknowledged checkpoint");
+      const resumed = await terminal.waitForText(TURN_CLOCK, 10_000);
+      expect(resumed).not.toMatch(COMPACTION_CLOCK);
+      // The turn goes on from the second compaction started in, plus at most
+      // the second the release took; the 6 s or more of compaction are not in it.
+      const after = clockSeconds(TURN_CLOCK.exec(resumed)![1]!);
+      expect(after).toBeGreaterThanOrEqual(before);
+      expect(after).toBeLessThanOrEqual(before + 2);
+      f.ordinaryHold.release("CURRENT_TURN_OK_f713");
+      const finished = await terminal.waitForPane((pane) =>
+        pane.includes("CURRENT_TURN_OK_f713") && hasEmptyComposer(pane) && turnSummarySeconds(pane, "Continue the current turn.") !== null, 10_000);
+      // The finished turn's duration leaves out the compaction too: about
+      // what its clock showed, not that plus the 6 s of compaction.
+      const total = turnSummarySeconds(finished, "Continue the current turn.")!;
+      expect(total).toBeGreaterThanOrEqual(after - 1);
+      expect(total).toBeLessThanOrEqual(after + 2);
+      // The compaction leaves one line with the time its row showed last,
+      // plus at most the moments the release and the save took.
+      expect(finished).toContain("✓ Context compacted (");
+      const lines = compactedSeconds(finished);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toBeGreaterThanOrEqual(most);
+      expect(lines[0]).toBeLessThanOrEqual(most + 2);
+      await f.close();
+      passed = true;
+    } finally { await f.cleanup(passed); }
+  }, 90_000);
 
   for (const trigger of ["manual", "auto"] as const) {
     test(`${trigger}: a message submitted during a held compaction waits and runs after with compacted context`, async () => {
@@ -370,7 +576,7 @@ describe.skipIf(!tmuxAvailable())("tui: compaction activity", () => {
       expect(steered[0]).toContain("<user_steering>");
       expect(steered[0]).toContain("INTERNAL_HANDOFF_4e12");
       f.ordinaryHold.release("CURRENT_TURN_OK_OVERFLOW_STEER");
-      await terminal.waitForPane((pane) => pane.includes("CURRENT_TURN_OK_OVERFLOW_STEER") && hasEmptyComposer(pane), 20_000);
+      await terminal.waitForPane((pane) => pane.includes("CURRENT_TURN_OK_OVERFLOW_STEER") && hasEmptyComposer(pane) && turnSettled(pane), 20_000);
       await f.close();
       passed = true;
     } finally { await f.cleanup(passed); }
@@ -397,15 +603,16 @@ describe.skipIf(!tmuxAvailable())("tui: compaction activity", () => {
         await terminal.waitForPane((pane) => !ACTIVITY.test(pane) && pane.includes(feedback) && hasEmptyComposer(pane), 15_000);
         expect(f.durable()).toBe(0);
         expect(f.counts().ordinary).toBe(f.seedTurns);
-        expect(f.counts().summaries).toBe(outcome === "empty" ? 2 : 1);
+        // A failed or empty summary is retried once on the fallback model.
+        expect(f.counts().summaries).toBe(outcome === "cancel" ? 1 : 2);
         const afterFailure = f.counts();
         if (outcome === "cancel") f.summaryHold.dispose();
         await terminal.sendKeys("Escape");
         await terminal.waitForPane((pane) => !/compact/i.test(pane) && hasEmptyComposer(pane), 5000);
-        await assertSilent(terminal, f.root, "failed");
+        await assertCompactionQuiet(terminal, f.root, "failed");
         f.phase("followup");
         await terminal.sendText("Recover with another request.");
-        await terminal.waitForPane((pane) => pane.includes(FOLLOWUP) && hasEmptyComposer(pane), 10_000);
+        await terminal.waitForPane((pane) => pane.includes(FOLLOWUP) && hasEmptyComposer(pane) && turnSettled(pane), 10_000);
         expect(f.counts()).toEqual({ ...afterFailure, ordinary: f.seedTurns + 1 });
         expect(f.lastRequest()).toContain(HEAD);
         expect(f.lastRequest()).toContain(TAIL);
@@ -421,7 +628,7 @@ describe.skipIf(!tmuxAvailable())("tui: compaction activity", () => {
         expect(f.lastRequest()).toContain(TAIL);
         expect(f.lastRequest()).not.toContain("INTERNAL_HANDOFF_4e12");
         expect(f.durable()).toBe(0);
-        await assertSilent(reopened, f.root, "failed-reopen");
+        await assertCompactionQuiet(reopened, f.root, "failed-reopen");
         await f.close();
         passed = true;
       } finally { await f.cleanup(passed); }
@@ -450,10 +657,11 @@ describe.skipIf(!tmuxAvailable())("tui: compaction activity", () => {
         await terminal.waitForPane((pane) => hasEmptyComposer(pane) &&
           !/Compaction cancelled|Compacting|Thinking/.test(pane), 5000);
         const interruptions = () => f.savedEvents().trim().split("\n")
-          .map((line) => JSON.parse(line)).filter((frame) => frame.event?.interrupted);
+          .map((line) => JSON.parse(line)).filter((line) => line.kind === "item" && line.type === "interruption");
         await until(() => interruptions().length === 1, "durable cancellation", 5000);
-        expect(interruptions()[0].event.interrupted.reason).toBe("cancelled");
-        expect(interruptions()[0].event.interrupted.cancellation_origin === "compaction").toBe(trigger === "auto");
+        expect(interruptions()[0].data.reason).toBe("cancelled");
+        // An ordinary cancellation leaves its origin out, which reads as "turn".
+        expect((interruptions()[0].data.cancellation_origin ?? "turn") === "compaction").toBe(trigger === "auto");
         const cancelledCounts = { summaries: trigger === "auto" ? 1 : 0,
           ordinary: f.seedTurns + (trigger === "ordinary" ? 1 : 0), overflowSent: false };
         expect(f.counts()).toEqual(cancelledCounts);
@@ -461,22 +669,24 @@ describe.skipIf(!tmuxAvailable())("tui: compaction activity", () => {
         const cancelledEvents = f.savedEvents();
         await f.close();
         expect(f.counts()).toEqual(cancelledCounts);
-        expect(f.savedEvents()).toBe(cancelledEvents);
+        expect(f.savedEvents().startsWith(cancelledEvents)).toBe(true);
+        expect(conversationLines(f.savedEvents())).toEqual(conversationLines(cancelledEvents));
 
         const reopened = await f.launch();
         await reopened.sendKeys("C-o");
-        await reopened.waitForText("full detail", 5000);
+        await reopened.waitForText("esc close · pgup/pgdn scroll", 5000);
         await reopened.sendKeys("End");
         const full = await reopened.waitForPane((pane) => pane.includes("Cancel this held response."), 5000);
         writeFileSync(join(f.root, "cancellation-reopened.txt"), full);
         expect(full.includes("Cancelled")).toBe(trigger === "ordinary");
-        expect(full).not.toMatch(COMPACTION_OUTPUT);
+        expect(withoutCompactionCallLines(full)).not.toMatch(COMPACTION_OUTPUT);
         await reopened.sendKeys("C-o");
         await reopened.waitForComposer(5000);
         expect(await reopened.captureFullScrollbackEscapes()).not.toMatch(COMPACTION_OUTPUT);
         await f.close();
         expect(f.counts()).toEqual(cancelledCounts);
-        expect(f.savedEvents()).toBe(cancelledEvents);
+        expect(f.savedEvents().startsWith(cancelledEvents)).toBe(true);
+        expect(conversationLines(f.savedEvents())).toEqual(conversationLines(cancelledEvents));
         expect(f.durable()).toBe(0);
         for (const tape of f.tapes) {
           const replay = await f.cli(["replay", tape, "--json"]);
@@ -488,6 +698,54 @@ describe.skipIf(!tmuxAvailable())("tui: compaction activity", () => {
     }, 60_000);
   }
 
+  test("manual failure then success: /trace records compaction decisions and failures without FX_TRACE", async () => {
+    const f = await fixture("manual", "provider-error");
+    let passed = false;
+    try {
+      const terminal = await f.launch(false, false);
+      await terminal.sendText("/compact");
+      await terminal.waitForText("Compaction failed. Try /compact again.", 15_000);
+      expect(f.durable()).toBe(0);
+      f.phase("followup");
+      await terminal.sendText("/compact");
+      await until(() => f.durable() === 1, "checkpoint after recovery compact");
+      await terminal.waitForPane((pane) => !ACTIVITY.test(pane) && hasEmptyComposer(pane), 10_000);
+
+      const before = new Set(traceReportNames(f.root));
+      await terminal.sendText("/trace");
+      const report = await waitForNewTraceReport(f.root, before);
+
+      // No FX_TRACE_LOG was configured, so the opt-in trace log tail is absent
+      // while the always-on compaction records still carry the full story.
+      expect(report.all("trace_log")).toEqual([]);
+      const compaction = report.one("compaction");
+      expect(compaction.failed).toBeGreaterThan(0);
+      const events = report.all("compaction_event");
+      expect(events).toHaveLength(Number(compaction.retained));
+      const names = events.map((event) => event.event);
+      for (const name of ["summary_transport_failed", "transaction_failed", "provider_start", "provider_completed", "committed"]) {
+        expect(names).toContain(name);
+      }
+      // Provider error text is secret-masked before it reaches the report.
+      expect(events.some((event) => String(event.detail ?? "").includes("[redacted]"))).toBe(true);
+      expect(report.text).not.toContain("abcdef0123456789xyz");
+      expect(report.problems("compaction").length).toBeGreaterThan(0);
+      // The failures are also kept apart from the event window, so later
+      // events never push them out of the trace or its problems.
+      const kept = report.all("failed_compaction_event");
+      expect(kept.length).toBeGreaterThan(0);
+      expect(compaction.kept_failures).toBe(kept.length);
+      expect(compaction.session_failures).toBeGreaterThanOrEqual(kept.length);
+      const keptNames = kept.map((event) => event.event);
+      expect(keptNames).toContain("summary_transport_failed");
+      expect(keptNames).toContain("transaction_failed");
+      expect(kept.every((event) => event.failed === true)).toBe(true);
+      expect(report.problems("compaction").map((problem) => problem.event)).toContain("transaction_failed");
+      await f.close();
+      passed = true;
+    } finally { await f.cleanup(passed); }
+  }, 120_000);
+
   test("missing credentials keep compaction feedback local without hiding ordinary auth errors", async () => {
     const f = await fixture("manual");
     let passed = false;
@@ -496,9 +754,9 @@ describe.skipIf(!tmuxAvailable())("tui: compaction activity", () => {
       const authMessage = "fx needs access to Vercel AI Gateway";
       async function authNotices(label: string) {
         await terminal.sendKeys("C-o");
-        await terminal.waitForText("full detail", 5000);
+        await terminal.waitForText("esc close · pgup/pgdn scroll", 5000);
         await terminal.sendKeys("End");
-        const pane = await terminal.waitForPane((text) => text.includes("full detail") && text.includes(authMessage), 5000);
+        const pane = await terminal.waitForPane((text) => text.includes("esc close · pgup/pgdn scroll") && text.includes(authMessage), 5000);
         writeFileSync(join(f.root, `${label}.txt`), pane);
         await terminal.sendKeys("C-o");
         await terminal.waitForComposer(5000);
@@ -536,9 +794,442 @@ describe.skipIf(!tmuxAvailable())("tui: compaction activity", () => {
       f.ordinaryHold.release("ORDINARY_CONTROL_OK_727a");
       await terminal.waitForPane((pane) => pane.includes("ORDINARY_CONTROL_OK_727a") && hasEmptyComposer(pane), 10_000);
       expect(f.counts().ordinary).toBe(2);
-      await assertSilent(terminal, f.root, "control");
+      await assertCompactionQuiet(terminal, f.root, "control");
       await f.close();
       passed = true;
     } finally { await f.cleanup(passed); }
   }, 60_000);
+
+  test("auto: steering sent during a turn stays user text through compaction", async () => {
+    const root = mkdtempSync(join(tmpdir(), "fx-compaction-steering-"));
+    const home = join(root, "home");
+    const workspace = join(root, "workspace");
+    const stderrPath = join(root, "stderr");
+    mkdirSync(join(home, ".fx"), { recursive: true });
+    mkdirSync(workspace);
+    writeFileSync(join(home, ".fx/settings.json"), JSON.stringify({
+      model: FAKE_GATEWAY_MODEL, auto_upgrade: false, startup_scrollback: false,
+    }));
+    for (let n = 1; n <= 30; n++) {
+      writeFileSync(join(workspace, `probe-${n}.txt`), `STEER_PROBE_${n}_8d4 context pressure line\n`.repeat(250));
+    }
+    const task = "STEER_TASK_8d4: read the probe files and report progress.";
+    // Longer than the excerpt compaction used for generated notices.
+    const steering = "STEER_RULE_8d4: prefix every progress line with S1>. " +
+      "Keep all of this correction. ".repeat(80) + "STEER_END_8d4";
+    const ordinaryBodies: string[] = [];
+    const summaryBodies: string[] = [];
+    const gateway = startDynamicFakeGateway((raw) => {
+      const request = JSON.parse(raw);
+      if (request.toolChoice?.type === "none" && request.tools?.length === 0) {
+        summaryBodies.push(raw);
+        return fakeGatewayFinalText("STEER_SUMMARY_8d4: the probe files are being read.");
+      }
+      ordinaryBodies.push(raw);
+      const n = ordinaryBodies.length;
+      if (summaryBodies.length > 0) return fakeGatewayFinalText("STEER_DONE_8d4");
+      if (n === 1) return fakeShellRun("steer-window-8d4", "printf STEER_WINDOW_8d4; sleep 3");
+      if (n <= 31) return fakeGatewayToolCall(`steer-probe-${n - 1}-8d4`, "read_file", { path: `probe-${n - 1}.txt` });
+      return fakeGatewayFinalText("STEER_NOT_COMPACTED_8d4");
+    }, { models: [{ id: FAKE_GATEWAY_MODEL, type: "language", tags: ["tool-use"], context_window: 60000, max_tokens: 4096 }] });
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: root,
+      TERM: "xterm-256color", AI_GATEWAY_API_KEY: "fake-compaction-key",
+      FX_DISABLE_KEYCHAIN: "1", FX_TEST_SKIP_ONBOARDING: "1", FX_E2E_DISABLE_DOTENV: "1",
+      FX_SOUND: "0", FX_AUTO_UPGRADE: "0", FX_PERMISSION_MODE: "full-access",
+      FX_MODEL: FAKE_GATEWAY_MODEL, FX_GATEWAY_BASE_URL: gateway.baseUrl,
+      FX_GATEWAY_CHAT_URL: gateway.chatUrl, FX_TEST_GATEWAY_CHAT_URL: gateway.chatUrl,
+      FX_TEST_GATEWAY_MODELS_URL: `${gateway.baseUrl}/coding-agent/v1/models`,
+    };
+    const command = `/usr/bin/env -i ${Object.entries(env)
+      .map(([key, value]) => shellQuote(`${key}=${value}`)).join(" ")} ${shellQuote(binary)}`;
+    let terminal: InstanceType<typeof TmuxSession> | undefined;
+    let passed = false;
+    try {
+      terminal = await TmuxSession.create({
+        cmd: command, cwd: workspace, env, isolated: true, remainOnExit: true,
+        stderrPath, width: 120, height: 40, startupWaitMs: 0,
+      });
+      await terminal.waitForStableComposer(15_000);
+      await terminal.sendText(task);
+      // The command's row shows its steps in short form while it runs.
+      await terminal.waitForText("Running printf, sleep", 15_000);
+      await terminal.sendText(steering);
+      await until(() => summaryBodies.length === 1, "automatic compaction", 60_000);
+      await terminal.waitForText("STEER_DONE_8d4", 20_000);
+
+      const steered = ordinaryBodies.filter((body) => body.includes("STEER_RULE_8d4"));
+      expect(steered.length).toBeGreaterThan(1);
+      expect(steered[0]).toContain("<user_steering>");
+
+      const source = JSON.parse(summaryBodies[0]!).prompt
+        .filter((message: { role: string }) => message.role === "user")
+        .map((message: { content: { text?: string }[] }) => message.content.map((part) => part.text ?? "").join(""))
+        .join("\n");
+      const at = source.indexOf("STEER_RULE_8d4");
+      expect(at).toBeGreaterThan(-1);
+      // Steering is the user's own message, labeled as added during the turn.
+      const header = source.slice(source.lastIndexOf("[", at), at);
+      expect(header).toBe("[User, added while the assistant worked]\n");
+      expect(source).toContain(steering);
+      // The task stays the live request, so the summarizer sees it only as context.
+      expect(source).toContain(`[Turn in progress]\n[User, this message stays in the conversation after the summary]\n${task}`);
+
+      const log = join(sessionDir(home, onlySessionId(home)), "log.jsonl");
+      await until(() => readFileSync(log, "utf8").includes("\"turn_committed\""), "saved turn", 10_000);
+      const handoff = readFileSync(log, "utf8").trim().split("\n")
+        .map((line) => JSON.parse(line)).find((line) => line.kind === "compacted")?.data.summary ?? "";
+      expect(handoff.startsWith("fx-compactor-v1\n")).toBe(true);
+      const state = JSON.parse(handoff.slice("fx-compactor-v1\n".length));
+      // Only the turn in progress was compacted; its steering is kept exactly.
+      expect(state.turns).toEqual([]);
+      expect(state.open.users).toEqual([steering]);
+      expect(state.tool_count).toBeGreaterThan(0);
+      expect(state.open.first_tool).toBe(1);
+
+      const afterCompaction = ordinaryBodies.at(-1)!;
+      expect(afterCompaction).toContain("<compacted_conversation>");
+      expect(afterCompaction).toContain("STEER_END_8d4");
+      expect(afterCompaction.split("STEER_TASK_8d4").length - 1).toBe(1);
+      expect(readFileSync(stderrPath, "utf8")).toBe("");
+      passed = true;
+    } finally {
+      if (!passed) {
+        writeFileSync(join(root, "failure.json"), JSON.stringify({ ordinary: ordinaryBodies.length, summaries: summaryBodies.length }, null, 2));
+        if (terminal) writeFileSync(join(root, "failure.scrollback.txt"), await terminal.captureFullScrollback());
+        console.error(`compaction steering evidence retained: ${root}`);
+      }
+      await terminal?.kill();
+      gateway.stop();
+      if (passed) rmSync(root, { recursive: true, force: true });
+    }
+  }, 90_000);
+
+  test("manual: Ctrl+O after the turn across a compaction opens without reading the session log", async () => {
+    const root = mkdtempSync(join(tmpdir(), "fx-compaction-ctrlo-"));
+    const home = join(root, "home");
+    const workspace = join(root, "workspace");
+    const stderrPath = join(root, "stderr");
+    const tracePath = join(root, "trace.log");
+    mkdirSync(join(home, ".fx"), { recursive: true });
+    mkdirSync(workspace);
+    writeFileSync(join(home, ".fx/settings.json"), JSON.stringify({
+      model: FAKE_GATEWAY_MODEL, auto_upgrade: false, startup_scrollback: false,
+    }));
+    const answers = [
+      "CTRLO_OLDER_FIRST_5c1",
+      "CTRLO_OLDER_SECOND_5c1",
+      Array.from({ length: 40 }, (_, i) => `CTRLO_OLDER_ROW_${i + 1}_5c1`).join("\n\n"),
+      "CTRLO_AFTER_COMPACTION_5c1",
+    ];
+    let turns = 0;
+    const gateway = startDynamicFakeGateway((raw) => {
+      const request = JSON.parse(raw);
+      if (request.toolChoice?.type === "none" && request.tools?.length === 0) {
+        return fakeGatewayFinalText("Facts:\nF1: CTRLO_SUMMARY_5c1: earlier turns.");
+      }
+      turns += 1;
+      return fakeGatewayFinalText(answers[Math.min(turns, answers.length) - 1]!);
+    });
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: root,
+      TERM: "xterm-256color", AI_GATEWAY_API_KEY: "fake-compaction-key",
+      FX_DISABLE_KEYCHAIN: "1", FX_TEST_SKIP_ONBOARDING: "1", FX_E2E_DISABLE_DOTENV: "1",
+      FX_SOUND: "0", FX_AUTO_UPGRADE: "0", NO_COLOR: "1",
+      FX_MODEL: FAKE_GATEWAY_MODEL, FX_GATEWAY_BASE_URL: gateway.baseUrl,
+      FX_GATEWAY_CHAT_URL: gateway.chatUrl, FX_TEST_GATEWAY_CHAT_URL: gateway.chatUrl,
+      FX_TEST_GATEWAY_MODELS_URL: `${gateway.baseUrl}/coding-agent/v1/models`,
+      FX_TRACE_LOG: tracePath, FX_TRACE_SCOPES: "full_transcript_cache",
+    };
+    const command = `/usr/bin/env -i ${Object.entries(env)
+      .map(([key, value]) => shellQuote(`${key}=${value}`)).join(" ")} ${shellQuote(binary)}`;
+    const trace = () => (existsSync(tracePath) ? readFileSync(tracePath, "utf8") : "");
+    let terminal: InstanceType<typeof TmuxSession> | undefined;
+    let passed = false;
+    try {
+      terminal = await TmuxSession.create({
+        cmd: command, cwd: workspace, env, isolated: true, remainOnExit: true,
+        stderrPath, width: 100, height: 32, startupWaitMs: 0,
+      });
+      await terminal.waitForStableComposer(15_000);
+      for (const [index, answer] of answers.slice(0, 3).entries()) {
+        await terminal.sendText(`Answer ${index + 1}.`);
+        await terminal.waitForPane((pane) => pane.includes(answer.split("\n").at(-1)!) && hasEmptyComposer(pane) && turnSettled(pane), 15_000);
+      }
+      const id = onlySessionId(home);
+      await terminal.sendText("/compact");
+      await until(() => logLines(home, id).some((line) => line.kind === "compacted"), "the compaction");
+      await terminal.waitForPane((pane) => !/Preparing compaction|Compacting/.test(pane) && hasEmptyComposer(pane), 15_000);
+      // The turn across the compaction ends, so the window lets the older
+      // cycle go and Ctrl+O's newest page joins it from the log.
+      await terminal.sendText("One more turn.");
+      await terminal.waitForPane((pane) => pane.includes("CTRLO_AFTER_COMPACTION_5c1") && hasEmptyComposer(pane) && turnSettled(pane), 15_000);
+      // Between turns the cycle is read in the background and kept.
+      await until(() => trace().includes("archive_loaded back=1"), "the background read of the joined cycle", 15_000);
+      const openAt = trace().length;
+      await terminal.sendKeys("C-o");
+      await terminal.waitForText("esc close", 15_000);
+      await terminal.waitForText("CTRLO_OLDER_ROW_40_5c1", 15_000);
+      const atOpen = trace().slice(openAt);
+      await terminal.sendKeys("Escape");
+      await terminal.waitForComposer(15_000);
+      // The open shows the older cycle without reading the log again.
+      expect(atOpen).not.toContain("archive_read_started");
+      expect(atOpen).not.toContain("archive_loaded");
+      expect(readFileSync(stderrPath, "utf8")).toBe("");
+      passed = true;
+    } finally {
+      if (!passed) {
+        writeFileSync(join(root, "failure.trace.log"), trace());
+        if (terminal) writeFileSync(join(root, "failure.scrollback.txt"), await terminal.captureFullScrollback());
+        console.error(`compaction Ctrl+O evidence retained: ${root}`);
+      }
+      await terminal?.kill();
+      gateway.stop();
+      if (passed) rmSync(root, { recursive: true, force: true });
+    }
+  }, 90_000);
+
+  test("manual: a summary the gateway rejects for a login another fx renewed is sent again with the renewed login", async () => {
+    const root = mkdtempSync(join(tmpdir(), "fx-compact-renewed-"));
+    const home = join(root, "home");
+    const workspace = join(root, "workspace");
+    mkdirSync(join(home, ".fx"), { recursive: true });
+    mkdirSync(workspace);
+    writeFileSync(join(workspace, "seed-notes.txt"), "seed notes\n");
+    writeFileSync(join(home, ".fx/settings.json"), JSON.stringify({
+      model: FAKE_GATEWAY_MODEL, auto_upgrade: false, startup_scrollback: false,
+    }));
+    const issuer = startFakeIssuer({ refresh: () => "unexpected-refresh" });
+    writeFxLogin(home, issuer.issuerUrl, "launch-token");
+    const summaryTokens: string[] = [];
+    // Older turns outside the kept suffix, so /compact has work to do.
+    const seedTurns = 3;
+    let seeded = 0;
+    const gateway = startDynamicFakeGateway((raw) => {
+      const request = JSON.parse(raw);
+      if (request.toolChoice?.type === "none" && request.tools?.length === 0) {
+        // The gateway records each request before it answers.
+        const token = bearer(gateway.requests.at(-1)!.headers);
+        summaryTokens.push(token);
+        if (token === "launch-token") {
+          // Another fx renewed the shared login after /compact read it.
+          rotateFxLogin(home, "rotated-token");
+          return Response.json({ error: { message: "token expired" } }, { status: 401 });
+        }
+        return fakeGatewayFinalText(HANDOFF);
+      }
+      if (seeded < seedTurns) {
+        const seedRead = `seed-read-${seeded + 1}`;
+        if (!raw.includes(`"${seedRead}"`)) return fakeGatewayToolCall(seedRead, "read_file", { path: "seed-notes.txt" });
+        seeded++;
+        const head = seeded === 1 ? HEAD : `HISTORY_MIDDLE_${seeded}`;
+        return fakeGatewayFinalText(`${head}\n${"history alpha beta gamma delta sample line\n".repeat(400)}SEED_DONE_${seeded}${seeded === seedTurns ? `\n${TAIL}` : ""}`);
+      }
+      return fakeGatewayFinalText(FOLLOWUP);
+    }, { models: [{ id: FAKE_GATEWAY_MODEL, type: "language", tags: ["tool-use"], context_window: 128000, max_tokens: 8192 }] });
+    let terminal: InstanceType<typeof TmuxSession> | undefined;
+    let passed = false;
+    try {
+      terminal = await TmuxSession.create({
+        cmd: binary,
+        cwd: workspace,
+        isolated: true,
+        env: {
+          HOME: home, TMPDIR: root, FX_DISABLE_KEYCHAIN: "1", FX_E2E_DISABLE_DOTENV: "1",
+          FX_TEST_SKIP_ONBOARDING: "1", FX_SOUND: "0", FX_AUTO_UPGRADE: "0", FX_MODEL: FAKE_GATEWAY_MODEL,
+          FX_GATEWAY_BASE_URL: gateway.baseUrl, FX_GATEWAY_CHAT_URL: gateway.chatUrl,
+          FX_TEST_GATEWAY_CHAT_URL: gateway.chatUrl,
+          FX_TEST_GATEWAY_MODELS_URL: `${gateway.baseUrl}/coding-agent/v1/models`,
+          FX_TEST_OAUTH_ISSUER_URL: issuer.issuerUrl, FX_OAUTH_CLIENT_ID: "test-client", FX_NO_OPEN_BROWSER: "1",
+        },
+      });
+      await terminal.waitForStableComposer(20_000);
+      for (let turn = 1; turn <= seedTurns; turn++) {
+        await terminal.sendText(`Read the seed notes, part ${turn}.`);
+        await terminal.waitForPane((pane) => pane.includes(`SEED_DONE_${turn}`) && hasEmptyComposer(pane) && turnSettled(pane), 20_000);
+      }
+      await terminal.sendText("/compact");
+      await until(() => summaryTokens.length >= 2, "the renewed summary request");
+      await terminal.waitForPane((pane) => !ACTIVITY.test(pane) && hasEmptyComposer(pane), 15_000);
+      // One refused summary request, then every request with the renewed login.
+      expect(summaryTokens[0]).toBe("launch-token");
+      expect(summaryTokens.slice(1).length).toBeGreaterThan(0);
+      expect(summaryTokens.slice(1).every((token) => token === "rotated-token")).toBe(true);
+      expect(issuer.refreshes).toHaveLength(0);
+      expect(await terminal.capturePane()).not.toContain("Compaction failed");
+      // The next request carries the compacted context.
+      await terminal.sendText("Follow the latest request.");
+      await terminal.waitForPane((pane) => pane.includes(FOLLOWUP) && hasEmptyComposer(pane), 15_000);
+      expect(gateway.requests.at(-1)!.body).toContain("INTERNAL_HANDOFF_4e12");
+      passed = true;
+    } finally {
+      await terminal?.kill();
+      gateway.stop();
+      issuer.stop();
+      if (passed) rmSync(root, { recursive: true, force: true });
+    }
+  }, 90_000);
+});
+
+// A real model writes the summary of an automatic compaction that starts in
+// the middle of a turn. Opt in with FX_E2E_REAL_API=1 and an AI Gateway
+// credential; FX_COMPACTION_LIVE_MODEL picks another model.
+const LIVE_MODEL = process.env.FX_COMPACTION_LIVE_MODEL ?? "anthropic/claude-haiku-4.5";
+const LIVE = process.env.FX_E2E_REAL_API === "1" && HAS_API_KEY;
+// The turn row names its phase: thinking, running a tool, or generating.
+const LIVE_TURN_CLOCK = /(?:Thinking|Running|Generating) \(((?:\d+h)?(?:\d+m)?\d+s)\)/;
+const LIVE_PROMPT = "Use read_file to read part1.txt, then part2.txt, then part3.txt, one file per step. Then reply with the single word DONE.";
+
+describe.skipIf(!tmuxAvailable() || !LIVE)("tui: compaction activity with a live model", () => {
+  test("live: compaction in the middle of a turn counts from zero with its count, and the turn clock goes on from where it stopped", async () => {
+    const root = mkdtempSync(join(tmpdir(), "fx-live-compaction-"));
+    const home = join(root, "home");
+    const workspace = join(root, "workspace");
+    mkdirSync(join(home, ".fx"), { recursive: true });
+    mkdirSync(workspace);
+    // The earlier turn holds about 5k tokens and each part about 6k, so the
+    // turn's first request stays under 10% of the model's usable input and a
+    // later request in the same turn crosses it.
+    const body = (tag: string, lines: number) => Array.from({ length: lines }, (_, line) =>
+      `${tag} ${line}: notes on the river survey, gauge readings, and weather by the bank`).join("\n");
+    writeFileSync(join(workspace, "seed.txt"), body("seed", 200));
+    for (const part of [1, 2, 3]) {
+      writeFileSync(join(workspace, `part${part}.txt`), `${body(`part${part}`, 300)}\n`);
+    }
+    writeFileSync(join(home, ".fx/settings.json"), JSON.stringify({
+      model: LIVE_MODEL, auto_compact_percent: 10, auto_upgrade: false, startup_scrollback: false,
+    }));
+    // A local gateway plays the earlier turn, so only this turn and its
+    // compaction reach the live model.
+    const seedGateway = startDynamicFakeGateway((raw) => raw.includes('"seed-read"')
+      ? fakeGatewayFinalText("SEED_OK")
+      : fakeGatewayToolCall("seed-read", "read_file", { path: "seed.txt" }),
+    { models: [{ id: FAKE_GATEWAY_MODEL, type: "language", tags: ["tool-use"], context_window: 200000, max_tokens: 64000 }] });
+    const stderrPath = join(root, "terminal.stderr");
+    const tracePath = join(root, "terminal.trace");
+    let terminal: InstanceType<typeof TmuxSession> | undefined;
+    const samples: { at: number; turn?: number; compaction?: number; percent?: number }[] = [];
+    let passed = false;
+    try {
+      const seed = Bun.spawn([binary, "ask", "--json", "--auto", "Read seed.txt."], {
+        cwd: workspace, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+        env: {
+          PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: root, AI_GATEWAY_API_KEY: "synthetic-seed-key",
+          FX_DISABLE_KEYCHAIN: "1", FX_E2E_DISABLE_DOTENV: "1", FX_TEST_SKIP_ONBOARDING: "1", FX_SOUND: "0",
+          FX_AUTO_UPGRADE: "0", FX_MODEL: FAKE_GATEWAY_MODEL, FX_GATEWAY_BASE_URL: seedGateway.baseUrl,
+          FX_GATEWAY_CHAT_URL: seedGateway.chatUrl, FX_TEST_GATEWAY_CHAT_URL: seedGateway.chatUrl,
+          FX_TEST_GATEWAY_MODELS_URL: `${seedGateway.baseUrl}/coding-agent/v1/models`,
+        },
+      });
+      const [seedCode, seedOut] = await Promise.all([seed.exited, new Response(seed.stdout).text()]);
+      expect(seedCode).toBe(0);
+      const sessionId = JSON.parse(seedOut).session_id as string;
+
+      terminal = await TmuxSession.create({
+        cmd: `${shellQuote(binary)} --resume ${shellQuote(sessionId)}`,
+        cwd: workspace,
+        env: {
+          HOME: home, TMPDIR: root,
+          AI_GATEWAY_API_KEY: process.env.AI_GATEWAY_API_KEY,
+          VERCEL_OIDC_TOKEN: process.env.VERCEL_OIDC_TOKEN,
+          FX_E2E_DISABLE_DOTENV: "1", FX_AUTO_UPGRADE: "0", FX_MODEL: LIVE_MODEL,
+          FX_TRACE_LOG: tracePath, FX_TRACE_SCOPES: "compaction,worker",
+        },
+        isolated: true, width: 100, height: 32, stderrPath, startupWaitMs: 0,
+      });
+      await terminal.waitForStableComposer(30_000);
+      const sent = Date.now();
+      await terminal.sendText(LIVE_PROMPT);
+      let pane = "";
+      // The model may take more or fewer steps; the test waits for the turn
+      // to end, which leaves its summary line after the prompt.
+      const finished = (text: string) => turnSummarySeconds(text, "one file per step") !== null && hasEmptyComposer(text);
+      while (Date.now() - sent < 240_000) {
+        pane = await terminal.capturePane();
+        const turn = LIVE_TURN_CLOCK.exec(pane);
+        const compaction = COMPACTION_CLOCK.exec(pane);
+        samples.push({
+          at: Date.now() - sent,
+          turn: turn ? clockSeconds(turn[1]!) : undefined,
+          compaction: compaction ? clockSeconds(compaction[2]!) : undefined,
+          percent: compaction ? Number(compaction[1]) : undefined,
+        });
+        if (finished(pane)) break;
+        await Bun.sleep(100);
+      }
+      expect(finished(pane)).toBe(true);
+
+      // Each stretch of compaction rows, with the turn clock's last reading
+      // before it, how long before the stretch that was, and the turn
+      // clock's first reading after it.
+      type Episode = { before?: number; gap: number; first: number; most: number; percents: number[]; after?: number };
+      const episodes: Episode[] = [];
+      let lastTurn: { seconds: number; at: number } | undefined;
+      let compacting = false;
+      for (const sample of samples) {
+        if (sample.compaction !== undefined) {
+          if (!compacting) {
+            episodes.push({
+              before: lastTurn?.seconds, gap: lastTurn ? sample.at - lastTurn.at : 0,
+              first: sample.compaction, most: sample.compaction, percents: [],
+            });
+          }
+          compacting = true;
+          const episode = episodes.at(-1)!;
+          episode.most = Math.max(episode.most, sample.compaction);
+          if (sample.percent !== undefined && episode.percents.at(-1) !== sample.percent) episode.percents.push(sample.percent);
+          continue;
+        }
+        compacting = false;
+        if (sample.turn === undefined) continue;
+        const open = episodes.at(-1);
+        if (open && open.after === undefined) open.after = sample.turn;
+        lastTurn = { seconds: sample.turn, at: sample.at };
+      }
+      console.log(`live compaction with ${LIVE_MODEL}: ${JSON.stringify(episodes)}`);
+      expect(episodes.length).toBeGreaterThan(0);
+      // At least one compaction came after the turn had shown its clock.
+      expect(episodes.some((episode) => episode.before !== undefined && episode.after !== undefined)).toBe(true);
+      for (const episode of episodes) {
+        expect(episode.first).toBeLessThanOrEqual(1);
+        // The count only goes up, and it moves while the summary streams in.
+        for (let i = 1; i < episode.percents.length; i++) expect(episode.percents[i]!).toBeGreaterThan(episode.percents[i - 1]!);
+        expect(episode.percents.some((value) => value > 0)).toBe(true);
+        if (episode.before === undefined || episode.after === undefined) continue;
+        // The turn goes on from where it stopped: at most the seconds from
+        // its last reading to the compaction, plus one for each sampling
+        // edge. The compaction's own seconds are not in it.
+        expect(episode.after).toBeGreaterThanOrEqual(episode.before);
+        expect(episode.after).toBeLessThanOrEqual(episode.before + Math.ceil(episode.gap / 1000) + 2);
+      }
+      // The finished turn's duration leaves out the compaction too: about
+      // what the turn clock last showed.
+      const total = turnSummarySeconds(pane, "one file per step")!;
+      console.log(`live turn: clock last ${lastTurn?.seconds}s, summary ${total}s`);
+      expect(total).toBeGreaterThanOrEqual(lastTurn!.seconds - 1);
+      expect(total).toBeLessThanOrEqual(lastTurn!.seconds + 2);
+      // Each compaction leaves a line; the longest one's shows about the
+      // time its row showed last.
+      const lines = compactedSeconds(await terminal.captureFullScrollback());
+      console.log(`live compacted lines: ${JSON.stringify(lines)}`);
+      expect(lines.length).toBeGreaterThanOrEqual(episodes.length);
+      const longest = Math.max(...episodes.map((episode) => episode.most));
+      expect(lines.some((seconds) => seconds >= longest && seconds <= longest + 2)).toBe(true);
+      expect(checkpoints(readFileSync(join(sessionDir(home, sessionId), "log.jsonl")))).toBeGreaterThan(0);
+      await terminal.sendText("/quit");
+      expect(await terminal.waitForSessionEnd(10_000)).toBe(true);
+      expect(readFileSync(stderrPath, "utf8")).toBe("");
+      passed = true;
+    } finally {
+      if (!passed) {
+        writeFileSync(join(root, "samples.json"), JSON.stringify(samples, null, 2));
+        if (terminal) writeFileSync(join(root, "failure.scrollback.txt"), await terminal.captureFullScrollback());
+        console.error(`live compaction evidence retained: ${root}`);
+      }
+      await terminal?.kill();
+      seedGateway.stop();
+      if (passed) rmSync(root, { recursive: true, force: true });
+    }
+  }, 300_000);
 });

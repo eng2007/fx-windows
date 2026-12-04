@@ -1,5 +1,4 @@
 const std = @import("std");
-const compat = @import("../../compat.zig");
 const io_mod = @import("io.zig");
 const profile_paths = @import("profile_paths.zig");
 
@@ -61,17 +60,17 @@ pub fn activeLogPath() ?[]const u8 {
 }
 
 pub fn nextTurnId() u64 {
-    if (comptime @import("builtin").os.tag == .wasi) return 1;
+    if (comptime @import("builtin").target.os.tag == .wasi) return 1;
     return next_turn_id.fetchAdd(1, .seq_cst);
 }
 
 pub fn nextStepId() u64 {
-    if (comptime @import("builtin").os.tag == .wasi) return 1;
+    if (comptime @import("builtin").target.os.tag == .wasi) return 1;
     return next_step_id.fetchAdd(1, .seq_cst);
 }
 
 pub fn nextSubagentId() u64 {
-    if (comptime @import("builtin").os.tag == .wasi) return 1;
+    if (comptime @import("builtin").target.os.tag == .wasi) return 1;
     return next_subagent_id.fetchAdd(1, .seq_cst);
 }
 
@@ -219,7 +218,7 @@ pub fn redactedJsonPreview(alloc: Allocator, text: []const u8) ![]u8 {
     if (text.len == 0) return alloc.dupe(u8, "<empty>");
 
     var parsed = std.json.parseFromSlice(std.json.Value, alloc, text, .{}) catch {
-        return std.fmt.allocPrint(alloc, "<invalid-json bytes={d}>", .{text.len});
+        return alloc.print("<invalid-json bytes={d}>", .{text.len});
     };
     defer parsed.deinit();
 
@@ -234,7 +233,7 @@ pub fn keylessJsonPreview(alloc: Allocator, text: []const u8) ![]u8 {
 
     var parsed = std.json.parseFromSlice(std.json.Value, alloc, text, .{}) catch |err| {
         if (err == error.OutOfMemory) return err;
-        return std.fmt.allocPrint(alloc, "<invalid-json bytes={d}>", .{text.len});
+        return alloc.print("<invalid-json bytes={d}>", .{text.len});
     };
     defer parsed.deinit();
 
@@ -404,19 +403,11 @@ fn writeLine(line: []const u8) void {
 fn appendLineToFile(zio: std.Io, path: []const u8, line: []const u8) void {
     var file = std.Io.Dir.createFileAbsolute(zio, path, .{
         .truncate = false,
-        .lock = if (comptime @import("builtin").os.tag == .windows) .none else .exclusive,
+        .lock = .exclusive,
     }) catch return;
     defer file.close(zio);
-    if (comptime @import("builtin").os.tag == .windows) {
-        const locked = compat.tryExclusiveFileLock(file.handle) catch return;
-        if (!locked) return;
-        defer compat.unlockExclusiveFile(file.handle);
-        const end_offset = compat.fileEndOffset(file.handle) catch return;
-        io_mod.writeFilePositionalAll(&file, line, end_offset) catch {};
-    } else {
-        _ = std.c.lseek(file.handle, 0, std.posix.SEEK.END);
-        file.writeStreamingAll(zio, line) catch {};
-    }
+    _ = std.c.lseek(file.handle, 0, std.posix.SEEK.END);
+    file.writeStreamingAll(zio, line) catch {};
 }
 
 fn loadOptionsFromEnv(alloc: Allocator, workspace_root: []const u8) !Options {
@@ -473,12 +464,12 @@ fn scopeFilterAllows(filter: []const u8, scope: []const u8) bool {
 fn resolveLogPath(alloc: Allocator, workspace_root: []const u8, raw_path: []const u8) ![]u8 {
     const trimmed = std.mem.trim(u8, raw_path, " \t\r\n");
     if (trimmed.len == 0) return error.InvalidTracePath;
-    if (std.fs.path.isAbsolute(trimmed)) return alloc.dupe(u8, trimmed);
-    return std.fs.path.join(alloc, &.{ workspace_root, trimmed });
+    if (std.Io.Dir.path.isAbsolute(trimmed)) return alloc.dupe(u8, trimmed);
+    return std.Io.Dir.path.join(alloc, &.{ workspace_root, trimmed });
 }
 
 fn defaultLogPath(alloc: Allocator) ![]u8 {
-    if (io_mod.getenv("HOME")) |home| {
+    if (io_mod.homeDir()) |home| {
         return defaultLogPathForHome(alloc, home);
     }
     return fallbackLogPathForMillis(alloc, io_mod.milliTimestamp());
@@ -489,17 +480,11 @@ fn defaultLogPathForHome(alloc: Allocator, home: []const u8) ![]u8 {
 }
 
 fn fallbackLogPathForMillis(alloc: Allocator, millis: i64) ![]u8 {
-    if (compat.is_windows) {
-        const temp_root = io_mod.getenv("TEMP") orelse io_mod.getenv("TMP") orelse ".";
-        const name = try std.fmt.allocPrint(alloc, "fx-trace-{d}.log", .{millis});
-        defer alloc.free(name);
-        return std.fs.path.join(alloc, &.{ temp_root, name });
-    }
-    return std.fmt.allocPrint(alloc, "/tmp/fx-trace-{d}.log", .{millis});
+    return alloc.print("/tmp/fx-trace-{d}.log", .{millis});
 }
 
 fn ensureParentDir(path: []const u8) !void {
-    const parent = std.fs.path.dirname(path) orelse return;
+    const parent = std.Io.Dir.path.dirname(path) orelse return;
     try makeAbsolutePath(parent);
 }
 
@@ -508,7 +493,7 @@ fn makeAbsolutePath(path: []const u8) !void {
     std.Io.Dir.createDirAbsolute(zio, path, .default_dir) catch |err| switch (err) {
         error.PathAlreadyExists => {},
         else => {
-            if (std.fs.path.dirname(path)) |parent| {
+            if (std.Io.Dir.path.dirname(path)) |parent| {
                 try makeAbsolutePath(parent);
                 try std.Io.Dir.createDirAbsolute(zio, path, .default_dir);
             } else {
@@ -523,7 +508,7 @@ fn tmpRoot(alloc: Allocator, tmp: std.testing.TmpDir) ![]u8 {
 }
 
 fn tmpPath(alloc: Allocator, root: []const u8, name: []const u8) ![]u8 {
-    return std.fs.path.join(alloc, &.{ root, name });
+    return std.Io.Dir.path.join(alloc, &.{ root, name });
 }
 
 fn readFileForTest(alloc: Allocator, path: []const u8) ![]u8 {
@@ -548,23 +533,14 @@ test "home default log path uses fx logs directory" {
     const alloc = std.testing.allocator;
     const path = try defaultLogPathForHome(alloc, "/tmp/fake-home");
     defer alloc.free(path);
-    const expected = try std.fs.path.join(alloc, &.{ "/tmp/fake-home", ".fx", "logs", "trace.log" });
-    defer alloc.free(expected);
-    try std.testing.expectEqualStrings(expected, path);
+    try std.testing.expectEqualStrings("/tmp/fake-home/.fx/logs/trace.log", path);
 }
 
 test "fallback default log path uses tmp trace path" {
     const alloc = std.testing.allocator;
     const path = try fallbackLogPathForMillis(alloc, 12345);
     defer alloc.free(path);
-    if (compat.is_windows) {
-        const temp_root = io_mod.getenv("TEMP") orelse io_mod.getenv("TMP") orelse ".";
-        const expected = try std.fs.path.join(alloc, &.{ temp_root, "fx-trace-12345.log" });
-        defer alloc.free(expected);
-        try std.testing.expectEqualStrings(expected, path);
-    } else {
-        try std.testing.expectEqualStrings("/tmp/fx-trace-12345.log", path);
-    }
+    try std.testing.expectEqualStrings("/tmp/fx-trace-12345.log", path);
 }
 
 test "trace logger writes configured file" {
@@ -693,7 +669,7 @@ test "resolveLogPath resolves absolute and relative paths" {
 
     const relative = try resolveLogPath(alloc, "/tmp/workspace", "logs/trace.log");
     defer alloc.free(relative);
-    const expected = try std.fs.path.join(alloc, &.{ "/tmp/workspace", "logs/trace.log" });
+    const expected = try std.Io.Dir.path.join(alloc, &.{ "/tmp/workspace", "logs/trace.log" });
     defer alloc.free(expected);
     try std.testing.expectEqualStrings(expected, relative);
 }
