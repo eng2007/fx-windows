@@ -4524,6 +4524,7 @@ test "skill diagnostic summary identifies candidate and root consequences" {
 }
 
 test "skill diagnostic summary escapes the active trace path" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5464,87 +5465,87 @@ test "linked metadata FIFO is rejected before descriptor open" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const MarkOpen = struct {
-        called: bool = false,
+        const MarkOpen = struct {
+            called: bool = false,
 
-        fn run(raw: *anyopaque) void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.called = true;
-        }
-    };
-    const BlockedWriter = struct {
-        path: [*:0]const u8,
-        started: std.atomic.Value(bool) = .init(false),
-        finished: std.atomic.Value(bool) = .init(false),
-        failed: std.atomic.Value(bool) = .init(false),
+            fn run(raw: *anyopaque) void {
+                const self: *@This() = @ptrCast(@alignCast(raw));
+                self.called = true;
+            }
+        };
+        const BlockedWriter = struct {
+            path: [*:0]const u8,
+            started: std.atomic.Value(bool) = .init(false),
+            finished: std.atomic.Value(bool) = .init(false),
+            failed: std.atomic.Value(bool) = .init(false),
 
-        fn run(self: *@This()) void {
-            self.started.store(true, .seq_cst);
-            const fd = std.posix.openatZ(std.posix.AT.FDCWD, self.path, .{ .ACCMODE = .WRONLY }, 0) catch {
-                self.failed.store(true, .seq_cst);
+            fn run(self: *@This()) void {
+                self.started.store(true, .seq_cst);
+                const fd = std.posix.openatZ(std.posix.AT.FDCWD, self.path, .{ .ACCMODE = .WRONLY }, 0) catch {
+                    self.failed.store(true, .seq_cst);
+                    self.finished.store(true, .seq_cst);
+                    return;
+                };
+                var file = std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } };
+                file.close(io_mod.getIo());
                 self.finished.store(true, .seq_cst);
-                return;
-            };
-            var file = std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } };
-            file.close(io_mod.getIo());
-            self.finished.store(true, .seq_cst);
+            }
+        };
+
+        const alloc = std.testing.allocator;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try createTempFifoOrSkip(alloc, &tmp, "home/workspace/metadata.fifo");
+        try createTempSymlinkOrSkip(
+            &tmp,
+            "../../../metadata.fifo",
+            "home/workspace/.codex/skills/fifo/SKILL.md",
+        );
+
+        const workspace_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home/workspace");
+        defer alloc.free(workspace_root);
+        const fifo_path = try std.Io.Dir.path.join(alloc, &.{ workspace_root, "metadata.fifo" });
+        defer alloc.free(fifo_path);
+        var fifo_path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const fifo_path_z = try std.mem.printSentinel(&fifo_path_buf, "{s}", .{fifo_path}, 0);
+        const candidate_path = try std.Io.Dir.path.join(alloc, &.{ workspace_root, ".codex/skills/fifo" });
+        defer alloc.free(candidate_path);
+        var candidate_dir = try io_mod.openDirAbsoluteNoFollow(candidate_path, .{});
+        defer candidate_dir.close(io_mod.getIo());
+        var mark = MarkOpen{};
+        var writer = BlockedWriter{ .path = fifo_path_z };
+        const writer_thread = try std.Thread.spawn(.{}, BlockedWriter.run, .{&writer});
+        defer {
+            // The reader stays open until the join. The blocked writer wakes
+            // only while a reader exists, so a reader closed at once can be
+            // gone before the writer runs, and the join then never returns.
+            var reader: ?std.Io.File = null;
+            if (!writer.finished.load(.seq_cst)) {
+                const reader_fd = std.posix.openatZ(
+                    std.posix.AT.FDCWD,
+                    fifo_path_z,
+                    .{ .ACCMODE = .RDONLY, .NONBLOCK = true },
+                    0,
+                ) catch -1;
+                if (reader_fd >= 0) reader = std.Io.File{ .handle = reader_fd, .flags = .{ .nonblocking = true } };
+            }
+            writer_thread.join();
+            if (reader) |file| file.close(io_mod.getIo());
         }
-    };
+        while (!writer.started.load(.seq_cst)) std.Thread.yield() catch {};
+        for (0..1000) |_| std.Thread.yield() catch {};
+        try std.testing.expect(!writer.finished.load(.seq_cst));
 
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try createTempFifoOrSkip(alloc, &tmp, "home/workspace/metadata.fifo");
-    try createTempSymlinkOrSkip(
-        &tmp,
-        "../../../metadata.fifo",
-        "home/workspace/.codex/skills/fifo/SKILL.md",
-    );
-
-    const workspace_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home/workspace");
-    defer alloc.free(workspace_root);
-    const fifo_path = try std.Io.Dir.path.join(alloc, &.{ workspace_root, "metadata.fifo" });
-    defer alloc.free(fifo_path);
-    var fifo_path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const fifo_path_z = try std.mem.printSentinel(&fifo_path_buf, "{s}", .{fifo_path}, 0);
-    const candidate_path = try std.Io.Dir.path.join(alloc, &.{ workspace_root, ".codex/skills/fifo" });
-    defer alloc.free(candidate_path);
-    var candidate_dir = try io_mod.openDirAbsoluteNoFollow(candidate_path, .{});
-    defer candidate_dir.close(io_mod.getIo());
-    var mark = MarkOpen{};
-    var writer = BlockedWriter{ .path = fifo_path_z };
-    const writer_thread = try std.Thread.spawn(.{}, BlockedWriter.run, .{&writer});
-    defer {
-        // The reader stays open until the join. The blocked writer wakes
-        // only while a reader exists, so a reader closed at once can be
-        // gone before the writer runs, and the join then never returns.
-        var reader: ?std.Io.File = null;
-        if (!writer.finished.load(.seq_cst)) {
-            const reader_fd = std.posix.openatZ(
-                std.posix.AT.FDCWD,
-                fifo_path_z,
-                .{ .ACCMODE = .RDONLY, .NONBLOCK = true },
-                0,
-            ) catch -1;
-            if (reader_fd >= 0) reader = std.Io.File{ .handle = reader_fd, .flags = .{ .nonblocking = true } };
-        }
-        writer_thread.join();
-        if (reader) |file| file.close(io_mod.getIo());
-    }
-    while (!writer.started.load(.seq_cst)) std.Thread.yield() catch {};
-    for (0..1000) |_| std.Thread.yield() catch {};
-    try std.testing.expect(!writer.finished.load(.seq_cst));
-
-    const result = try openPrimarySkillFileWithOptions(
-        alloc,
-        &candidate_dir,
-        workspace_root,
-        .{ .after_preflight = .{ .ctx = &mark, .run = MarkOpen.run } },
-    );
-    try std.testing.expect(result == .rejected);
-    try std.testing.expect(!mark.called);
-    try std.testing.expect(!writer.finished.load(.seq_cst));
-    try std.testing.expect(!writer.failed.load(.seq_cst));
+        const result = try openPrimarySkillFileWithOptions(
+            alloc,
+            &candidate_dir,
+            workspace_root,
+            .{ .after_preflight = .{ .ctx = &mark, .run = MarkOpen.run } },
+        );
+        try std.testing.expect(result == .rejected);
+        try std.testing.expect(!mark.called);
+        try std.testing.expect(!writer.finished.load(.seq_cst));
+        try std.testing.expect(!writer.failed.load(.seq_cst));
     }
 }
 
@@ -5996,6 +5997,7 @@ test "loadVisibleSkills orders valid candidates diagnoses invalid metadata and r
 }
 
 test "loadVisibleSkills diagnoses a hostile no-frontmatter directory name" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

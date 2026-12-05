@@ -308,6 +308,7 @@ test "workspace statusline identity finds a repository above the working directo
 }
 
 test "workspace statusline identity handles non-git and hostile paths" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

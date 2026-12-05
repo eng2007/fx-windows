@@ -433,19 +433,19 @@ pub const Store = struct {
         errdefer durable_home.close(zio);
 
         if (mode == .writable) {
-            durable_home.setPermissions(zio, compat.filePermissionsFromMode(0o700)) catch {
+            compat.setDirPermissions(durable_home, zio, compat.filePermissionsFromMode(0o700)) catch {
                 return error.PrivateStatePermissionsUnsupported;
             };
         }
         const stat = try durable_home.stat(zio);
         if (stat.kind != .directory) return error.DurablePathUnsafe;
-        var durable_mode = compat.filePermissionsToMode(stat.permissions) & 0o777;
+        var durable_mode = compat.dirPermissionsToMode(stat.permissions) & 0o777;
         if (mode == .writable and durable_mode != 0o700) {
             return error.PrivateStatePermissionsUnsupported;
         }
         var tightened_home = false;
         if (mode == .read_only and tighten and io_mod.othersCanWrite(compat.filePermissionsFromMode(durable_mode))) {
-            durable_home.setPermissions(zio, io_mod.withoutOthersWrite(compat.filePermissionsFromMode(durable_mode))) catch {
+            compat.setDirPermissions(durable_home, zio, io_mod.withoutOthersWrite(compat.filePermissionsFromMode(durable_mode))) catch {
                 return error.PrivateStatePermissionsUnsupported;
             };
             durable_mode = compat.dirPermissionsToMode((try durable_home.stat(zio)).permissions) & 0o777;
@@ -807,7 +807,7 @@ pub const Store = struct {
         const stat = try file.stat(zio);
         try io_mod.verifyOpenedRegularFile(stat, open_mode);
         if (self.mode == .writable) {
-            file.setPermissions(zio, compat.filePermissionsFromMode(0o600)) catch {
+            compat.setFilePermissions(file, zio, compat.filePermissionsFromMode(0o600)) catch {
                 return error.PrivateStatePermissionsUnsupported;
             };
         }
@@ -817,7 +817,7 @@ pub const Store = struct {
             return error.PrivateStatePermissionsUnsupported;
         }
         if (self.mode == .read_only and self.tighten_loose_modes and io_mod.othersCanWrite(compat.filePermissionsFromMode(primary_mode))) {
-            file.setPermissions(zio, io_mod.withoutOthersWrite(compat.filePermissionsFromMode(primary_mode))) catch {
+            compat.setFilePermissions(file, zio, io_mod.withoutOthersWrite(compat.filePermissionsFromMode(primary_mode))) catch {
                 return error.PrivateStatePermissionsUnsupported;
             };
             primary_mode = compat.filePermissionsToMode((try file.stat(zio)).permissions) & 0o777;
@@ -2416,7 +2416,7 @@ fn pruneSequencedCopies(
         };
         deleted = true;
     }
-    if (deleted) try io_mod.syncVerifiedDir(dir);
+    if (deleted) try io_mod.syncVerifiedDirBestEffort(dir);
 }
 
 fn writeStoreFixture(dir: std.Io.Dir, sub_path: []const u8, text: []const u8) !void {
@@ -3589,7 +3589,7 @@ test "read only settings rejects group or world writable policy files" {
 
     var root_dir = try tmp.dir.openDir(io_mod.getIo(), "home/.fx", .{ .iterate = true });
     defer root_dir.close(io_mod.getIo());
-    root_dir.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(0o777)) catch return error.SkipZigTest;
+    compat.setDirPermissions(root_dir, io_mod.getIo(), compat.filePermissionsFromMode(0o777)) catch return error.SkipZigTest;
 
     const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
     defer alloc.free(home);
@@ -3598,9 +3598,9 @@ test "read only settings rejects group or world writable policy files" {
         Store.initFromHome(alloc, home, .read_only),
     );
 
-    root_dir.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(0o755)) catch return error.SkipZigTest;
+    compat.setDirPermissions(root_dir, io_mod.getIo(), compat.filePermissionsFromMode(0o755)) catch return error.SkipZigTest;
     var file = try root_dir.openFile(io_mod.getIo(), "settings.json", .{ .mode = .read_write });
-    file.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(0o666)) catch {
+    compat.setFilePermissions(file, io_mod.getIo(), compat.filePermissionsFromMode(0o666)) catch {
         file.close(io_mod.getIo());
         return error.SkipZigTest;
     };
@@ -3622,9 +3622,9 @@ test "tightening read-only open removes group and other write access and records
     try writeStoreFixture(tmp.dir, "home/.fx/settings.json", "{\"permission_mode\":\"auto\"}\n");
     var root_dir = try tmp.dir.openDir(io_mod.getIo(), "home/.fx", .{ .iterate = true });
     defer root_dir.close(io_mod.getIo());
-    root_dir.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(0o775)) catch return error.SkipZigTest;
+    compat.setDirPermissions(root_dir, io_mod.getIo(), compat.filePermissionsFromMode(0o775)) catch return error.SkipZigTest;
     var file = try root_dir.openFile(io_mod.getIo(), "settings.json", .{ .mode = .read_write });
-    file.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(0o664)) catch {
+    compat.setFilePermissions(file, io_mod.getIo(), compat.filePermissionsFromMode(0o664)) catch {
         file.close(io_mod.getIo());
         return error.SkipZigTest;
     };
@@ -3673,12 +3673,12 @@ test "read-only settings refuse a group or an other write bit alone, and tighten
         var root_dir = try tmp.dir.openDir(io_mod.getIo(), "home/.fx", .{ .iterate = true });
         defer root_dir.close(io_mod.getIo());
         var file = try root_dir.openFile(io_mod.getIo(), "settings.json", .{ .mode = .read_write });
-        file.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(case.file)) catch {
+        compat.setFilePermissions(file, io_mod.getIo(), compat.filePermissionsFromMode(case.file)) catch {
             file.close(io_mod.getIo());
             return error.SkipZigTest;
         };
         file.close(io_mod.getIo());
-        root_dir.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(case.home)) catch return error.SkipZigTest;
+        compat.setDirPermissions(root_dir, io_mod.getIo(), compat.filePermissionsFromMode(case.home)) catch return error.SkipZigTest;
         const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
         defer alloc.free(home);
 

@@ -584,6 +584,9 @@ test "crash panic saves the record when a FIFO sits at the temporary path" {
 }
 
 test "crash panic saves a private file over a leftover file of another mode" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(std.testing.io, ".fx/diagnostics");
@@ -607,6 +610,7 @@ test "crash panic saves a private file over a leftover file of another mode" {
     try std.testing.expect(std.mem.find(u8, bytes, "saved over a leftover file") != null);
     const saved = try std.Io.Dir.cwd().statFile(std.testing.io, path_buf[0..path_len], .{});
     try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), compat.filePermissionsToMode(saved.permissions) & 0o777);
+    }
 }
 
 test "crash panic creates the fx folder and the diagnostics folder when both are missing" {
@@ -629,6 +633,9 @@ test "crash panic creates the fx folder and the diagnostics folder when both are
 }
 
 test "crash panic prepare sets no path when the crash file path is too long" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     defer path_len = 0;
     const long_home: [path_max_bytes]u8 = @splat('h');
     prepare(&long_home);
@@ -642,6 +649,7 @@ test "crash panic prepare sets no path when the crash file path is too long" {
     const expected_tmp = try std.testing.allocator.print("/tmp/fake-home/.fx/diagnostics/last-crash.jsonl.{d}.tmp", .{std.c.getpid()});
     defer std.testing.allocator.free(expected_tmp);
     try std.testing.expectEqualStrings(expected_tmp, std.mem.sliceTo(&tmp_path_buf, 0));
+    }
 }
 
 test "crash panic writes the record to the prepared file" {

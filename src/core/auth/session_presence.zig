@@ -252,10 +252,10 @@ test "credential write admission accepts missing files and rejects read-only tar
     });
     defer file.close(std.testing.io);
     try std.testing.expect(try requireWritableInDir(tmp.dir, "auth.json"));
-    defer file.setPermissions(std.testing.io, compat.filePermissionsFromMode(0o600)) catch {};
+    defer compat.setFilePermissions(file, std.testing.io, compat.filePermissionsFromMode(0o600)) catch {};
     if (comptime !compat.is_windows) {
         for ([_]std.posix.mode_t{ 0o400, 0o200, 0o700 }) |mode| {
-            try file.setPermissions(std.testing.io, compat.filePermissionsFromMode(mode));
+            try compat.setFilePermissions(file, std.testing.io, compat.filePermissionsFromMode(mode));
             try std.testing.expectError(error.CredentialStorageUnavailable, requireWritableInDir(tmp.dir, "auth.json"));
         }
     }

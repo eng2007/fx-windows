@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("./compat.zig");
 const builtin = @import("builtin");
 
 pub const is_windows = builtin.os.tag == .windows;
@@ -38,12 +39,48 @@ pub fn pipeFds() ![2]fd_t {
 
 pub fn filePermissionsFromMode(mode: u32) FilePermissions {
     if (comptime is_windows) {
-        if (mode == 0) return @enumFromInt(0);
-        return @enumFromInt(0);
+        if (mode == 0) return @fromBackingInt(@intCast(0));
+        return @fromBackingInt(@intCast(0));
     } else {
         return FilePermissions.fromMode(mode);
     }
 }
+
+/// Applies directory permissions. Windows has no POSIX mode bits and `std`'s
+/// `Dir.setPermissions` panics there, so the call is a no-op on Windows.
+pub const setDirPermissions = if (is_windows) struct {
+    pub fn apply(_: std.Io.Dir, _: std.Io, _: FilePermissions) !void {}
+}.apply else struct {
+    pub fn apply(dir: std.Io.Dir, io: std.Io, permissions: FilePermissions) !void {
+        try dir.setPermissions(io, permissions);
+    }
+}.apply;
+
+/// Applies file permissions. Windows has no POSIX mode bits and `std`'s
+/// `File.setPermissions` panics there, so the call is a no-op on Windows.
+pub const setFilePermissions = if (is_windows) struct {
+    pub fn apply(_: std.Io.File, _: std.Io, _: FilePermissions) !void {}
+}.apply else struct {
+    pub fn apply(file: std.Io.File, io: std.Io, permissions: FilePermissions) !void {
+        try file.setPermissions(io, permissions);
+    }
+}.apply;
+
+/// Applies permissions to a directory entry. Windows has no POSIX mode bits
+/// and `std`'s `Dir.setFilePermissions` panics there, so it is a no-op.
+pub const setDirEntryPermissions = if (is_windows) struct {
+    pub fn apply(_: std.Io.Dir, _: std.Io, _: []const u8, _: FilePermissions, _: std.Io.Dir.SetFilePermissionsOptions) !void {}
+}.apply else struct {
+    pub fn apply(
+        dir: std.Io.Dir,
+        io: std.Io,
+        sub_path: []const u8,
+        permissions: FilePermissions,
+        options: std.Io.Dir.SetFilePermissionsOptions,
+    ) !void {
+        try compat.setDirEntryPermissions(dir, io, sub_path, permissions, options);
+    }
+}.apply;
 
 pub fn filePermissionsToMode(p: FilePermissions) ModeT {
     if (comptime is_windows) {
@@ -56,8 +93,8 @@ pub fn filePermissionsToMode(p: FilePermissions) ModeT {
 
 pub fn dirPermissionsFromMode(mode: u32) DirPermissions {
     if (comptime is_windows) {
-        if (mode == 0) return @enumFromInt(0);
-        return @enumFromInt(0);
+        if (mode == 0) return @fromBackingInt(@intCast(0));
+        return @fromBackingInt(@intCast(0));
     } else {
         return DirPermissions.fromMode(mode);
     }
@@ -524,7 +561,7 @@ pub fn killProcess(pid: pid_t) !void {
         if (!win.TerminateProcess(pid, 1).toBool()) return error.PermissionDenied;
         return;
     } else {
-        try std.posix.kill(pid, @enumFromInt(Sig.KILL));
+        try std.posix.kill(pid, @fromBackingInt(@intCast(Sig.KILL)));
     }
 }
 
@@ -583,7 +620,7 @@ pub fn killSigZero(pid: pid_t) !void {
     if (comptime is_windows) {
         if (!processExists(pid)) return error.ProcessNotFound;
     } else {
-        try std.posix.kill(pid, @enumFromInt(0));
+        try std.posix.kill(pid, @fromBackingInt(@intCast(0)));
     }
 }
 
@@ -959,7 +996,9 @@ pub fn addrBuildV6(storage: *SockaddrBuffer, port: u16, addr: [16]u8, scope_id: 
     }
 }
 
-pub fn dirPathFromHandle(handle: fd_t) ![]u8 {
+/// Resolves the path an open directory handle names. The caller owns the
+/// returned path and frees it with `alloc`.
+pub fn dirPathFromHandle(alloc: std.mem.Allocator, handle: fd_t) ![]u8 {
     if (comptime is_windows) {
         var buf: [4096]u16 = undefined;
         const n = win.GetFinalPathNameByHandleW(handle, @ptrCast(&buf), buf.len, 0);
@@ -979,22 +1018,22 @@ pub fn dirPathFromHandle(handle: fd_t) ![]u8 {
         const decoded = out[0..@intCast(written)];
         if (std.mem.startsWith(u8, decoded, "\\\\?\\UNC\\")) {
             return std.fmt.allocPrint(
-                std.heap.page_allocator,
+                alloc,
                 "\\\\{s}",
                 .{decoded["\\\\?\\UNC\\".len..]},
             );
         }
         if (std.mem.startsWith(u8, decoded, "\\\\?\\")) {
-            return std.heap.page_allocator.dupe(u8, decoded["\\\\?\\".len..]);
+            return alloc.dupe(u8, decoded["\\\\?\\".len..]);
         }
-        return std.heap.page_allocator.dupe(u8, decoded);
+        return alloc.dupe(u8, decoded);
     } else {
         var fd_path_buf: [64:0]u8 = undefined;
         _ = std.fmt.bufPrintZ(&fd_path_buf, "/proc/self/fd/{d}", .{handle}) catch return error.FileNotFound;
         var link_buf: [std.fs.max_path_bytes]u8 = undefined;
         const rc = std.c.readlink(&fd_path_buf, &link_buf, link_buf.len);
         if (rc < 0) return error.FileNotFound;
-        return std.heap.page_allocator.dupe(u8, link_buf[0..@intCast(rc)]);
+        return alloc.dupe(u8, link_buf[0..@intCast(rc)]);
     }
 }
 

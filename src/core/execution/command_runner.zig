@@ -688,7 +688,7 @@ fn advanceForegroundTargetTermination(
             termination_started_ms.* = now_ms;
             const count = descendants.signalOutsideProcessGroup(
                 std.posix.SIG.TERM,
-                std.c.getpid(),
+                compat.getpid(),
             );
             debug_trace.logf(
                 "core",
@@ -2284,7 +2284,7 @@ test "zsh user profile reports natural SIGTERM after alias-safe startup" {
             .{ quoted_home, quoted_home, quoted_debug_log },
         );
         try wrapper.writeStreamingAll(io_mod.getIo(), source);
-        try wrapper.setPermissions(
+        try compat.setFilePermissions(wrapper, 
             io_mod.getIo(),
             compat.filePermissionsFromMode(0o700),
         );
@@ -2359,7 +2359,7 @@ fn writeSnapshotTestShellFor(
     var wrapper = try tmp.dir.createFile(io_mod.getIo(), wrapper_path, .{ .truncate = true });
     defer wrapper.close(io_mod.getIo());
     try wrapper.writeStreamingAll(io_mod.getIo(), source);
-    try wrapper.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(0o700));
+    try compat.setFilePermissions(wrapper, io_mod.getIo(), compat.filePermissionsFromMode(0o700));
     return .{
         .home = home,
         .workspace = workspace,
@@ -5312,7 +5312,7 @@ test "cancellation preserves the termination grace in an invoked script" {
                 "printf 'GRACE-READY\\n'\n" ++
                 "while :; do sleep 1; done\n",
         );
-        try script.setPermissions(
+        try compat.setFilePermissions(script, 
             io_mod.getIo(),
             compat.filePermissionsFromMode(0o700),
         );

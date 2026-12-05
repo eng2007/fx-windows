@@ -592,7 +592,7 @@ const NativeMutation = struct {
         return switch (outcome) {
             .deleted => true,
             .missing => blk: {
-                try io_mod.syncVerifiedDir(self.fx_dir.dir);
+                try io_mod.syncVerifiedDirBestEffort(self.fx_dir.dir);
                 break :blk true;
             },
             .deleted_not_durable => error.OAuthSessionCleanupUncertain,
@@ -955,7 +955,7 @@ fn openExistingPrivateFxDir(home_dir: *io_mod.VerifiedDir) !io_mod.VerifiedDir {
     if (compat.filePermissionsToMode(initial_stat.permissions) & 0o200 == 0) {
         return error.PrivateStatePermissionsUnsupported;
     }
-    dir.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(0o700)) catch {
+    compat.setDirPermissions(dir, io_mod.getIo(), compat.filePermissionsFromMode(0o700)) catch {
         return error.PrivateStatePermissionsUnsupported;
     };
     const stat = try dir.stat(io_mod.getIo());
@@ -1601,14 +1601,15 @@ test "OAuth migration preserves and updates the file when Keychain publication f
 }
 
 test "OAuth refresh preflight honors file authority after Keychain migration fails" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try writeTestAuthFile(tmp.dir, test_session_json);
     var file = try tmp.dir.openFile(std.testing.io, auth_file_name, .{});
     defer file.close(std.testing.io);
-    try file.setPermissions(std.testing.io, compat.filePermissionsFromMode(0o400));
-    defer file.setPermissions(std.testing.io, compat.filePermissionsFromMode(0o600)) catch {};
+    try compat.setFilePermissions(file, std.testing.io, compat.filePermissionsFromMode(0o400));
+    defer compat.setFilePermissions(file, std.testing.io, compat.filePermissionsFromMode(0o600)) catch {};
     var fake = FakeOAuthKeychain{ .alloc = alloc, .fail_store = true };
     defer fake.deinit();
     var mutation = try testKeychainMutation(tmp.dir, fake.backend());

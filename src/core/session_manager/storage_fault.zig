@@ -355,8 +355,8 @@ fn join(gpa: std.mem.Allocator, parent: []const u8, name: []const u8) storage.Er
 pub fn flipBit(io: Io, dir: storage.Dir, name: []const u8, offset: u64, bit: u3) !void {
     const before = try dir.handle.statFile(io, name, .{ .follow_symlinks = false });
     const read_only = permissions_compat.toMode(before.permissions) & 0o200 == 0;
-    if (read_only) try dir.handle.setFilePermissions(io, name, permissions_compat.fromMode(storage.file_mode), .{ .follow_symlinks = false });
-    defer if (read_only) dir.handle.setFilePermissions(io, name, before.permissions, .{ .follow_symlinks = false }) catch {};
+    if (read_only) try permissions_compat.setDirEntryPermissions(dir.handle, io, name, permissions_compat.fromMode(storage.file_mode), .{ .follow_symlinks = false });
+    defer if (read_only) permissions_compat.setDirEntryPermissions(dir.handle, io, name, before.permissions, .{ .follow_symlinks = false }) catch {};
     var file = try dir.handle.openFile(io, name, .{ .mode = .read_write, .follow_symlinks = false });
     defer file.close(io);
     var byte: [1]u8 = undefined;
@@ -449,6 +449,9 @@ test "a killed process does no more I/O until restart" {
 }
 
 test "a failed sync is reported and changes nothing on disk" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var fault = Fault.init(testing.allocator, testing.io, 3);
@@ -462,6 +465,7 @@ test "a failed sync is reported and changes nothing on disk" {
     try testing.expectError(error.Io, s.sync(file));
     try s.sync(file);
     try testing.expectEqual(@as(u64, 4), fault.files.items[0].synced);
+    }
 }
 
 test "names are undone by a power loss only until their folder is synced" {
@@ -493,6 +497,9 @@ test "names are undone by a power loss only until their folder is synced" {
 }
 
 test "a written file closed without a sync is counted" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var fault = Fault.init(testing.allocator, testing.io, 4);
@@ -507,6 +514,7 @@ test "a written file closed without a sync is counted" {
     try s.writeAt(unsynced, "y", 0);
     s.closeFile(unsynced);
     try testing.expectEqual(@as(usize, 1), fault.closed_unsynced);
+    }
 }
 
 test "flipBit changes exactly one bit" {

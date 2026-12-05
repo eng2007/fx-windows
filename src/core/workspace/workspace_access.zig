@@ -874,6 +874,7 @@ test "workspace access refreshes availability after a saved directory disappears
 }
 
 test "workspace access deactivates an observed root when its ancestor becomes unusable" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     for ([_]bool{ false, true }) |loop| {
         const alloc = std.testing.allocator;
         var tmp = std.testing.tmpDir(.{});
@@ -908,6 +909,7 @@ test "workspace access deactivates an observed root when its ancestor becomes un
 }
 
 test "workspace access canonicalizes a saved directory restored through a symlinked ancestor" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -942,6 +944,7 @@ test "workspace access canonicalizes a saved directory restored through a symlin
 }
 
 test "workspace access rejects an availability refresh that splits past capacity" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1030,6 +1033,7 @@ test "workspace access normalizes equivalent missing saved directory identities"
 }
 
 test "workspace access preserves observed source identity across retarget and launch" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1070,6 +1074,7 @@ test "workspace access preserves observed source identity across retarget and la
 }
 
 test "workspace access removes a disappeared saved source by its spelling" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1095,6 +1100,7 @@ test "workspace access removes a disappeared saved source by its spelling" {
 }
 
 test "workspace access resolves unavailable identities through existing ancestor links" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

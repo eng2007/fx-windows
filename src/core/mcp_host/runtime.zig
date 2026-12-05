@@ -3295,7 +3295,7 @@ const owner = @import("owner.zig");
 /// A short fx home for a shared server test: the owner's socket path must fit
 /// a Unix address.
 fn sharedHome(tag: []const u8) ![]u8 {
-    const path = try testing.allocator.print("/tmp/fx-rt-shared-{s}-{d}", .{ tag, std.c.getpid() });
+    const path = try testing.allocator.print("/tmp/fx-rt-shared-{s}-{d}", .{ tag, compat.getpid() });
     removeTestDir(path);
     try std.Io.Dir.cwd().createDir(testing.io, path, compat.filePermissionsFromMode(0o700));
     return path;

@@ -499,22 +499,24 @@ fn traverseBoundedAbsoluteFileTarget(
     }
 
     const absolute = pending_scratch[0..pending_path_len];
-    path_scratch[0] = std.Io.Dir.path.sep;
-    var path_len: usize = 1;
+    var iter = PathComponentIterator.init(absolute);
+    const root = iter.root() orelse return error.InvalidPath;
+    if (root.len > path_scratch.len) return error.InvalidPath;
+    @memcpy(path_scratch[0..root.len], root);
+    var path_len: usize = root.len;
     var component_count: usize = 0;
     const workspace_target = pathInside(workspace_root, absolute);
-    var workspace_anchor_end: ?usize = if (workspace_target and std.mem.eql(u8, workspace_root, "/"))
-        1
+    var workspace_anchor_end: ?usize = if (workspace_target and std.mem.eql(u8, workspace_root, root))
+        root.len
     else
         null;
 
     const zio = io_mod.getIo();
-    var current_dir = std.Io.Dir.openDirAbsolute(zio, "/", .{ .follow_symlinks = false }) catch |err| {
+    var current_dir = std.Io.Dir.openDirAbsolute(zio, root, .{ .follow_symlinks = false }) catch |err| {
         return mapDirOpenError(err);
     };
     defer current_dir.close(zio);
 
-    var iter = PathComponentIterator.init(absolute);
     if (!iter.hasNext()) {
         return .{ .complete = .{
             .path_len = path_len,
@@ -644,14 +646,16 @@ fn resolveBoundedIntermediateSymlink(
     if (link_len == 0) return error.InvalidPath;
 
     const link_target = pending_scratch[0..link_len];
-    var resolved_len: usize = if (std.Io.Dir.path.isAbsolute(link_target)) absolute: {
-        if (output_scratch.len == 0) return error.InvalidPath;
-        output_scratch[0] = std.Io.Dir.path.sep;
-        break :absolute 1;
-    } else parent_path_end;
+    const link_is_absolute = std.Io.Dir.path.isAbsolute(link_target);
+    var resolved_len: usize = if (link_is_absolute)
+        (try normalizeAbsolutePathInto(output_scratch, link_target)).len
+    else
+        parent_path_end;
 
     if (resolved_len > output_scratch.len) return error.InvalidPath;
-    try normalizeRelativePathPartInto(output_scratch, &resolved_len, link_target);
+    if (!link_is_absolute) {
+        try normalizeRelativePathPartInto(output_scratch, &resolved_len, link_target);
+    }
     try normalizeRelativePathPartInto(
         output_scratch,
         &resolved_len,
@@ -661,29 +665,28 @@ fn resolveBoundedIntermediateSymlink(
 }
 
 const PathComponentIterator = struct {
-    path: []const u8,
+    native: std.Io.Dir.path.NativeComponentIterator,
     index: usize,
 
     fn init(path: []const u8) PathComponentIterator {
+        const native = std.Io.Dir.path.componentIterator(path);
         return .{
-            .path = path,
-            .index = if (path.len > 0 and path[0] == std.Io.Dir.path.sep) 1 else 0,
+            .native = native,
+            .index = native.root_end_index,
         };
     }
 
-    fn next(self: *PathComponentIterator) ?[]const u8 {
-        while (self.index < self.path.len and self.path[self.index] == std.Io.Dir.path.sep) {
-            self.index += 1;
-        }
-        if (self.index >= self.path.len) return null;
+    fn root(self: PathComponentIterator) ?[]const u8 {
+        return self.native.root();
+    }
 
-        const start = self.index;
-        while (self.index < self.path.len and self.path[self.index] != std.Io.Dir.path.sep) {
+    fn next(self: *PathComponentIterator) ?[]const u8 {
+        const component = self.native.next() orelse return null;
+        self.index = self.native.end_index;
+        while (self.index < self.native.path.len and std.Io.Dir.path.isSep(self.native.path[self.index])) {
             self.index += 1;
         }
-        const end = self.index;
-        if (self.index < self.path.len) self.index += 1;
-        return self.path[start..end];
+        return component.name;
     }
 
     fn hasNext(self: *const PathComponentIterator) bool {
@@ -710,9 +713,21 @@ fn normalizeAbsolutePathInto(scratch: []u8, raw_path: []const u8) FileTargetReso
     if (!std.Io.Dir.path.isAbsolute(raw_path)) return error.InvalidPath;
     if (scratch.len == 0) return error.InvalidPath;
 
-    scratch[0] = std.Io.Dir.path.sep;
-    var len: usize = 1;
-    try normalizeRelativePathPartInto(scratch, &len, raw_path);
+    var components = std.Io.Dir.path.componentIterator(raw_path);
+    const root = components.root() orelse return error.InvalidPath;
+    if (root.len > scratch.len) return error.InvalidPath;
+    for (root, 0..) |byte, index| {
+        scratch[index] = if (std.Io.Dir.path.isSep(byte)) std.Io.Dir.path.sep else byte;
+    }
+    var len: usize = root.len;
+    while (components.next()) |component| {
+        if (std.mem.eql(u8, component.name, ".")) continue;
+        if (std.mem.eql(u8, component.name, "..")) {
+            popNormalizedPathComponent(scratch, &len);
+        } else {
+            _ = try appendBoundedPathComponent(scratch, &len, component.name);
+        }
+    }
     return scratch[0..len];
 }
 
@@ -724,9 +739,7 @@ fn normalizeBaseRelativePathInto(
     if (!std.Io.Dir.path.isAbsolute(base_abs)) return error.InvalidPath;
     if (scratch.len == 0) return error.InvalidPath;
 
-    scratch[0] = std.Io.Dir.path.sep;
-    var len: usize = 1;
-    try normalizeRelativePathPartInto(scratch, &len, base_abs);
+    var len = (try normalizeAbsolutePathInto(scratch, base_abs)).len;
     try normalizeRelativePathPartInto(scratch, &len, relative_path);
     return scratch[0..len];
 }
@@ -738,13 +751,13 @@ fn normalizeRelativePathPartInto(
 ) FileTargetResolveError!void {
     var index: usize = 0;
     while (index < raw_path.len) {
-        while (index < raw_path.len and raw_path[index] == std.Io.Dir.path.sep) {
+        while (index < raw_path.len and std.Io.Dir.path.isSep(raw_path[index])) {
             index += 1;
         }
         if (index >= raw_path.len) return;
 
         const start = index;
-        while (index < raw_path.len and raw_path[index] != std.Io.Dir.path.sep) : (index += 1) {
+        while (index < raw_path.len and !std.Io.Dir.path.isSep(raw_path[index])) : (index += 1) {
             if (raw_path[index] == 0) return error.InvalidPath;
         }
         const component = raw_path[start..index];
@@ -760,13 +773,14 @@ fn normalizeRelativePathPartInto(
 }
 
 fn popNormalizedPathComponent(path: []const u8, path_len: *usize) void {
-    if (path_len.* <= 1) return;
+    const root_len = (std.Io.Dir.path.componentIterator(path[0..path_len.*]).root() orelse return).len;
+    if (path_len.* <= root_len) return;
 
     var index = path_len.* - 1;
-    while (index > 0 and path[index] != std.Io.Dir.path.sep) {
+    while (index > root_len and !std.Io.Dir.path.isSep(path[index])) {
         index -= 1;
     }
-    path_len.* = if (index == 0) 1 else index;
+    path_len.* = @max(index, root_len);
 }
 
 fn appendBoundedPathComponent(
@@ -778,7 +792,7 @@ fn appendBoundedPathComponent(
         return error.InvalidPath;
     }
 
-    const needs_separator = path_len.* > 1;
+    const needs_separator = path_len.* > 0 and !std.Io.Dir.path.isSep(scratch[path_len.* - 1]);
     const required_len = path_len.* + component.len + @intFromBool(needs_separator);
     if (required_len > scratch.len) return error.InvalidPath;
 
@@ -934,7 +948,15 @@ pub fn resolveCreateTargetFromNearestExisting(
     workspace_root: []const u8,
     absolute: []const u8,
 ) ![]const u8 {
-    try ensureCreateTargetSymlinksInsideWorkspace(arena, workspace_root, absolute, 0);
+    // `/` means "the whole filesystem". Windows names that root `C:\`, so the
+    // path's own root stands in for it, or every path would look outside it.
+    var root = workspace_root;
+    if (comptime builtin_mod.os.tag == .windows) {
+        if (std.mem.eql(u8, root, "/")) {
+            root = std.Io.Dir.path.componentIterator(absolute).root() orelse root;
+        }
+    }
+    try ensureCreateTargetSymlinksInsideWorkspace(arena, root, absolute, 0);
 
     var missing_components: std.ArrayList([]const u8) = .empty;
     defer missing_components.deinit(arena);
@@ -942,7 +964,7 @@ pub fn resolveCreateTargetFromNearestExisting(
     var current = absolute;
     while (true) {
         if (io_mod.realpathAlloc(arena, current)) |existing| {
-            try ensurePathInsideWorkspace(workspace_root, existing);
+            try ensurePathInsideWorkspace(root, existing);
 
             if (missing_components.items.len > 0) {
                 var dir = try std.Io.Dir.openDirAbsolute(io_mod.getIo(), existing, .{});
@@ -1091,18 +1113,28 @@ pub fn workspaceRelativePath(
     absolute: []const u8,
 ) ![]const u8 {
     if (!pathInside(workspace_root, absolute)) return arena.dupe(u8, absolute);
-    return std.Io.Dir.path.relativeAlloc(arena, "/", null, workspace_root, absolute) catch try arena.dupe(u8, absolute);
+    const relative = std.Io.Dir.path.relativeAlloc(arena, "/", null, workspace_root, absolute) catch
+        return try arena.dupe(u8, absolute);
+    if (builtin_mod.os.tag == .windows) {
+        std.mem.replaceScalar(u8, relative, '\\', '/');
+    }
+    return relative;
 }
 
 pub fn ensureParentDirectories(path_abs: []const u8) !void {
     const parent = std.Io.Dir.path.dirname(path_abs) orelse return;
+    const zio = io_mod.getIo();
 
-    var root = try std.Io.Dir.openDirAbsolute(io_mod.getIo(), "/", .{});
-    defer root.close(io_mod.getIo());
+    const root_path = std.Io.Dir.path.componentIterator(parent).root() orelse return error.InvalidPath;
+    var root = try std.Io.Dir.openDirAbsolute(zio, root_path, .{});
+    defer root.close(zio);
 
-    const relative_to_root = std.mem.trimStart(u8, parent, "/");
+    var relative_to_root = parent[root_path.len..];
+    while (relative_to_root.len > 0 and std.Io.Dir.path.isSep(relative_to_root[0])) {
+        relative_to_root = relative_to_root[1..];
+    }
     if (relative_to_root.len == 0) return;
-    try root.createDirPath(io_mod.getIo(), relative_to_root);
+    try root.createDirPath(zio, relative_to_root);
 }
 
 const PathEntryParts = struct {
@@ -1153,11 +1185,22 @@ fn invalidPathEntryBasename(basename: []const u8) bool {
 }
 
 pub fn pathInside(root: []const u8, candidate: []const u8) bool {
-    if (std.mem.eql(u8, root, candidate)) return true;
-    if (!std.mem.startsWith(u8, candidate, root)) return false;
+    if (root.len > candidate.len) return false;
+    for (root, candidate[0..root.len]) |root_byte, candidate_byte| {
+        if (pathByteEqual(root_byte, candidate_byte)) continue;
+        return false;
+    }
+    if (root.len == candidate.len) return true;
     if (root.len == 0) return false;
-    if (root[root.len - 1] == std.Io.Dir.path.sep) return true;
-    return candidate.len > root.len and candidate[root.len] == std.Io.Dir.path.sep;
+    if (std.Io.Dir.path.isSep(root[root.len - 1])) return true;
+    return std.Io.Dir.path.isSep(candidate[root.len]);
+}
+
+fn pathByteEqual(lhs: u8, rhs: u8) bool {
+    if (lhs == rhs) return true;
+    if (builtin_mod.os.tag != .windows) return false;
+    if (std.Io.Dir.path.isSep(lhs) and std.Io.Dir.path.isSep(rhs)) return true;
+    return std.ascii.toLower(lhs) == std.ascii.toLower(rhs);
 }
 
 /// The model-visible form of `path`: relative to `workspace_root` when it lies

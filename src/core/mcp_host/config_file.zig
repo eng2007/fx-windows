@@ -544,7 +544,7 @@ test "the profile is replaced durably: a held descriptor keeps the old file, the
     {
         var seed = try fx_dir.openFile(io, "mcp.json", .{ .mode = .read_write });
         defer seed.close(io);
-        try seed.setPermissions(io, compat.filePermissionsFromMode(0o644));
+        try compat.setFilePermissions(seed, io, compat.filePermissionsFromMode(0o644));
     }
 
     // Hold the pre-save file open. A rename-over leaves this descriptor on the

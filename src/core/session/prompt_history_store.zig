@@ -293,7 +293,7 @@ pub const Store = struct {
         if (initial.kind != .file or initial.nlink != 1) return error.DurablePathUnsafe;
         if (writable) {
             if (comptime !compat.is_windows) {
-                file.setPermissions(zio, private_file_permissions) catch {
+                compat.setFilePermissions(file, zio, private_file_permissions) catch {
                     return error.PrivateStatePermissionsUnsupported;
                 };
             }
@@ -306,7 +306,7 @@ pub const Store = struct {
             if (self.fail_history_parent_sync) {
                 return error.DurableLayoutFailed;
             }
-            io_mod.syncVerifiedDir(self.durable_home.?.dir) catch {
+            io_mod.syncVerifiedDirBestEffort(self.durable_home.?.dir) catch {
                 return error.DurableLayoutFailed;
             };
         }

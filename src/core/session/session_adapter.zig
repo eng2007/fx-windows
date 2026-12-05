@@ -11268,7 +11268,7 @@ test "a resume makes a hand-made ~/.fx private instead of refusing the session" 
     defer testing.allocator.free(id);
     try OldSideFolder.commitTurn(&t, s);
     s.close();
-    try t.tmp.dir.setFilePermissions(io_mod.getIo(), ".fx", compat.filePermissionsFromMode(0o755), .{});
+    try compat.setDirEntryPermissions(t.tmp.dir, io_mod.getIo(), ".fx", compat.filePermissionsFromMode(0o755), .{});
 
     const r = try Session.resumeSession(testing.allocator, &t.store, .{ .id = id }, "/w", .ask);
     r.close();
@@ -12034,8 +12034,8 @@ test "a turn the store cannot start keeps its prompt images inline and does not 
     try std.Io.Dir.cwd().createDirPath(io, t.store.manager.root_path);
     var root = try std.Io.Dir.openDirAbsolute(io, t.store.manager.root_path, .{ .iterate = true });
     defer root.close(io);
-    try root.setPermissions(io, compat.filePermissionsFromMode(0o500));
-    defer root.setPermissions(io, compat.filePermissionsFromMode(0o700)) catch {};
+    try compat.setDirPermissions(root, io, compat.filePermissionsFromMode(0o500));
+    defer compat.setDirPermissions(root, io, compat.filePermissionsFromMode(0o700)) catch {};
     if (writesWhateverTheMode(root)) return error.SkipZigTest;
     try s.savePromptImages(arena.allocator(), &images);
     try testing.expectEqual(@as(?[]u8, null), images[0].blob_path);
@@ -12211,12 +12211,12 @@ const V1Home = struct {
         for (ids) |id| {
             var dir = try v1.t.tmp.dir.openDir(io, try v1.sessionPath(id, ""), .{ .iterate = true });
             defer dir.close(io);
-            try dir.setPermissions(io, compat.filePermissionsFromMode(0o755));
+            try compat.setDirPermissions(dir, io, compat.filePermissionsFromMode(0o755));
             var walker = try dir.walk(a);
             defer walker.deinit();
             while (try walker.next(io)) |entry| switch (entry.kind) {
-                .directory => try dir.setFilePermissions(io, entry.path, compat.filePermissionsFromMode(0o755), .{}),
-                .file => try dir.setFilePermissions(io, entry.path, compat.filePermissionsFromMode(0o644), .{}),
+                .directory => try compat.setDirEntryPermissions(dir, io, entry.path, compat.filePermissionsFromMode(0o755), .{}),
+                .file => try compat.setDirEntryPermissions(dir, io, entry.path, compat.filePermissionsFromMode(0o644), .{}),
                 else => {},
             };
         }
@@ -12497,7 +12497,7 @@ test "a v1 session's hosted terminal folders an old fx left readable by others c
         defer alloc.free(path);
         var dir = try t.tmp.dir.openDir(io, path, .{ .iterate = true });
         defer dir.close(io);
-        try dir.setPermissions(io, compat.filePermissionsFromMode(0o755));
+        try compat.setDirPermissions(dir, io, compat.filePermissionsFromMode(0o755));
     }
 
     const s = try openConverted(&t, id);
@@ -12798,7 +12798,7 @@ test "recover on a v1 session whose lock file others can write says its storage 
     var v1 = try V1Home.init(&t);
     defer v1.deinit();
     const id = (try v1.fixture("plain", 1))[0];
-    try t.tmp.dir.setFilePermissions(io_mod.getIo(), try v1.sessionPath(id, "session.lock"), compat.filePermissionsFromMode(0o666), .{});
+    try compat.setDirEntryPermissions(t.tmp.dir, io_mod.getIo(), try v1.sessionPath(id, "session.lock"), compat.filePermissionsFromMode(0o666), .{});
     const err = if (recover(&t.store, alloc, id)) |recovered| {
         var value = recovered;
         value.deinit(alloc);
@@ -12815,7 +12815,7 @@ test "a v1 family whose subagent folder others can write: recover refuses it as 
     var v1 = try V1Home.init(&t);
     defer v1.deinit();
     const family = try v1.fixture("family", 3);
-    try t.tmp.dir.setFilePermissions(io_mod.getIo(), try v1.sessionPath(family[0], "subagent"), compat.filePermissionsFromMode(0o777), .{});
+    try compat.setDirEntryPermissions(t.tmp.dir, io_mod.getIo(), try v1.sessionPath(family[0], "subagent"), compat.filePermissionsFromMode(0o777), .{});
     const err = if (recover(&t.store, alloc, family[0])) |recovered| {
         var value = recovered;
         value.deinit(alloc);
@@ -13523,8 +13523,8 @@ test "fx sessions convert says a v1 subagent's own subagent stays with a parent 
     try nestThirdChild(&v1, family);
     var parent = try t.tmp.dir.openDir(io, try v1.sessionPath(family[1], "."), .{});
     defer parent.close(io);
-    parent.setFilePermissions(io, "session.json", compat.filePermissionsFromMode(0o000), .{}) catch return error.SkipZigTest;
-    defer parent.setFilePermissions(io, "session.json", compat.filePermissionsFromMode(0o600), .{}) catch {};
+    compat.setDirEntryPermissions(parent, io, "session.json", compat.filePermissionsFromMode(0o000), .{}) catch return error.SkipZigTest;
+    defer compat.setDirEntryPermissions(parent, io, "session.json", compat.filePermissionsFromMode(0o600), .{}) catch {};
     // Not when the file still opens, as it does for root.
     if (parent.readFileAlloc(io, "session.json", alloc, .limited(1 << 20))) |bytes| {
         alloc.free(bytes);
@@ -13744,7 +13744,7 @@ test "a v1 session whose folder others can write is refused as unsafe by show, r
     const ids = try v1.fixture("side", 1);
     const id = ids[0];
     for ([_]std.posix.mode_t{ 0o757, 0o775 }) |mode| {
-        try t.tmp.dir.setFilePermissions(io_mod.getIo(), try v1.sessionPath(id, ""), compat.filePermissionsFromMode(mode), .{});
+        try compat.setDirEntryPermissions(t.tmp.dir, io_mod.getIo(), try v1.sessionPath(id, ""), compat.filePermissionsFromMode(mode), .{});
         if (readSession(&t.store, alloc, id)) |shown| {
             var value = shown;
             value.deinit(alloc);
@@ -13761,7 +13761,7 @@ test "a v1 session whose folder others can write is refused as unsafe by show, r
         try testing.expectError(error.NotFound, t.store.manager.peek(alloc, id));
     }
     // Readable by others only, it shows and converts (D61).
-    try t.tmp.dir.setFilePermissions(io_mod.getIo(), try v1.sessionPath(id, ""), compat.filePermissionsFromMode(0o755), .{});
+    try compat.setDirEntryPermissions(t.tmp.dir, io_mod.getIo(), try v1.sessionPath(id, ""), compat.filePermissionsFromMode(0o755), .{});
     var shown = try readSession(&t.store, alloc, id);
     shown.deinit(alloc);
     const s = try openConverted(&t, id);
@@ -13793,7 +13793,7 @@ test "a v1 family whose subagent folder others can write is refused with the sub
     var v1 = try V1Home.init(&t);
     defer v1.deinit();
     const family = try v1.fixture("family", 3);
-    try t.tmp.dir.setFilePermissions(io_mod.getIo(), try v1.sessionPath(family[1], ""), compat.filePermissionsFromMode(0o757), .{});
+    try compat.setDirEntryPermissions(t.tmp.dir, io_mod.getIo(), try v1.sessionPath(family[1], ""), compat.filePermissionsFromMode(0o757), .{});
     if (recover(&t.store, alloc, family[0])) |recovered| {
         var value = recovered;
         value.deinit(alloc);
@@ -13820,7 +13820,7 @@ test "a v1 family whose root's subagent folder others can write is refused, nami
     var v1 = try V1Home.init(&t);
     defer v1.deinit();
     const family = try v1.fixture("family", 3);
-    try t.tmp.dir.setFilePermissions(io_mod.getIo(), try v1.sessionPath(family[0], "subagent"), compat.filePermissionsFromMode(0o777), .{});
+    try compat.setDirEntryPermissions(t.tmp.dir, io_mod.getIo(), try v1.sessionPath(family[0], "subagent"), compat.filePermissionsFromMode(0o777), .{});
     if (readSession(&t.store, alloc, family[0])) |shown| {
         var value = shown;
         value.deinit(alloc);
@@ -13845,7 +13845,7 @@ test "a v1 family whose children.json others can write is refused before it chan
     var v1 = try V1Home.init(&t);
     defer v1.deinit();
     const family = try v1.fixture("family", 3);
-    try t.tmp.dir.setFilePermissions(io_mod.getIo(), try v1.sessionPath(family[0], "subagent/children.json"), compat.filePermissionsFromMode(0o646), .{});
+    try compat.setDirEntryPermissions(t.tmp.dir, io_mod.getIo(), try v1.sessionPath(family[0], "subagent/children.json"), compat.filePermissionsFromMode(0o646), .{});
     if (readSession(&t.store, alloc, family[0])) |shown| {
         var value = shown;
         value.deinit(alloc);
@@ -13875,7 +13875,7 @@ test "a writable v1 entry's name reaches the reason terminal-safe, and a name to
     defer folder.close(io);
     const hostile = "x\x1b]0;PWNED\x07\x1b[31mred";
     folder.writeFile(io, .{ .sub_path = hostile, .data = "", .flags = .{ .permissions = compat.filePermissionsFromMode(0o666) } }) catch return error.SkipZigTest;
-    try folder.setFilePermissions(io, hostile, compat.filePermissionsFromMode(0o666), .{});
+    try compat.setDirEntryPermissions(folder, io, hostile, compat.filePermissionsFromMode(0o666), .{});
     try testing.expectError(error.InvalidSessionFormat, openConverted(&t, id));
     const text = t.store.problem.text();
     try testing.expect(std.mem.findScalar(u8, text, 0x1b) == null);
@@ -13889,7 +13889,7 @@ test "a writable v1 entry's name reaches the reason terminal-safe, and a name to
     // reason would not fit whole.
     const long: [255]u8 = @splat(0x01);
     folder.writeFile(io, .{ .sub_path = &long, .data = "" }) catch return error.SkipZigTest;
-    try folder.setFilePermissions(io, &long, compat.filePermissionsFromMode(0o666), .{});
+    try compat.setDirEntryPermissions(folder, io, &long, compat.filePermissionsFromMode(0o666), .{});
     try testing.expectError(error.InvalidSessionFormat, openConverted(&t, id));
     try testing.expectEqualStrings(try std.mem.print(&buffer, "others can write something in its folder, so its files may not be the ones fx saved; make it private with `chmod -R go-w ~/.fx/sessions/{s}`", .{id}), t.store.problem.text());
 }
@@ -13902,7 +13902,7 @@ test "a v1 session whose events file others can write is refused like a writable
     var v1 = try V1Home.init(&t);
     defer v1.deinit();
     const id = (try v1.fixture("side", 1))[0];
-    try t.tmp.dir.setFilePermissions(io_mod.getIo(), try v1.sessionPath(id, "events.jsonl"), compat.filePermissionsFromMode(0o646), .{});
+    try compat.setDirEntryPermissions(t.tmp.dir, io_mod.getIo(), try v1.sessionPath(id, "events.jsonl"), compat.filePermissionsFromMode(0o646), .{});
     if (readSession(&t.store, alloc, id)) |shown| {
         var value = shown;
         value.deinit(alloc);
@@ -13931,7 +13931,7 @@ test "a converted session whose v1 folder comes back writable by others is kept,
     try testing.expect(!V1Home.exists(&t, id));
     // The v1 copy is back, and others can write it.
     _ = try v1.fixture("side", 1);
-    try t.tmp.dir.setFilePermissions(io_mod.getIo(), try v1.sessionPath(id, ""), compat.filePermissionsFromMode(0o757), .{});
+    try compat.setDirEntryPermissions(t.tmp.dir, io_mod.getIo(), try v1.sessionPath(id, ""), compat.filePermissionsFromMode(0o757), .{});
     for (0..2) |_| {
         var report = try convertAll(&t.store, alloc);
         defer report.deinit(alloc);
@@ -13956,7 +13956,7 @@ test "a v1 profile an old release left readable by others converts (D61)" {
     for ([_][]const u8{ ".fx", ".fx/sessions", try v1.sessionPath(v1_open_id, "") }) |path| {
         var dir = try t.tmp.dir.openDir(io, path, .{ .iterate = true });
         defer dir.close(io);
-        try dir.setPermissions(io, compat.filePermissionsFromMode(0o755));
+        try compat.setDirPermissions(dir, io, compat.filePermissionsFromMode(0o755));
     }
     const s = try openConverted(&t, v1_open_id);
     defer s.close();
@@ -14341,8 +14341,8 @@ test "a new session never takes an id v1's folder could not be checked for (D61)
     try t.tmp.dir.createDirPath(io, ".fx/sessions");
     var sessions = try t.tmp.dir.openDir(io, ".fx/sessions", .{ .iterate = true });
     defer sessions.close(io);
-    try sessions.setPermissions(io, compat.filePermissionsFromMode(0o000));
-    defer sessions.setPermissions(io, compat.filePermissionsFromMode(0o700)) catch {};
+    try compat.setDirPermissions(sessions, io, compat.filePermissionsFromMode(0o000));
+    defer compat.setDirPermissions(sessions, io, compat.filePermissionsFromMode(0o700)) catch {};
     if (writesWhateverTheMode(sessions)) return error.SkipZigTest;
     var model = "m".*;
     try testing.expectError(error.SessionStoreUnavailable, Session.create(testing.allocator, &t.store, "/w", .ask, testSeed(&model)));

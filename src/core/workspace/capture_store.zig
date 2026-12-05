@@ -1013,7 +1013,7 @@ fn ensurePrivateDir(io: std.Io, path: []const u8) !void {
     // which fchmod rejects with EBADF (as `settings_store` opens its home).
     var dir = try std.Io.Dir.openDirAbsolute(io, path, .{ .iterate = true, .follow_symlinks = false });
     defer dir.close(io);
-    try dir.setPermissions(io, compat.filePermissionsFromMode(0o700));
+    try compat.setDirPermissions(dir, io, compat.filePermissionsFromMode(0o700));
 }
 
 fn withFailure(base: Outcome, status: Status, reason: policy.Reason) Outcome {
@@ -2423,7 +2423,7 @@ const TestRepos = struct {
     }
 
     fn chmod(self: TestRepos, sub_path: []const u8, mode: std.posix.mode_t) !void {
-        try std.Io.Dir.cwd().setFilePermissions(testing.io, try self.path(sub_path), compat.filePermissionsFromMode(mode), .{});
+        try compat.setDirEntryPermissions(std.Io.Dir.cwd(), testing.io, try self.path(sub_path), compat.filePermissionsFromMode(mode), .{});
     }
 
     fn remove(self: TestRepos, sub_path: []const u8) !void {
@@ -3219,8 +3219,8 @@ test "capture store: the object copy stops at the deadline, and a failed copy le
     // A copy that fails moves no ref, and the capture claims no tree.
     if (std.c.getuid() == 0) return;
     const pack_dir = try std.Io.Dir.path.join(repos.arena, &.{ store.git_dir, "objects", "pack" });
-    try std.Io.Dir.cwd().setFilePermissions(testing.io, pack_dir, compat.filePermissionsFromMode(0o500), .{});
-    defer std.Io.Dir.cwd().setFilePermissions(testing.io, pack_dir, compat.filePermissionsFromMode(0o700), .{}) catch {};
+    try compat.setDirEntryPermissions(std.Io.Dir.cwd(), testing.io, pack_dir, compat.filePermissionsFromMode(0o500), .{});
+    defer compat.setDirEntryPermissions(std.Io.Dir.cwd(), testing.io, pack_dir, compat.filePermissionsFromMode(0o700), .{}) catch {};
     // Staged, so only the user's objects hold it and the copy must write a
     // pack; what the store already holds in its packs is not copied again.
     try repos.write("repo/later.txt", "later\n");
@@ -3229,7 +3229,7 @@ test "capture store: the object copy stops at the deadline, and a failed copy le
     try expectNotStored(failed);
     try testing.expectEqual(policy.Reason.io_error, failed.reason.?);
     try testing.expectEqualStrings(first.commit.?, (try repos.storeRef(repo, try repos.sessionRef(repo, "s"))).?);
-    try std.Io.Dir.cwd().setFilePermissions(testing.io, pack_dir, compat.filePermissionsFromMode(0o700), .{});
+    try compat.setDirEntryPermissions(std.Io.Dir.cwd(), testing.io, pack_dir, compat.filePermissionsFromMode(0o700), .{});
     _ = try expectComplete(try repos.captureRepo(repo, "s"));
 }
 
@@ -3410,7 +3410,7 @@ test "capture store: repository filters, fsmonitor and hooks never run during a 
     try repos.makeShapes("trap");
     try repos.dirtyShapes("trap");
     try TestRepos.writeAbsolute(repos.sentinel, try repos.arena.print("#!/bin/sh\necho ran >> '{s}'\ncat\n", .{repos.sentinel_log}));
-    try std.Io.Dir.cwd().setFilePermissions(testing.io, repos.sentinel, compat.filePermissionsFromMode(0o755), .{});
+    try compat.setDirEntryPermissions(std.Io.Dir.cwd(), testing.io, repos.sentinel, compat.filePermissionsFromMode(0o755), .{});
     try repos.write("trap/.gitattributes", "*.txt filter=evil\n");
     _ = try repos.gitIn("trap", &.{ "config", "filter.evil.clean", repos.sentinel });
     _ = try repos.gitIn("trap", &.{ "config", "filter.evil.process", repos.sentinel });
@@ -4867,6 +4867,9 @@ test "capture store: a gitdir file into another checkout's separate git director
 }
 
 test "capture store: a user's index that is a pipe is rebuilt from HEAD, never opened" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     if (!builtin.link_libc) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -4883,9 +4886,13 @@ test "capture store: a user's index that is a pipe is rebuilt from HEAD, never o
     // itself never opened it.
     try testing.expect(took_ms < fifo_guard_ms);
     try testing.expectEqual(@as(?IndexStart, .rebuilt), outcome.index);
+    }
 }
 
 test "capture store: a linked worktree's gitdir record that is a pipe is never opened" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     if (!builtin.link_libc) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -4902,6 +4909,7 @@ test "capture store: a linked worktree's gitdir record that is a pipe is never o
     try testing.expect(took_ms < fifo_guard_ms);
     try expectNotStored(outcome);
     try testing.expectEqual(policy.Reason.foreign_git_dir, outcome.reason.?);
+    }
 }
 
 test "capture store: creating the store runs on its own budget, so a slow first setup still captures" {
@@ -5393,7 +5401,7 @@ test "capture store: a pack index is searched on disk and in memory alike, and a
     };
     const idx_path = try std.Io.Dir.path.join(repos.arena, &.{ pack_dir, idx_name.? });
     const bytes = try TestRepos.readAbsolute(repos.arena, idx_path);
-    try std.Io.Dir.cwd().setFilePermissions(testing.io, idx_path, compat.filePermissionsFromMode(0o644), .{});
+    try compat.setDirEntryPermissions(std.Io.Dir.cwd(), testing.io, idx_path, compat.filePermissionsFromMode(0o644), .{});
     try TestRepos.writeAbsolute(idx_path, bytes[0 .. bytes.len / 2]);
     var truncated = try OwnPacks.load(repos.arena, testing.allocator, testing.io, try repos.path("repo/.git"), .sha1);
     defer truncated.deinit(testing.io);
@@ -5797,7 +5805,7 @@ fn unblock(path: []const u8) void {
 fn setFolderMode(path: []const u8, mode: std.posix.mode_t) !void {
     var parent = try std.Io.Dir.openDirAbsolute(testing.io, std.Io.Dir.path.dirname(path).?, .{});
     defer parent.close(testing.io);
-    try parent.setFilePermissions(testing.io, std.Io.Dir.path.basename(path), compat.filePermissionsFromMode(mode), .{});
+    try compat.setDirEntryPermissions(parent, testing.io, std.Io.Dir.path.basename(path), compat.filePermissionsFromMode(mode), .{});
 }
 
 fn markerPath(repos: TestRepos, repo: Repository) ![]const u8 {
@@ -6057,8 +6065,8 @@ test "capture retention: a store that cannot be pruned stops eviction after the 
     const pack = try std.Io.Dir.path.join(repos.arena, &.{ try repos.store(repo), "objects", "pack" });
     var pack_dir = try std.Io.Dir.openDirAbsolute(testing.io, pack, .{ .iterate = true });
     defer pack_dir.close(testing.io);
-    try pack_dir.setPermissions(testing.io, compat.filePermissionsFromMode(0o500));
-    defer pack_dir.setPermissions(testing.io, compat.filePermissionsFromMode(0o700)) catch {};
+    try compat.setDirPermissions(pack_dir, testing.io, compat.filePermissionsFromMode(0o500));
+    defer compat.setDirPermissions(pack_dir, testing.io, compat.filePermissionsFromMode(0o700)) catch {};
     const probe = try std.Io.Dir.path.join(repos.arena, &.{ pack, "probe" });
     if (std.Io.Dir.createFileAbsolute(testing.io, probe, .{})) |file| {
         // A user that ignores permissions, such as root, can still write.

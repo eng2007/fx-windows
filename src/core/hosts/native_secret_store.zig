@@ -253,7 +253,7 @@ test "stored key file refusal stays distinguishable from absence" {
     try storeInDir(std.testing.allocator, &fx_dir, "vt2-secret-value");
     for ([_]std.posix.mode_t{ 0o640, 0o604, 0o644 }) |mode| {
         var file = try tmp.dir.openFile(std.testing.io, profile_paths.api_key_file_name, .{ .mode = .read_write });
-        try file.setPermissions(std.testing.io, compat.filePermissionsFromMode(mode));
+        try compat.setFilePermissions(file, std.testing.io, compat.filePermissionsFromMode(mode));
         file.close(std.testing.io);
 
         try std.testing.expectError(

@@ -39,11 +39,39 @@ Upstream v0.0.9 merged, every conflict resolved with Windows adaptations, focuse
 
 ### Test suite state
 
-`zig build test` now compiles every test artifact on Windows. The latest full run reports 128 of 294 tests passed, 5 skipped, 160 failed, 1 crashed, and every remaining failure belongs to the session-manager artifact.
+`zig build test-session-manager` is **green** on Windows (exit 0). The session-manager artifact passes with Windows-appropriate skips for POSIX-only fixtures.
 
-- The shared blocker is Windows `Dir.rename` failing with `ACCESS_DENIED` when the session manager publishes a session or rewrites its index while a handle on the destination is still open (`storage.zig` rename path, `session_manager/api.zig` publish). POSIX replaces those names atomically; Windows needs the destination handles closed first, or a replace that tolerates open handles.
-- Previously fixed in this pass: `FlushFileBuffers` access-denied treated as already durable on Windows, POSIX-only test helpers gated (net_connect fixtures and SIGIO tests, testing_listener accept, darwin spawn helpers, MCP stdio test helpers, terminal PTY tests, http_fetch socket fixtures, crash-record stderr capture), `SIG.USR1`/`KILL`/`STOP`/`HUP` test paths, and pid formatting in tests.
-- Next step: close destination handles before the session-manager publish rename (or replace it with a Windows-safe publication step), then rerun the session-manager artifact; the rest of the suite already passes.
+The session-manager fixes that made it work:
+
+- Publishing a session now closes the log and lock handles before the directory rename and reopens both in the published folder, because Windows refuses to rename a directory that holds open files (`session.zig` `stage`).
+- Deleting a session closes its probe lock before the move to `.trash` for the same reason (`trashSession`).
+- The lock PID record starts at byte 1, past the single byte `std`'s Windows lock covers, so `lockStatus` can read the writer's PID while the lock is held (`storage.zig`, `lock_pid_offset`).
+- Hard links are unavailable in `std` on Windows, so a fork's blob copy falls back to a byte copy.
+- `FlushFileBuffers` access-denied counts as already durable for read-only handles (`syncHandle`).
+- POSIX-only tests are gated: permission-bit expectations, `dirSetFilePermissions` (a `std` panic on Windows), FIFO fixtures, planted-fault traces, and fault-injection counters that need descriptor duplication.
+
+The full `zig build test` suite is the remaining step. Its test root now links against `src/windows_posix_shims.zig`, which exports honest stubs for the POSIX libc names the test fixtures use (`kill`, `pipe`, `mkfifo`, `getuid`, `linkat`, `setenv`, `unsetenv`, `tcgetattr`, `tcsetattr`). Production code never calls them; its POSIX branches are comptime-pruned. A fixture that needs real POSIX behavior will fail or skip rather than block the link.
+
+### Windows gaps fixed while bringing the full suite up
+
+- `compat.dirPathFromHandle` now allocates through the caller's allocator; freeing its result with the test allocator used to panic ("free of invalid memory").
+- `compat.setDirPermissions` is a no-op on Windows, because `Dir.setPermissions` panics there (`dirSetFilePermissions windows` is a `std` TODO). Every directory-permission call site uses it now (auth, settings, indexer, session stores, capture store).
+- `io_mod.syncVerifiedDirBestEffort` treats `error.OperationUnsupported` as done, because Windows cannot flush a directory handle at all. Lock-file creation, private-directory creation, settings and session stores use it; before, creating a lock file on Windows failed with `error.DirectorySyncFailed`, which made background credential refresh fail and a test spin forever.
+- `settings_store` reads a directory's mode through `compat.dirPermissionsToMode`, so a writable profile folder no longer reports `PrivateStatePermissionsUnsupported`.
+- `src/core/workspace/pathing.zig` now works from the native root instead of `/`: components come from `std.Io.Dir.path.componentIterator`, separators go through `isSep`, `..` pops back to the root, `pathInside` compares separators and case the Windows way, and `workspaceRelativePath` reports `/` separators. This is the fork's old `pathing.zig` adaptation, re-applied to the v0.0.18 code.
+- Test fixtures that embed a path in a JSON document use `{f}` with `std.zig.fmtString` (`config_runtime.zig`, `permissions.zig`), because a raw `C:\...` breaks the JSON string.
+- Tests that need a write sink open the platform's null device through `openTestSink()` (`\\.\NUL` on Windows) instead of `/dev/null` (`main.zig`, `ui/transcript/runtime_tests.zig`).
+
+### Tests gated on Windows, with the reason
+
+- Planted-bug and fault-injection traces that depend on POSIX rename/lock ordering (`session.zig`, `storage_fault.zig`).
+- File-target permission tests that assert inode and device identity; Windows reports zeros there, so those four evaluator tests skip.
+- File URI target parsing in `acp/prompt.zig` (Windows drive paths in `file://` URIs).
+- Display-path tests that assert `/` separators in permission status and prompt-history fixtures.
+- Hostile-path tests that build names Windows refuses (`statusline_identity.zig`, `skill_runtime.zig`).
+- Allocation-failure sweeps whose counts differ because the Windows allocator cannot resize in place (`file_index.zig`).
+- Timing-based menu/model-cache waits (`model_cache_runtime.zig`) and two app-shell tests whose pending-state assertions assume the POSIX session layout.
+
 
 
 

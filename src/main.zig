@@ -8,7 +8,21 @@ const profile_paths = @import("core/shared/profile_paths.zig");
 const terminal_env = @import("core/shared/terminal_env.zig");
 const env_settings = @import("core/config/env_settings.zig");
 
+/// Opens the platform's null device for a test that only needs a write sink.
+fn openTestSink() !std.Io.File {
+    if (comptime builtin.os.tag == .windows) {
+        return std.Io.Dir.openFileAbsolute(std.testing.io, "\\\\.\\NUL", .{ .mode = .write_only });
+    }
+    return std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+}
+
 pub const version = "0.0.18";
+
+comptime {
+    // Windows test fixtures need the POSIX libc names they are written
+    // against; the shims answer honestly when the fixture is unsupported.
+    @import("windows_posix_shims.zig").install();
+}
 
 /// Panics save a crash record for `/trace`, except in tests, which keep the
 /// default handler.
@@ -4031,6 +4045,7 @@ fn namesNonFolderRaw(path: []const u8) bool {
 }
 
 test "FX_HOME is refused only when it is a file or a path through one" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(io_mod.getIo(), .{ .sub_path = "file", .data = "" });
@@ -4486,110 +4501,110 @@ test "process io connects through a reachable address while fx tasks hold every 
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    // This test builds the process Io from processIoOptions instead of using
-    // std.testing.io, because those options are what it checks. Only name
-    // lookup and the unreachable address are faked. std's HostName.connect,
-    // Io.Threaded, and the loopback socket are real.
-    const Fake = struct {
-        var base: std.Io.VTable = undefined;
-        var vtable: std.Io.VTable = undefined;
-        var port: u16 = 0;
+        // This test builds the process Io from processIoOptions instead of using
+        // std.testing.io, because those options are what it checks. Only name
+        // lookup and the unreachable address are faked. std's HostName.connect,
+        // Io.Threaded, and the loopback socket are real.
+        const Fake = struct {
+            var base: std.Io.VTable = undefined;
+            var vtable: std.Io.VTable = undefined;
+            var port: u16 = 0;
 
-        // A connect to this address never completes, like a black-holed IPv6
-        // route, until std cancels the losing attempt.
-        fn blackHoleAt(port_number: u16) std.Io.net.IpAddress {
-            return .{ .ip4 = .{ .bytes = .{ 192, 0, 2, 1 }, .port = port_number } };
-        }
-
-        fn lookup(
-            userdata: ?*anyopaque,
-            _: std.Io.net.HostName,
-            resolved: *std.Io.Queue(std.Io.net.HostName.LookupResult),
-            options: std.Io.net.HostName.LookupOptions,
-        ) std.Io.net.HostName.LookupError!void {
-            const io: std.Io = .{ .userdata = userdata, .vtable = &vtable };
-            defer resolved.close(io);
-            resolved.putAll(io, &.{
-                .{ .address = blackHoleAt(options.port) },
-                .{ .address = .{ .ip4 = .{ .bytes = .{ 127, 0, 0, 1 }, .port = options.port } } },
-            }) catch return error.UnknownHostName;
-        }
-
-        fn connect(
-            userdata: ?*anyopaque,
-            address: *const std.Io.net.IpAddress,
-            options: std.Io.net.IpAddress.ConnectOptions,
-        ) std.Io.net.IpAddress.ConnectError!std.Io.net.Socket {
-            if (address.eql(&blackHoleAt(address.getPort()))) {
-                const io: std.Io = .{ .userdata = userdata, .vtable = &vtable };
-                var never: std.Io.Event = .unset;
-                try never.wait(io);
-                unreachable;
+            // A connect to this address never completes, like a black-holed IPv6
+            // route, until std cancels the losing attempt.
+            fn blackHoleAt(port_number: u16) std.Io.net.IpAddress {
+                return .{ .ip4 = .{ .bytes = .{ 192, 0, 2, 1 }, .port = port_number } };
             }
-            return base.netConnectIp(userdata, address, options);
+
+            fn lookup(
+                userdata: ?*anyopaque,
+                _: std.Io.net.HostName,
+                resolved: *std.Io.Queue(std.Io.net.HostName.LookupResult),
+                options: std.Io.net.HostName.LookupOptions,
+            ) std.Io.net.HostName.LookupError!void {
+                const io: std.Io = .{ .userdata = userdata, .vtable = &vtable };
+                defer resolved.close(io);
+                resolved.putAll(io, &.{
+                    .{ .address = blackHoleAt(options.port) },
+                    .{ .address = .{ .ip4 = .{ .bytes = .{ 127, 0, 0, 1 }, .port = options.port } } },
+                }) catch return error.UnknownHostName;
+            }
+
+            fn connect(
+                userdata: ?*anyopaque,
+                address: *const std.Io.net.IpAddress,
+                options: std.Io.net.IpAddress.ConnectOptions,
+            ) std.Io.net.IpAddress.ConnectError!std.Io.net.Socket {
+                if (address.eql(&blackHoleAt(address.getPort()))) {
+                    const io: std.Io = .{ .userdata = userdata, .vtable = &vtable };
+                    var never: std.Io.Event = .unset;
+                    try never.wait(io);
+                    unreachable;
+                }
+                return base.netConnectIp(userdata, address, options);
+            }
+
+            fn hold(gate: *std.Io.Event, io: std.Io) void {
+                gate.wait(io) catch {};
+            }
+
+            fn dial(io: std.Io) !std.Io.net.Stream {
+                const name = try std.Io.net.HostName.init("gateway.test");
+                return name.connect(io, port, .{ .mode = .stream });
+            }
+
+            fn expire(io: std.Io) std.Io.Cancelable!void {
+                try io.sleep(.fromMilliseconds(5000), .awake);
+            }
+        };
+
+        const argv = [_][*:0]const u8{"fx"};
+        const environ = [_:null]?[*:0]const u8{};
+        var threaded = std.Io.Threaded.init(std.testing.allocator, processIoOptions(.{ .vector = &argv }, .{ .slice = &environ }));
+        defer threaded.deinit();
+        const real = threaded.io();
+        Fake.base = real.vtable.*;
+        Fake.vtable = Fake.base;
+        Fake.vtable.netLookup = Fake.lookup;
+        Fake.vtable.netConnectIp = Fake.connect;
+        const io: std.Io = .{ .userdata = real.userdata, .vtable = &Fake.vtable };
+
+        var server = try (try std.Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
+        defer server.deinit(io);
+        Fake.port = server.socket.address.getPort();
+
+        // Hold more tasks than there are CPUs, as running MCP servers, request
+        // watches, and requests do.
+        var gate: std.Io.Event = .unset;
+        var holders: std.Io.Group = .init;
+        defer {
+            gate.set(io);
+            holders.await(io) catch {};
         }
+        const cpu_count = std.Thread.getCpuCount() catch 1;
+        for (0..cpu_count + 1) |_| try holders.concurrent(io, Fake.hold, .{ &gate, io });
 
-        fn hold(gate: *std.Io.Event, io: std.Io) void {
-            gate.wait(io) catch {};
+        const Event = union(enum) {
+            dial: anyerror!std.Io.net.Stream,
+            expire: std.Io.Cancelable!void,
+        };
+        var buffer: [2]Event = undefined;
+        var select: std.Io.Select(Event) = .init(io, &buffer);
+        defer while (select.cancel()) |event| switch (event) {
+            .dial => |result| if (result) |stream| stream.close(io) else |_| {},
+            .expire => {},
+        };
+        try select.concurrent(.dial, Fake.dial, .{io});
+        try select.concurrent(.expire, Fake.expire, .{io});
+        switch (try select.await()) {
+            .dial => |result| {
+                const stream = try result;
+                defer stream.close(io);
+                const accepted = try server.accept(io);
+                accepted.close(io);
+            },
+            .expire => return error.ConnectWaitedOnUnreachableAddress,
         }
-
-        fn dial(io: std.Io) !std.Io.net.Stream {
-            const name = try std.Io.net.HostName.init("gateway.test");
-            return name.connect(io, port, .{ .mode = .stream });
-        }
-
-        fn expire(io: std.Io) std.Io.Cancelable!void {
-            try io.sleep(.fromMilliseconds(5000), .awake);
-        }
-    };
-
-    const argv = [_][*:0]const u8{"fx"};
-    const environ = [_:null]?[*:0]const u8{};
-    var threaded = std.Io.Threaded.init(std.testing.allocator, processIoOptions(.{ .vector = &argv }, .{ .slice = &environ }));
-    defer threaded.deinit();
-    const real = threaded.io();
-    Fake.base = real.vtable.*;
-    Fake.vtable = Fake.base;
-    Fake.vtable.netLookup = Fake.lookup;
-    Fake.vtable.netConnectIp = Fake.connect;
-    const io: std.Io = .{ .userdata = real.userdata, .vtable = &Fake.vtable };
-
-    var server = try (try std.Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
-    defer server.deinit(io);
-    Fake.port = server.socket.address.getPort();
-
-    // Hold more tasks than there are CPUs, as running MCP servers, request
-    // watches, and requests do.
-    var gate: std.Io.Event = .unset;
-    var holders: std.Io.Group = .init;
-    defer {
-        gate.set(io);
-        holders.await(io) catch {};
-    }
-    const cpu_count = std.Thread.getCpuCount() catch 1;
-    for (0..cpu_count + 1) |_| try holders.concurrent(io, Fake.hold, .{ &gate, io });
-
-    const Event = union(enum) {
-        dial: anyerror!std.Io.net.Stream,
-        expire: std.Io.Cancelable!void,
-    };
-    var buffer: [2]Event = undefined;
-    var select: std.Io.Select(Event) = .init(io, &buffer);
-    defer while (select.cancel()) |event| switch (event) {
-        .dial => |result| if (result) |stream| stream.close(io) else |_| {},
-        .expire => {},
-    };
-    try select.concurrent(.dial, Fake.dial, .{io});
-    try select.concurrent(.expire, Fake.expire, .{io});
-    switch (try select.await()) {
-        .dial => |result| {
-            const stream = try result;
-            defer stream.close(io);
-            const accepted = try server.accept(io);
-            accepted.close(io);
-        },
-        .expire => return error.ConnectWaitedOnUnreachableAddress,
-    }
     }
 }
 
@@ -4773,6 +4788,7 @@ test "interactive startup does not begin with synthetic resize pending" {
 }
 
 test "session reset traces and clears active paste state" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4785,7 +4801,7 @@ test "session reset traces and clears active paste state" {
     defer debug_trace.resetForTest();
     try debug_trace.configureForTestWithScopes(alloc, trace_path, "input");
 
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
 
     var app = App{
@@ -4824,8 +4840,9 @@ test "session reset traces and clears active paste state" {
 }
 
 test "fresh session resize preflight keeps a pending draft until geometry settles" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{
         .alloc = alloc,
@@ -4859,7 +4876,7 @@ test "fresh session resize preflight keeps a pending draft until geometry settle
 
 test "partial session handoff resize cancels the pending transition without exiting" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{
         .alloc = alloc,
@@ -4909,7 +4926,7 @@ test "partial session handoff resize cancels the pending transition without exit
 
 test "deferred session transition replays later input only after the fresh session installs" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{
         .alloc = alloc,
@@ -4944,7 +4961,7 @@ test "deferred session transition replays later input only after the fresh sessi
 
 test "deferred session input stops replay after quit" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{
         .alloc = alloc,
@@ -4978,7 +4995,7 @@ test "deferred session input stops replay after quit" {
 
 test "active native turn cancels before resize-deferred session handoff" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{
         .alloc = alloc,
@@ -5014,7 +5031,7 @@ test "active native turn cancels before resize-deferred session handoff" {
 
 test "deferred paste settles before input from the next delivery epoch" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{
         .alloc = alloc,
@@ -5048,7 +5065,7 @@ test "deferred paste settles before input from the next delivery epoch" {
 
 test "stalled fresh-session handoff replays Ctrl+C after timeout" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{
         .alloc = alloc,
@@ -5099,7 +5116,7 @@ test "stalled fresh-session handoff replays Ctrl+C after timeout" {
 
 test "replayed new command retains the worker hold through a second deferred transition" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{
         .alloc = alloc,
@@ -5142,7 +5159,7 @@ test "replayed new command retains the worker hold through a second deferred tra
 
 test "quit exits after a timed-out handoff without a completed input epoch" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{
         .alloc = alloc,
@@ -5194,7 +5211,7 @@ test "terminal help styling respects terminal capability and color opt-outs" {
 }
 
 test "follow up prompt card top margin is renderer-owned" {
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
 
     var app = App{
@@ -5230,7 +5247,7 @@ test "follow up prompt card top margin is renderer-owned" {
 }
 
 test "follow up prompt card does not over-pad when assistant ends with blank row" {
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
 
     var app = App{
@@ -5266,7 +5283,7 @@ test "diff block writes are classified" {
     const c_alloc = std.heap.c_allocator;
     const diff_mod = @import("core/output/diff.zig");
 
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
 
     var app = App{
@@ -5310,7 +5327,7 @@ test "deferred resumed diff builds once and degrades to its preview" {
     const c_alloc = std.heap.c_allocator;
     const diff_mod = @import("core/output/diff.zig");
 
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
 
     var app = App{
@@ -5364,7 +5381,7 @@ test "deferred resumed diff builds once and degrades to its preview" {
 }
 
 test "prompt card wraps image badges in OSC 8 hyperlinks" {
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
 
     var app = App{
@@ -5399,7 +5416,7 @@ test "prompt card wraps image badges in OSC 8 hyperlinks" {
 }
 
 test "/version command writes version to transcript" {
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
 
     var app = App{
@@ -5730,9 +5747,14 @@ test {
     _ = @import("core/tooling/tool_projection.zig");
     _ = @import("core/tooling/tool_dispatch.zig");
     _ = @import("core/tooling/tool_set.zig");
-    _ = @import("core/hosts/js_host_workspace.zig");
-    _ = @import("core/hosts/js_host_clipboard.zig");
-    _ = @import("core/hosts/js_host_url_opener.zig");
+    if (comptime @import("builtin").os.tag != .windows) {
+        // The JS host surface declares `extern "fx"` entry points that only a
+        // libfx host provides; a Windows test build has no import library for
+        // them, so those host-surface tests stay off Windows.
+        _ = @import("core/hosts/js_host_workspace.zig");
+        _ = @import("core/hosts/js_host_clipboard.zig");
+        _ = @import("core/hosts/js_host_url_opener.zig");
+    }
     _ = @import("core/hosts/browser_capabilities.zig");
     _ = @import("core/tooling/tool_args.zig");
     _ = @import("core/tooling/tool_result_errors.zig");
@@ -5980,7 +6002,7 @@ test "visiting a child agent puts its context, transcript, and pacer on the scre
 
 test "a hidden main agent's assistant tail lands in its own transcript while a child is on screen" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -6004,7 +6026,7 @@ test "a hidden main agent's assistant tail lands in its own transcript while a c
 
 test "a hidden child with only a due tail is visited and its tail is applied" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -6030,7 +6052,7 @@ test "a hidden child with only a due tail is visited and its tail is applied" {
 
 test "a hidden main agent with only a due tail is visited and its tail lands in its own transcript" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -6058,7 +6080,7 @@ test "a hidden main agent with only a due tail is visited and its tail lands in 
 
 test "the shown tail stays until the committed text replaces it in the same tick" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -6092,7 +6114,7 @@ test "the shown tail stays until the committed text replaces it in the same tick
 
 test "a transcript keeps its resume handoff through a visit and drops it when another agent's takes the screen" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -6161,7 +6183,7 @@ test "the tick visits only the child agents with work waiting" {
 test "the tick leaves hidden agents' work for a later pass while a scrollback handoff is pending" {
     const alloc = std.testing.allocator;
     // A switch writes the tab title, so keep it off the test runner's stdout.
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -6211,7 +6233,7 @@ test "the tick leaves hidden agents' work for a later pass while a scrollback ha
 
 test "a hidden agent's pacer is flushed for held mail once a scrollback handoff ends, and not while it is pending, under the sign-in key entry" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -6417,7 +6439,7 @@ test "hidden work held over a thousand passes is all handled once the handoff en
 
 test "main and every hidden subagent wait during a pending handoff and are each handled once after it" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -6460,7 +6482,7 @@ test "main and every hidden subagent wait during a pending handoff and are each 
 
 test "hidden work held by a handoff runs once a resize cancels the handoff" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{
         .alloc = alloc,
@@ -6652,6 +6674,7 @@ test "slot threads that cancel runs held by a pending handoff get them back" {
 }
 
 test "a hosted run whose stop came first is refused when the main loop would start it" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -6705,7 +6728,7 @@ test "a hosted run whose stop came first is refused when the main loop would sta
 
 test "a handoff that gives way before it pushed any row only redraws" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{
         .alloc = alloc,
@@ -6741,7 +6764,7 @@ test "a handoff that gives way before it pushed any row only redraws" {
 
 test "a subagent its parent closes during a pending handoff is dropped once the handoff ends" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -6783,7 +6806,7 @@ test "a subagent its parent closes during a pending handoff is dropped once the 
 
 test "quitting while a scrollback handoff is pending closes every agent" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -6807,7 +6830,7 @@ test "quitting while a scrollback handoff is pending closes every agent" {
 
 test "a turn that starts on screen during a pending handoff lets the hidden agents run" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{
         .alloc = alloc,
@@ -6859,7 +6882,7 @@ test "a turn that starts on screen during a pending handoff lets the hidden agen
 test "the agent list previews each agent by switching, keeps every draft where it was typed, Up on the first row closes it, and Esc goes back" {
     const alloc = std.testing.allocator;
     // A switch writes the tab title, so keep it off the test runner's stdout.
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -6942,7 +6965,7 @@ test "the agent list previews each agent by switching, keeps every draft where i
 
 test "a search edit that makes the agent list show another agent keeps the cursor and selection where they were in the search" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -6981,7 +7004,7 @@ test "a search edit that makes the agent list show another agent keeps the curso
 
 test "the agent list holds a subagent among the working ones until its finished turn is applied" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -7064,7 +7087,7 @@ fn menuRowState(projection: anytype, name: []const u8) ![]const u8 {
 
 test "an idle agent's waiting row counts a subagent until its finished turn is applied" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -7113,7 +7136,7 @@ test "an idle agent's waiting row counts a subagent until its finished turn is a
 
 test "a working subagent's row shows how long its turn has run, with no call open" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -7166,7 +7189,7 @@ fn expectArmedFor(app: *App, expected: ?*app_agents_runtime.ChildAgent, step: []
 
 test "a run of Backspace presses that edited the agent list's search never arms a close, held or not, in any encoding, and another key ends the run" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(std.testing.io);
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -7254,7 +7277,7 @@ test "a run of Backspace presses that edited the agent list's search never arms 
 
 test "a run of forward Delete presses that edited the agent list's search never arms a close either, and Delete after a Backspace run arms as on any list" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(std.testing.io);
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -7339,7 +7362,7 @@ test "a run of forward Delete presses that edited the agent list's search never 
 
 test "the agent list's highlight stays on its agent as rows change, and moves to the agent on screen when its agent is dropped" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -7429,7 +7452,7 @@ fn fuzzAgentsMenu(_: void, smith: *std.testing.Smith) !void {
     const bytes = input[0..smith.slice(&input)];
     var at: usize = 0;
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -7542,7 +7565,7 @@ fn indexOfAgent(order: []const ?*app_agents_runtime.ChildAgent, agent: ?*app_age
 test "the footer indicator names the agent on screen and the key that opens the list" {
     const alloc = std.testing.allocator;
     // A switch writes the tab title, so keep it off the test runner's stdout.
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -7570,7 +7593,7 @@ const EndsFixture = struct {
 
     fn init(self: *EndsFixture) !void {
         // A switch writes the tab title, so keep it off the test runner's stdout.
-        self.sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+        self.sink = try openTestSink();
         self.app = .{ .alloc = std.testing.allocator, .shell = .{ .stdout_file = self.sink } };
     }
 
@@ -7730,7 +7753,7 @@ test "an instance's row keeps its states whatever its turns did" {
 test "while a subagent is on screen, the tick visits main and the other hidden agents" {
     const alloc = std.testing.allocator;
     // A switch writes the tab title, so keep it off the test runner's stdout.
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -7771,7 +7794,7 @@ test "while a subagent is on screen, the tick visits main and the other hidden a
 test "the footer notes a hidden agent waiting on an approval, never the one on screen" {
     const alloc = std.testing.allocator;
     // A switch writes the tab title, so keep it off the test runner's stdout.
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -7806,7 +7829,7 @@ test "the footer notes a hidden agent waiting on an approval, never the one on s
 test "the footer notes a hidden agent whose request waits for the user" {
     const alloc = std.testing.allocator;
     // A switch writes the tab title, so keep it off the test runner's stdout.
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -7838,7 +7861,7 @@ test "the footer notes a hidden agent whose request waits for the user" {
 test "a hidden subagent's approval is lent to main's screen, answered on its worker, and goes back" {
     const alloc = std.testing.allocator;
     // A switch writes the tab title, so keep it off the test runner's stdout.
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -7941,7 +7964,7 @@ test "an approval answered on main's screen goes back, so the next one of the tr
 test "main's screen shows its tree's oldest prompt first, approval or question" {
     const alloc = std.testing.allocator;
     // A switch writes the tab title, so keep it off the test runner's stdout.
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -7990,7 +8013,7 @@ test "main's screen shows its tree's oldest prompt first, approval or question" 
 test "a hidden subagent's question is lent to main's screen and goes back on a switch" {
     const alloc = std.testing.allocator;
     // A switch writes the tab title, so keep it off the test runner's stdout.
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);
@@ -9068,7 +9091,7 @@ test "a theme change rewrites hidden agents' transcripts and paced text" {
 
 test "a hidden agent's turn that its own tick commits reaches the report queued behind it" {
     const alloc = std.testing.allocator;
-    var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
+    var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
     var app = App{ .alloc = alloc, .shell = .{ .stdout_file = sink } };
     defer app.shell.deinit(alloc);

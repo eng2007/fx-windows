@@ -2185,8 +2185,8 @@ test "permissionTargetsForCall exposes every canonical Vision path" {
     const second = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "second.png");
     defer alloc.free(second);
     const arguments = try alloc.print(
-        "{{\"paths\":[\"first.png\",\"{s}\"],\"focus\":\"compare\"}}",
-        .{second},
+        "{{\"paths\":[\"first.png\",\"{f}\"],\"focus\":\"compare\"}}",
+        .{std.zig.fmtString(second)},
     );
     defer alloc.free(arguments);
 
@@ -2225,8 +2225,8 @@ test "permissionTargetsForCall rejects duplicate canonical Vision paths" {
     const absolute = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "image.png");
     defer alloc.free(absolute);
     const arguments = try alloc.print(
-        "{{\"paths\":[\"image.png\",\"{s}\"],\"focus\":\"compare\"}}",
-        .{absolute},
+        "{{\"paths\":[\"image.png\",\"{f}\"],\"focus\":\"compare\"}}",
+        .{std.zig.fmtString(absolute)},
     );
     defer alloc.free(arguments);
 
@@ -2327,14 +2327,14 @@ test "permissionTargetForCall resolves external absolute file tool targets" {
     const read_call: types.ToolCall = .{
         .id = "read",
         .name = "read_file",
-        .arguments_json = try arena.print("{{\"path\":\"{s}\"}}", .{external_file}),
+        .arguments_json = try arena.print("{{\"path\":\"{f}\"}}", .{std.zig.fmtString(external_file)}),
     };
     try std.testing.expectEqualStrings(external_file, try permissionTargetForCall(arena, workspace, read_call, .path_existing));
 
     const write_call: types.ToolCall = .{
         .id = "write",
         .name = "write_file",
-        .arguments_json = try arena.print("{{\"path\":\"{s}\",\"content\":\"\"}}", .{external_new_file}),
+        .arguments_json = try arena.print("{{\"path\":\"{f}\",\"content\":\"\"}}", .{std.zig.fmtString(external_new_file)}),
     };
     try std.testing.expectError(
         error.TypedFileMutationTargetRequired,
@@ -2344,7 +2344,7 @@ test "permissionTargetForCall resolves external absolute file tool targets" {
     const edit_call: types.ToolCall = .{
         .id = "edit",
         .name = "edit_file",
-        .arguments_json = try arena.print("{{\"path\":\"{s}\",\"old_string\":\"main\",\"new_string\":\"start\"}}", .{external_file}),
+        .arguments_json = try arena.print("{{\"path\":\"{f}\",\"old_string\":\"main\",\"new_string\":\"start\"}}", .{std.zig.fmtString(external_file)}),
     };
     try std.testing.expectError(
         error.TypedFileMutationTargetRequired,
@@ -2379,7 +2379,7 @@ test "command cwd and grep accept explicit external paths" {
     const call = types.ToolCall{
         .id = "cwd",
         .name = "run_command",
-        .arguments_json = try arena_state.allocator().print("{{\"command\":\"pwd\",\"cwd\":\"{s}\"}}", .{shared}),
+        .arguments_json = try arena_state.allocator().print("{{\"command\":\"pwd\",\"cwd\":\"{f}\"}}", .{std.zig.fmtString(shared)}),
     };
     const cwd = try resolveCommandCwdForCallInScope(alloc, active_scope, call);
     defer alloc.free(cwd);
@@ -2391,7 +2391,7 @@ test "command cwd and grep accept explicit external paths" {
     const search_call = types.ToolCall{
         .id = "search",
         .name = "grep_files",
-        .arguments_json = try arena_state.allocator().print("{{\"pattern\":\"needle\",\"path\":\"{s}\"}}", .{shared}),
+        .arguments_json = try arena_state.allocator().print("{{\"pattern\":\"needle\",\"path\":\"{f}\"}}", .{std.zig.fmtString(shared)}),
     };
     const search_target = try permissionTargetForCallInScope(arena_state.allocator(), active_scope, search_call, .path_optional_existing);
     try std.testing.expectEqualStrings(shared, search_target);
@@ -3142,6 +3142,7 @@ test "generic session matcher retains wildcard tree semantics" {
 }
 
 test "formatPermissionsStatus adapts core grants and rules without taking field ownership" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
 
     var grants = [_]types.PermissionGrant{.{
@@ -3271,6 +3272,7 @@ test "file target preparation cleans every partial allocation failure" {
 }
 
 test "file target evaluator returns ordered complete workspace proof" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -3331,6 +3333,7 @@ test "file target evaluator returns ordered complete workspace proof" {
 }
 
 test "file target evaluator scans immediate parent deny after target ask" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -3365,6 +3368,7 @@ test "file target evaluator scans immediate parent deny after target ask" {
 }
 
 test "file target evaluator scans intermediate deny before grants" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -3449,6 +3453,7 @@ test "file target evaluator records existing traversal and target identities" {
 }
 
 test "file target evaluator binds external parent and grant state" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();

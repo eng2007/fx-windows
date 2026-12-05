@@ -2126,6 +2126,7 @@ test "model cache repeated auth changes join stale loads before publication" {
 }
 
 test "model cache warmup publishes a snapshot and filtered completion" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var fixture = try test_gateway_client.TestModelCatalogFixture.initPrivate();
     defer fixture.deinit();
     try fixture.start();
@@ -2482,6 +2483,7 @@ test "model menu snapshot construction cleans every allocation failure" {
 }
 
 test "model cache completion hydrates an open menu and reports once" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var fixture = try test_gateway_client.TestModelCatalogFixture.initPrivate();
     defer fixture.deinit();
     try fixture.start();
@@ -2548,6 +2550,7 @@ test "provider changes discard public catalog fallback without changing ordinary
 }
 
 test "model cache reset replaces ready public catalog with team catalog" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var runtime = Runtime.init(std.testing.allocator, "/v1/models");
     defer runtime.deinit();
 

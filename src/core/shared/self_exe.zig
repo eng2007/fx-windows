@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const io_mod = @import("io.zig");
 const debug_trace = @import("debug_trace.zig");
@@ -95,7 +96,7 @@ test "linux re-exec paths name the live inode, not the replaced on-disk file" {
         if (onDiskPathIsExecutable(on_disk)) {
             try std.testing.expectEqualStrings(on_disk, peer);
         } else {
-            const expected_peer = try alloc.print("/proc/{d}/exe", .{std.c.getpid()});
+            const expected_peer = try alloc.print("/proc/{d}/exe", .{compat.getpid()});
             defer alloc.free(expected_peer);
             try std.testing.expectEqualStrings(expected_peer, peer);
         }

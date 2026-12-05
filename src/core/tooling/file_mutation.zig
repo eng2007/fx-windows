@@ -535,7 +535,7 @@ fn applyWithTestControls(
         initial_stage_stat,
     );
     if (destination_permissions) |permissions| {
-        stage.setPermissions(io_mod.getIo(), permissions) catch
+        compat.setFilePermissions(stage, io_mod.getIo(), permissions) catch
             return resources.reject(.io_failure);
     }
     writeStagedContent(
@@ -3817,7 +3817,7 @@ test "apply preserves the existing destination mode" {
     {
         var file = try tmp.dir.openFile(std.testing.io, "mode.txt", .{});
         defer file.close(std.testing.io);
-        try file.setPermissions(
+        try compat.setFilePermissions(file, 
             std.testing.io,
             compat.filePermissionsFromMode(0o640),
         );

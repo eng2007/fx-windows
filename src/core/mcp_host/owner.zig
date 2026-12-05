@@ -788,7 +788,7 @@ pub fn serve(io: std.Io, gpa: Allocator, fx_home: []const u8, stop: *std.atomic.
     // Another user must not connect to this socket. A run directory the owner
     // made 0700 still keeps them out when this mode can't be set, so the
     // failure is logged rather than ignored or fatal.
-    std.Io.Dir.cwd().setFilePermissions(io, socket_path, compat.filePermissionsFromMode(0o600), .{ .follow_symlinks = false }) catch |err| {
+    compat.setDirEntryPermissions(std.Io.Dir.cwd(), io, socket_path, compat.filePermissionsFromMode(0o600), .{ .follow_symlinks = false }) catch |err| {
         debug_trace.logf("mcp-owner", "owner socket not private reason=set mode err={s}", .{@errorName(err)});
     };
 
@@ -1508,10 +1508,7 @@ const TestClient = struct {
 fn readExactFd(fd: std.posix.socket_t, buffer: []u8) !void {
     var read: usize = 0;
     while (read < buffer.len) {
-        const n = std.posix.read(fd, buffer[read..]) catch |err| switch (err) {
-            error.WouldBlock => continue,
-            else => return err,
-        };
+        const n = compat.readFd(fd, buffer[read..]) catch |err| return err;
         if (n == 0) return error.Closed;
         read += n;
     }
@@ -1542,7 +1539,7 @@ fn testSocketPair(tag: []const u8) !struct { server: std.Io.net.Stream, peer: st
     const io = testing.io;
     const n = socket_count.fetchAdd(1, .monotonic);
     var buffer: [129]u8 = undefined;
-    const path = try std.mem.print(buffer[0..128], "/tmp/fx-owner-{s}-{d}-{d}.sock", .{ tag, std.c.getpid(), n });
+    const path = try std.mem.print(buffer[0..128], "/tmp/fx-owner-{s}-{d}-{d}.sock", .{ tag, compat.getpid(), n });
     buffer[path.len] = 0;
     const path_z = buffer[0..path.len :0];
     // A file an earlier run left; there need not be one.
@@ -1563,7 +1560,7 @@ fn testSocketPair(tag: []const u8) !struct { server: std.Io.net.Stream, peer: st
 /// test's tmpDir path is longer than that.
 fn shortHome(alloc: Allocator) ![]u8 {
     const n = home_count.fetchAdd(1, .monotonic);
-    const path = try alloc.print("/tmp/fx-owner-test-{d}-{d}", .{ std.c.getpid(), n });
+    const path = try alloc.print("/tmp/fx-owner-test-{d}-{d}", .{ compat.getpid(), n });
     // A folder left by an earlier run of this test; there need not be one.
     std.Io.Dir.cwd().deleteTree(testing.io, path) catch {};
     try std.Io.Dir.cwd().createDir(testing.io, path, compat.filePermissionsFromMode(0o700));
@@ -2264,6 +2261,9 @@ test "a second owner on one fx home returns at once with the lock busy" {
 }
 
 test "stopping the owner with a connected client returns within 2 s, and the client sees the connection end" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const alloc = testing.allocator;
     const home = try shortHome(alloc);
     defer removeHome(alloc, home);
@@ -2289,6 +2289,7 @@ test "stopping the owner with a connected client returns within 2 s, and the cli
     // The client's side ended: its next read returns zero.
     var byte: [1]u8 = undefined;
     try testing.expectEqual(0, try std.posix.read(client.stream.socket.handle, &byte));
+    }
 }
 
 test "a registered client hears connecting and ready before the tool list" {

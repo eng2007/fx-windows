@@ -2229,7 +2229,7 @@ fn runParityShell(
         var file = try tmp.dir.createFile(io, "record", .{ .truncate = true });
         defer file.close(io);
         try file.writeStreamingAll(io, parity_recorder);
-        try file.setPermissions(io, compat.filePermissionsFromMode(0o700));
+        try compat.setFilePermissions(file, io, compat.filePermissionsFromMode(0o700));
     }
 
     var script: std.ArrayList(u8) = .empty;

@@ -142,9 +142,9 @@ fn traceConnect(io: std.Io, fd: posix.fd_t, comptime event: []const u8, result: 
     const before = io.swapCancelProtection(.blocked);
     defer _ = io.swapCancelProtection(before);
     if (result) |name| {
-        debug_trace.logf("net", "connect fd={d} event=" ++ event ++ " result={s}", .{ fd, name });
+        debug_trace.logf("net", "connect fd={d} event=" ++ event ++ " result={s}", .{ compat.pidInt(fd), name });
     } else {
-        debug_trace.logf("net", "connect fd={d} event=" ++ event, .{fd});
+        debug_trace.logf("net", "connect fd={d} event=" ++ event, .{compat.pidInt(fd)});
     }
 }
 

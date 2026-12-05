@@ -725,7 +725,7 @@ fn removeTestDir(path: []const u8) void {
 }
 
 fn shortHome(alloc: Allocator, tag: []const u8) ![]u8 {
-    const path = try alloc.print("/tmp/fx-shared-{s}-{d}", .{ tag, std.c.getpid() });
+    const path = try alloc.print("/tmp/fx-shared-{s}-{d}", .{ tag, compat.getpid() });
     removeTestDir(path);
     try std.Io.Dir.cwd().createDir(testing.io, path, compat.filePermissionsFromMode(0o700));
     return path;

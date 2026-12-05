@@ -281,7 +281,7 @@ pub fn openExistingPrivateFxDir(home_dir: *io_mod.VerifiedDir) !io_mod.VerifiedD
     const initial_stat = try dir.stat(io_mod.getIo());
     if (initial_stat.kind != .directory) return error.DurablePathUnsafe;
     if (compat.filePermissionsToMode(initial_stat.permissions) & 0o200 == 0) return error.PrivateStatePermissionsUnsupported;
-    dir.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(0o700)) catch {
+    compat.setDirPermissions(dir, io_mod.getIo(), compat.filePermissionsFromMode(0o700)) catch {
         return error.PrivateStatePermissionsUnsupported;
     };
     const stat = try dir.stat(io_mod.getIo());

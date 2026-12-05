@@ -330,7 +330,7 @@ fn ensureManagedDir(parent_path: []const u8, child_name: []const u8) !void {
                     error.NotDir, error.SymLinkLoop => return error.CorruptArtifactStore,
                     else => return create_err,
                 };
-                io_mod.syncVerifiedDir(parent) catch return error.CorruptArtifactStore;
+                io_mod.syncVerifiedDirBestEffort(parent) catch return error.CorruptArtifactStore;
                 continue;
             },
             error.NotDir, error.SymLinkLoop => return error.CorruptArtifactStore,
@@ -338,7 +338,7 @@ fn ensureManagedDir(parent_path: []const u8, child_name: []const u8) !void {
         };
         defer child.close(zio);
         if (comptime !compat.is_windows) {
-            child.setPermissions(zio, compat.filePermissionsFromMode(0o700)) catch
+            compat.setDirPermissions(child, zio, compat.filePermissionsFromMode(0o700)) catch
                 return error.CorruptArtifactStore;
         }
         const stat = try child.stat(zio);

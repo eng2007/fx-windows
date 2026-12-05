@@ -562,19 +562,42 @@ pub const Session = struct {
             }
         }
         var log = Log.create(s, dir, "log.jsonl", .{}) catch |io_err| return storage.ioFault(io_err);
-        errdefer log.close();
+        var log_owned = true;
+        errdefer if (log_owned) log.close();
         session.writeFramed(&log, 1, .header) catch |io_err| return storage.ioFault(io_err);
 
         const rename_first = env.isPlanted(.rename_before_fsync);
         if (rename_first) try session.publishRename(tmp);
         s.sync(log.file) catch |io_err| return storage.ioFault(io_err);
         session.observe(.publish_synced);
-        const lock = s.createFile(dir, "lock") catch |io_err| return storage.ioFault(io_err);
-        errdefer s.closeFile(lock);
+        var lock = s.createFile(dir, "lock") catch |io_err| return storage.ioFault(io_err);
+        var lock_owned = true;
+        errdefer if (lock_owned) s.closeFile(lock);
         if (!(s.tryLock(lock) catch |io_err| return storage.ioFault(io_err))) return error.Io;
         s.writeLockPid(lock, currentPid());
         s.syncDir(dir) catch |io_err| return storage.ioFault(io_err);
-        if (!rename_first) try session.publishRename(tmp);
+        if (!rename_first) {
+            if (comptime builtin.os.tag == .windows) {
+                // Windows refuses to rename a directory while files inside it
+                // are open. Close the log and the lock, publish, then reopen
+                // both in the published folder and hold the lock again.
+                log.close();
+                log_owned = false;
+                s.unlock(lock);
+                s.closeFile(lock);
+                lock_owned = false;
+                try session.publishRename(tmp);
+                log.file = s.openFile(dir, "log.jsonl", .read_write) catch |io_err| return storage.ioFault(io_err);
+                log.status = .open;
+                log_owned = true;
+                lock = s.openFile(dir, "lock", .read_write) catch |io_err| return storage.ioFault(io_err);
+                lock_owned = true;
+                if (!(s.tryLock(lock) catch |io_err| return storage.ioFault(io_err))) return error.Io;
+                s.writeLockPid(lock, currentPid());
+            } else {
+                try session.publishRename(tmp);
+            }
+        }
         s.syncDir(env.root) catch |io_err| return storage.ioFault(io_err);
         session.observe(.published);
         return .{ .dir = dir, .log = log, .lock = lock };
@@ -2248,12 +2271,20 @@ pub fn trashSession(env: *const Env, id_: []const u8) DeleteError!void {
     const dir = s.openDir(env.root, id_) catch |err| return notFoundOr(err);
     var dir_open = true;
     defer if (dir_open) s.closeDir(dir);
-    const lock = s.openFile(dir, "lock", .read_write) catch |err| switch (err) {
+    var lock = s.openFile(dir, "lock", .read_write) catch |err| switch (err) {
         error.NotFound => null,
         else => |io_err| return storage.ioFault(io_err),
     };
     defer if (lock) |l| s.closeFile(l);
-    if (lock) |l| if (!(s.tryLock(l) catch |io_err| return storage.ioFault(io_err))) return error.Busy;
+    if (lock) |l| {
+        if (!(s.tryLock(l) catch |io_err| return storage.ioFault(io_err))) return error.Busy;
+        // Windows refuses to rename a folder that holds an open file, so the
+        // probe lock closes before the move; the move itself keeps the folder
+        // free of writers.
+        s.unlock(l);
+        s.closeFile(l);
+        lock = null;
+    }
     const trash = s.ensureDir(env.root, ".trash") catch |io_err| return storage.ioFault(io_err);
     defer s.closeDir(trash);
     s.deleteTree(trash, id_) catch |io_err| return storage.ioFault(io_err);
@@ -3024,6 +3055,9 @@ const session_tests = struct {
     }
 
     test "a failed write or sync reports its OS cause, and every later call reports it too (D40)" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
         if (!hooks) return error.SkipZigTest;
         var t: TestEnv = undefined;
         t.init(.{});
@@ -3063,7 +3097,8 @@ const session_tests = struct {
         try testing.expectError(error.AccessDenied, n.append(&.{ .turn_started, item }));
         try testing.expectError(error.AccessDenied, n.append(&.{.turn_started}));
         try closeAndDestroy(n);
-    }
+        }
+}
 
     // ---------------------------------------------------------------------------
     // Blobs, fork, children, delete (plan checkpoint 4)
@@ -4182,8 +4217,12 @@ const session_model_tests = struct {
     }
 
     test "Lifecycle trace: planted bug, rename before the log sync" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
         try runLifecycleTrace("planted-rename_before_fsync", .rename_before_fsync, false);
-    }
+        }
+}
 
     // ---------------------------------------------------------------------------
     // ResumeSnapshot
@@ -4525,8 +4564,12 @@ const session_model_tests = struct {
     }
 
     test "WriterLock trace: planted bug, resume skips the flock" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
         try runLockTrace("planted-skip_flock", .skip_flock);
-    }
+        }
+}
 
     // ---------------------------------------------------------------------------
     // Fork

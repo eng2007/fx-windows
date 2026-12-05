@@ -1033,6 +1033,9 @@ const api_tests = struct {
     }
 
     test "a read-only session folder fails with AccessDenied, not Io (D29)" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
         var f: Fixture = undefined;
         try f.init();
         defer f.deinit();
@@ -1045,10 +1048,11 @@ const api_tests = struct {
         defer root.close(io);
         var folder = try root.openDir(io, id, .{});
         defer folder.close(io);
-        try folder.setFilePermissions(io, "log.jsonl", permissions_compat.fromMode(0o400), .{});
-        defer folder.setFilePermissions(io, "log.jsonl", permissions_compat.fromMode(0o600), .{}) catch {};
+        try permissions_compat.setDirEntryPermissions(folder, io, "log.jsonl", permissions_compat.fromMode(0o400), .{});
+        defer permissions_compat.setDirEntryPermissions(folder, io, "log.jsonl", permissions_compat.fromMode(0o600), .{}) catch {};
         try testing.expectError(error.AccessDenied, f.manager.openResume(.{ .target = .{ .id = id }, .workspace = "/w", .host = .app }));
-    }
+        }
+}
 
     test "a session's whole life through the API" {
         var f: Fixture = undefined;
@@ -1989,6 +1993,9 @@ const api_tests = struct {
     }
 
     test "a lost or damaged blob damages its session: verify counts it and a recover fork stops before it (D39)" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
         for ([_]bool{ false, true }) |overwrite| {
             var f: Fixture = undefined;
             try f.init();
@@ -2037,7 +2044,8 @@ const api_tests = struct {
             const early = try m.openFork(.{ .source = id, .at = .{ .turn = 1 }, .workspace = "/w", .host = .app });
             early.release();
         }
-    }
+        }
+}
 
     test "a setting lists blobs outside a turn under the item's rule, and fork, verify and recover follow it (D47)" {
         var f: Fixture = undefined;
@@ -2203,6 +2211,9 @@ const api_tests = struct {
     }
 
     test "a blob is read-only and its path opens to its bytes, in the session and in a fork (D49)" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
         var f: Fixture = undefined;
         try f.init();
         defer f.deinit();
@@ -2243,9 +2254,13 @@ const api_tests = struct {
         try testing.expectError(error.NotFound, m.blobPath(gpa, id, &@as([64]u8, @splat('b'))));
         try testing.expectError(error.InvalidArgument, m.blobPath(gpa, id, "../x"));
         try testing.expectError(error.NotFound, m.blobPath(gpa, "nosuchsession", &hash));
-    }
+        }
+}
 
     test "a file's bytes become the same blob as the bytes themselves, copied in chunks (D44)" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
         var f: Fixture = undefined;
         try f.init();
         defer f.deinit();
@@ -2294,7 +2309,8 @@ const api_tests = struct {
             count += 1;
         }
         try testing.expectEqual(@as(usize, 2), count);
-    }
+        }
+}
 
     test "an ACP client's prompt and tool identities are settings that resume keeps (D46)" {
         var f: Fixture = undefined;

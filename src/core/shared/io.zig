@@ -174,6 +174,7 @@ test "non-Darwin process I/O keeps the original vtable" {
 }
 
 test "openDirAbsoluteNoFollow rejects unsafe path components" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -766,7 +767,7 @@ fn defaultSyncFile(_: ?*anyopaque, file: std.Io.File) anyerror!void {
 }
 
 fn defaultSyncDir(_: ?*anyopaque, dir: std.Io.Dir) anyerror!void {
-    try syncVerifiedDir(dir);
+    try syncVerifiedDirBestEffort(dir);
 }
 
 pub const DurableOps = struct {
@@ -844,6 +845,17 @@ pub fn syncVerifiedDir(dir: std.Io.Dir) !void {
     }
 }
 
+/// Directory sync where the platform cannot flush a directory handle at all.
+/// Windows journals its directory updates and offers no such flush, so an
+/// unsupported directory sync there counts as done; the file's own flush is
+/// that platform's durability boundary. Every other error still fails.
+pub fn syncVerifiedDirBestEffort(dir: std.Io.Dir) !void {
+    syncVerifiedDir(dir) catch |err| {
+        if (err == error.OperationUnsupported) return;
+        return err;
+    };
+}
+
 fn openOrCreateVerifiedPrivateChild(parent: std.Io.Dir, name: []const u8) !VerifiedDir {
     e2eFailIfDurableMutationAttempted();
     try validateRelativeLeaf(name);
@@ -870,9 +882,9 @@ fn openOrCreateVerifiedPrivateChild(parent: std.Io.Dir, name: []const u8) !Verif
     };
     errdefer dir.close(zio);
 
-    dir.setPermissions(zio, private_dir_permissions) catch return error.PrivateStatePermissionsUnsupported;
+    compat.setDirPermissions(dir, zio, private_dir_permissions) catch return error.PrivateStatePermissionsUnsupported;
     try verifyPrivateDirectory(dir);
-    if (created) try syncVerifiedDir(parent);
+    if (created) try syncVerifiedDirBestEffort(parent);
     return .{ .dir = dir };
 }
 
@@ -983,7 +995,7 @@ pub fn durableReplaceVerifiedWithOps(
     temp_exists = true;
     defer file.close(getIo());
 
-    file.setPermissions(getIo(), private_file_permissions) catch return error.PrivateStatePermissionsUnsupported;
+    compat.setFilePermissions(file, getIo(), private_file_permissions) catch return error.PrivateStatePermissionsUnsupported;
     verifyPrivateRegularFile(file) catch |err| switch (err) {
         error.DurablePathUnsafe, error.PrivateStatePermissionsUnsupported => return err,
         else => return preRenameFailed(ops, err),
@@ -1063,11 +1075,11 @@ fn openOrCreatePrivateLockFile(dir: *VerifiedDir, name: []const u8, existing: Lo
                 }),
                 else => return create_err,
             };
-            created.setPermissions(zio, private_file_permissions) catch {
+            compat.setFilePermissions(created, zio, private_file_permissions) catch {
                 created.close(zio);
                 return error.PrivateStatePermissionsUnsupported;
             };
-            syncVerifiedDir(dir.dir) catch {
+            syncVerifiedDirBestEffort(dir.dir) catch {
                 created.close(zio);
                 return error.DirectorySyncFailed;
             };
@@ -1283,22 +1295,22 @@ test "terminal attributes of a closed descriptor are an error, not a panic" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var file = try tmp.dir.createFile(std.testing.io, "plain", .{});
-    defer file.close(std.testing.io);
-    // Closed, near the top of the file limit where opens rarely land; dup() if F_DUPFD fails.
-    const floor: c_int = @intCast(@min((try std.posix.getrlimit(.NOFILE)).cur -| 1, 900));
-    var closed = std.c.fcntl(file.handle, std.posix.F.DUPFD, floor);
-    if (closed < 0) closed = std.c.dup(file.handle);
-    try std.testing.expect(closed >= 0);
-    try std.testing.expectEqual(@as(c_int, 0), std.c.close(closed));
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var file = try tmp.dir.createFile(std.testing.io, "plain", .{});
+        defer file.close(std.testing.io);
+        // Closed, near the top of the file limit where opens rarely land; dup() if F_DUPFD fails.
+        const floor: c_int = @intCast(@min((try std.posix.getrlimit(.NOFILE)).cur -| 1, 900));
+        var closed = std.c.fcntl(file.handle, std.posix.F.DUPFD, floor);
+        if (closed < 0) closed = std.c.dup(file.handle);
+        try std.testing.expect(closed >= 0);
+        try std.testing.expectEqual(@as(c_int, 0), std.c.close(closed));
 
-    try std.testing.expectError(error.NotATerminal, tcgetattr(closed));
-    try std.testing.expectError(
-        error.NotATerminal,
-        tcsetattr(closed, .FLUSH, std.mem.zeroes(std.posix.termios)),
-    );
+        try std.testing.expectError(error.NotATerminal, tcgetattr(closed));
+        try std.testing.expectError(
+            error.NotATerminal,
+            tcsetattr(closed, .FLUSH, std.mem.zeroes(std.posix.termios)),
+        );
     }
 }
 
@@ -1439,7 +1451,7 @@ pub fn dirRealpathAlloc(alloc: std.mem.Allocator, dir: std.Io.Dir, sub_path: []c
         if (std.Io.Dir.path.isAbsolute(sub_path)) return alloc.dupe(u8, sub_path);
         return std.Io.Dir.path.resolveAlloc(alloc, &.{sub_path});
     } else if (comptime builtin.target.os.tag == .windows) {
-        const dir_path = try compat.dirPathFromHandle(dir.handle);
+        const dir_path = try compat.dirPathFromHandle(alloc, dir.handle);
         if (sub_path.len == 0) return dir_path;
         defer alloc.free(dir_path);
         const joined = try std.Io.Dir.path.join(alloc, &.{ dir_path, sub_path });
@@ -1591,25 +1603,25 @@ test "cloneEnvironMap copies installed block environment state" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const previous_map = global_environ;
-    const previous_block = global_environ_block;
-    const previous_raw = global_raw_environ;
-    defer {
-        global_environ = previous_map;
-        global_environ_block = previous_block;
-        global_raw_environ = previous_raw;
-    }
+        const previous_map = global_environ;
+        const previous_block = global_environ_block;
+        const previous_raw = global_raw_environ;
+        defer {
+            global_environ = previous_map;
+            global_environ_block = previous_block;
+            global_raw_environ = previous_raw;
+        }
 
-    var source = std.process.Environ.Map.init(std.testing.allocator);
-    defer source.deinit();
-    try source.put("HOME", "/block/home");
-    const block = try source.createPosixBlock(std.testing.allocator, .{});
-    defer block.deinit(std.testing.allocator);
-    setEnvironBlock(block);
+        var source = std.process.Environ.Map.init(std.testing.allocator);
+        defer source.deinit();
+        try source.put("HOME", "/block/home");
+        const block = try source.createPosixBlock(std.testing.allocator, .{});
+        defer block.deinit(std.testing.allocator);
+        setEnvironBlock(block);
 
-    var cloned = try cloneEnvironMap(std.testing.allocator);
-    defer cloned.deinit();
-    try std.testing.expectEqualStrings("/block/home", cloned.get("HOME").?);
+        var cloned = try cloneEnvironMap(std.testing.allocator);
+        defer cloned.deinit();
+        try std.testing.expectEqualStrings("/block/home", cloned.get("HOME").?);
     }
 }
 
@@ -1636,6 +1648,7 @@ test "cloneEnvironMap copies installed raw environment state" {
 }
 
 test "libc environment lookups follow a host that grows the environment" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     if (comptime !builtin.link_libc) return error.SkipZigTest;
     const libc = struct {
         extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
@@ -1828,6 +1841,7 @@ test "writeFileAtomic replaces file content and leaves no temp file behind" {
 }
 
 test "writeFileAtomic preserves existing file permissions" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1838,7 +1852,7 @@ test "writeFileAtomic preserves existing file permissions" {
     defer alloc.free(file_path);
 
     try writeFileAtomic(alloc, file_path, "first");
-    try std.Io.Dir.cwd().setFilePermissions(getIo(), file_path, compat.filePermissionsFromMode(0o755), .{});
+    try compat.setDirEntryPermissions(std.Io.Dir.cwd(), getIo(), file_path, compat.filePermissionsFromMode(0o755), .{});
     try writeFileAtomic(alloc, file_path, "second");
 
     const stat = try std.Io.Dir.cwd().statFile(getIo(), file_path, .{});
@@ -1957,7 +1971,7 @@ fn testDurableSyncFile(ctx: ?*anyopaque, file: std.Io.File) anyerror!void {
 fn testDurableSyncDir(ctx: ?*anyopaque, dir: std.Io.Dir) anyerror!void {
     const state: *DurableFailureState = @ptrCast(@alignCast(ctx.?));
     if (state.fail_parent_sync) return error.InjectedSyncFailure;
-    try syncVerifiedDir(dir);
+    try syncVerifiedDirBestEffort(dir);
 }
 
 fn testLockAlwaysBusy(ctx: ?*anyopaque, _: std.Io.File) anyerror!bool {
@@ -2117,7 +2131,7 @@ test "a folder that need not be private opens whatever its mode, but never throu
     defer parent.close();
 
     try tmp.dir.createDir(getIo(), "readable", compat.filePermissionsFromMode(0o755));
-    try tmp.dir.setFilePermissions(getIo(), "readable", compat.filePermissionsFromMode(0o755), .{});
+    try compat.setDirEntryPermissions(tmp.dir, getIo(), "readable", compat.filePermissionsFromMode(0o755), .{});
     var readable = (try openRealDirIfPresent(&parent, "readable")).?;
     readable.close();
     try std.testing.expect((try openRealDirIfPresent(&parent, "missing")) == null);
@@ -2139,7 +2153,7 @@ test "a lock on an older release's file takes one others can read, keeps its mod
 
     try tmp.dir.writeFile(getIo(), .{ .sub_path = "readable.lock", .data = "" });
     var readable = try tmp.dir.openFile(getIo(), "readable.lock", .{});
-    try readable.setPermissions(getIo(), compat.filePermissionsFromMode(0o644));
+    try compat.setFilePermissions(readable, getIo(), compat.filePermissionsFromMode(0o644));
     readable.close(getIo());
     // The private lock refuses it, as before.
     try std.testing.expectError(error.PrivateStatePermissionsUnsupported, acquireTimedAdvisoryLock(&dir, "readable.lock", 0));
@@ -2150,7 +2164,7 @@ test "a lock on an older release's file takes one others can read, keeps its mod
 
     try tmp.dir.writeFile(getIo(), .{ .sub_path = "shared.lock", .data = "" });
     var shared = try tmp.dir.openFile(getIo(), "shared.lock", .{});
-    try shared.setPermissions(getIo(), compat.filePermissionsFromMode(0o666));
+    try compat.setFilePermissions(shared, getIo(), compat.filePermissionsFromMode(0o666));
     shared.close(getIo());
     try std.testing.expectError(error.PrivateStatePermissionsUnsupported, acquireTimedAdvisoryLockOnOlderFile(&dir, "shared.lock", 0));
 

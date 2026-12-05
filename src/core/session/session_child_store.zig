@@ -483,12 +483,12 @@ const CapabilityImpl = struct {
         errdefer dir.close(io_mod.getIo());
 
         if (self.mode == .writable) {
-            dir.setPermissions(io_mod.getIo(), private_dir_permissions) catch
+            compat.setDirPermissions(dir, io_mod.getIo(), private_dir_permissions) catch
                 return error.PrivateStatePermissionsUnsupported;
         }
         try verifyPrivateDirectory(dir);
         if (created) {
-            io_mod.syncVerifiedDir(parent.dir) catch
+            io_mod.syncVerifiedDirBestEffort(parent.dir) catch
                 return error.SessionChildStoreFailed;
         }
 
@@ -899,7 +899,7 @@ pub const SessionChildCapability = struct {
         };
         errdefer route.close(io_mod.getIo());
         if (mode == .writable) {
-            route.setPermissions(io_mod.getIo(), private_dir_permissions) catch
+            compat.setDirPermissions(route, io_mod.getIo(), private_dir_permissions) catch
                 return error.PrivateStatePermissionsUnsupported;
         }
         try verifyPrivateDirectory(route);
@@ -1162,10 +1162,10 @@ pub const SessionChildCapability = struct {
         };
         var file_open = true;
         errdefer if (file_open) file.close(io_mod.getIo());
-        file.setPermissions(io_mod.getIo(), private_file_permissions) catch
+        compat.setFilePermissions(file, io_mod.getIo(), private_file_permissions) catch
             return error.PrivateStatePermissionsUnsupported;
         try verifyPrivateRegularFile(file);
-        io_mod.syncVerifiedDir(route_dir.dir) catch {
+        io_mod.syncVerifiedDirBestEffort(route_dir.dir) catch {
             file.close(io_mod.getIo());
             file_open = false;
             route_dir.dir.deleteFile(io_mod.getIo(), name) catch {};
@@ -1387,7 +1387,7 @@ pub const SessionChildCapability = struct {
             },
             else => return err,
         };
-        io_mod.syncVerifiedDir(route_dir.dir) catch
+        io_mod.syncVerifiedDirBestEffort(route_dir.dir) catch
             return error.SessionChildStoreFailed;
     }
 
@@ -1552,7 +1552,7 @@ fn openPrivateFile(
     };
     errdefer file.close(io_mod.getIo());
     if (capability_mode == .writable and mode != .read_only) {
-        file.setPermissions(io_mod.getIo(), private_file_permissions) catch
+        compat.setFilePermissions(file, io_mod.getIo(), private_file_permissions) catch
             return error.PrivateStatePermissionsUnsupported;
     }
     try verifyPrivateOpenedStat(try file.stat(io_mod.getIo()), mode);

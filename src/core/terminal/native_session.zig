@@ -414,7 +414,7 @@ pub fn runLauncher(alloc: Allocator) !void {
         io_mod.getIo(),
         parsed.value.control_path,
     ) catch {};
-    try std.Io.Dir.cwd().setFilePermissions(
+    try compat.setDirEntryPermissions(std.Io.Dir.cwd(), 
         io_mod.getIo(),
         parsed.value.control_path,
         private_file_permissions,
@@ -2147,7 +2147,7 @@ const Session = struct {
         const pid_text = std.mem.print(
             &pid_buffer,
             "{d}",
-            .{target.pid},
+            .{compat.pidInt(target.pid)},
         ) catch return false;
         return self.durable.profile.process_provider.matchToken(
             self.alloc,
@@ -2228,7 +2228,7 @@ const Session = struct {
         self.mutex.unlock(zio);
         if (!running or pid == null or token == null) return false;
         var pid_buffer: [32]u8 = undefined;
-        const pid_text = std.mem.print(&pid_buffer, "{d}", .{pid.?}) catch
+        const pid_text = std.mem.print(&pid_buffer, "{d}", .{compat.pidInt(pid.?)}) catch
             return false;
         if (self.durable.profile.process_provider.matchToken(
             self.alloc,

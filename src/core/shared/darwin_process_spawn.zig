@@ -522,6 +522,9 @@ test "Darwin explicit inherited descriptor avoids low user descriptors" {
 }
 
 test "Darwin inherited descriptor survives Bash script execution" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const io = try darwin_io();
     const pipe = try create_pipe(false);
     defer close_pipe(pipe);
@@ -553,6 +556,7 @@ test "Darwin inherited descriptor survives Bash script execution" {
         .stderr = .ignore,
     }, pipe[1]);
     try wait_exited(&child, io, 0);
+    }
 }
 
 test "Darwin spawn accepts path and directory working directories" {

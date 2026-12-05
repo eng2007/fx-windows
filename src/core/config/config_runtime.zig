@@ -2450,7 +2450,7 @@ test "merged settings rejects writable user policy files" {
     var root_dir = try tmp.dir.openDir(io_mod.getIo(), "home/.fx", .{});
     defer root_dir.close(io_mod.getIo());
     var file = try root_dir.openFile(io_mod.getIo(), "settings.json", .{ .mode = .read_write });
-    file.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(0o666)) catch {
+    compat.setFilePermissions(file, io_mod.getIo(), compat.filePermissionsFromMode(0o666)) catch {
         file.close(io_mod.getIo());
         return error.SkipZigTest;
     };
@@ -2533,8 +2533,8 @@ test "loadMergedSettings merges project defaults before profile layers" {
     defer std.testing.allocator.free(workspace_root);
 
     const user_settings = try std.testing.allocator.print(
-        "{{\"model\":\"user-model\",\"permission_mode\":\"ask\",\"max_agent_steps\":8,\"workspaces\":{{\"{s}\":{{\"model\":\"override-model\",\"permission_mode\":\"auto\"}}}}}}",
-        .{workspace_root},
+        "{{\"model\":\"user-model\",\"permission_mode\":\"ask\",\"max_agent_steps\":8,\"workspaces\":{{\"{f}\":{{\"model\":\"override-model\",\"permission_mode\":\"auto\"}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_settings);
 
@@ -2565,8 +2565,8 @@ test "provider routing settings merge across layers with project defaults" {
     defer std.testing.allocator.free(project_only_root);
 
     const user_settings = try std.testing.allocator.print(
-        "{{\"provider_order\":[\"bedrock\",\"anthropic\"],\"provider_strict\":true,\"workspaces\":{{\"{s}\":{{\"provider_order\":[\"vertex\"],\"provider_strict\":false}}}}}}",
-        .{workspace_root},
+        "{{\"provider_order\":[\"bedrock\",\"anthropic\"],\"provider_strict\":true,\"workspaces\":{{\"{f}\":{{\"provider_order\":[\"vertex\"],\"provider_strict\":false}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_settings);
 
@@ -2631,8 +2631,8 @@ test "provider routing empty list clears an inherited order" {
     defer std.testing.allocator.free(workspace_root);
 
     const user_settings = try std.testing.allocator.print(
-        "{{\"provider_order\":[\"bedrock\"],\"workspaces\":{{\"{s}\":{{\"provider_order\":[]}}}}}}",
-        .{workspace_root},
+        "{{\"provider_order\":[\"bedrock\"],\"workspaces\":{{\"{f}\":{{\"provider_order\":[]}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_settings);
 
@@ -2711,8 +2711,8 @@ test "context limits resolve command line over workspace and global profile valu
     defer std.testing.allocator.free(workspace_root);
 
     const user_settings = try std.testing.allocator.print(
-        "{{\"context_limits\":{{\"skill_chunk_bytes\":111,\"mcp_description_bytes\":\"off\"}},\"workspaces\":{{\"{s}\":{{\"context_limits\":{{\"skill_chunk_bytes\":222}}}}}}}}",
-        .{workspace_root},
+        "{{\"context_limits\":{{\"skill_chunk_bytes\":111,\"mcp_description_bytes\":\"off\"}},\"workspaces\":{{\"{f}\":{{\"context_limits\":{{\"skill_chunk_bytes\":222}}}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_settings);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", user_settings);
@@ -2756,8 +2756,8 @@ test "loadStartupStatusSettings merges project defaults before profile layers" {
     defer std.testing.allocator.free(workspace_root);
 
     const user_settings = try std.testing.allocator.print(
-        "{{\"model\":\"user-model\",\"permission_mode\":\"ask\",\"max_agent_steps\":8,\"workspaces\":{{\"/other\":{{\"model\":\"wrong\"}},\"{s}\":{{\"model\":\"override-model\",\"permission_mode\":\"yolo\"}}}}}}",
-        .{workspace_root},
+        "{{\"model\":\"user-model\",\"permission_mode\":\"ask\",\"max_agent_steps\":8,\"workspaces\":{{\"/other\":{{\"model\":\"wrong\"}},\"{f}\":{{\"model\":\"override-model\",\"permission_mode\":\"yolo\"}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_settings);
 
@@ -2785,8 +2785,8 @@ test "loadMergedSettings applies startup scrollback precedence with normalized w
     defer std.testing.allocator.free(workspace_root);
 
     const user_settings = try std.testing.allocator.print(
-        "{{\"startup_scrollback\":false,\"workspaces\":{{\"{s}\":{{\"startup_scrollback\":false}}}}}}",
-        .{workspace_root},
+        "{{\"startup_scrollback\":false,\"workspaces\":{{\"{f}\":{{\"startup_scrollback\":false}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_settings);
 
@@ -2967,8 +2967,8 @@ test "skill_symlink_authorities is profile-only and workspace overrides replace 
     defer alloc.free(project_only_root);
 
     const user_settings = try alloc.print(
-        "{{\"skill_symlink_authorities\":[\"/opt/global-skills\"],\"workspaces\":{{\"{s}\":{{\"skill_symlink_authorities\":[\"/opt/workspace-skills\"]}}}}}}",
-        .{workspace_root},
+        "{{\"skill_symlink_authorities\":[\"/opt/global-skills\"],\"workspaces\":{{\"{f}\":{{\"skill_symlink_authorities\":[\"/opt/workspace-skills\"]}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer alloc.free(user_settings);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", user_settings);
@@ -3197,8 +3197,8 @@ test "workspace override can change effort from high to auto" {
     defer std.testing.allocator.free(workspace_root);
 
     const user_settings = try std.testing.allocator.print(
-        "{{\"effort\":\"high\",\"workspaces\":{{\"{s}\":{{\"effort\":\"auto\"}}}}}}",
-        .{workspace_root},
+        "{{\"effort\":\"high\",\"workspaces\":{{\"{f}\":{{\"effort\":\"auto\"}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_settings);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", user_settings);
@@ -3220,8 +3220,8 @@ test "profile workspace settings effort null loads as auto" {
     const workspace_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "workspace");
     defer std.testing.allocator.free(workspace_root);
     const user_settings = try std.testing.allocator.print(
-        "{{\"workspaces\":{{\"{s}\":{{\"effort\":null}}}}}}\n",
-        .{workspace_root},
+        "{{\"workspaces\":{{\"{f}\":{{\"effort\":null}}}}}}\n",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_settings);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", user_settings);
@@ -3286,8 +3286,8 @@ test "permission rules parse from workspace override" {
     defer std.testing.allocator.free(workspace_root);
 
     const user_settings = try std.testing.allocator.print(
-        "{{\"workspaces\":{{\"{s}\":{{\"permission\":{{\"edit\":{{\"src/*\":\"allow\"}},\"bash\":{{\"rm -rf*\":\"deny\"}},\"open_url\":\"ask\"}}}}}}}}",
-        .{workspace_root},
+        "{{\"workspaces\":{{\"{f}\":{{\"permission\":{{\"edit\":{{\"src/*\":\"allow\"}},\"bash\":{{\"rm -rf*\":\"deny\"}},\"open_url\":\"ask\"}}}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_settings);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", user_settings);
@@ -3313,8 +3313,8 @@ test "later permission layers replace earlier rules" {
     const workspace_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "workspace");
     defer std.testing.allocator.free(workspace_root);
     const user_settings = try std.testing.allocator.print(
-        "{{\"permission\":{{\"edit\":\"allow\"}},\"workspaces\":{{\"{s}\":{{\"permission\":{{\"bash\":\"deny\"}}}}}}}}\n",
-        .{workspace_root},
+        "{{\"permission\":{{\"edit\":\"allow\"}},\"workspaces\":{{\"{f}\":{{\"permission\":{{\"bash\":\"deny\"}}}}}}}}\n",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_settings);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", user_settings);
@@ -3340,8 +3340,8 @@ test "empty workspace override permission clears earlier rules" {
     defer std.testing.allocator.free(workspace_root);
 
     const user_settings = try std.testing.allocator.print(
-        "{{\"permission\":{{\"edit\":\"allow\"}},\"workspaces\":{{\"{s}\":{{\"permission\":{{}}}}}}}}",
-        .{workspace_root},
+        "{{\"permission\":{{\"edit\":\"allow\"}},\"workspaces\":{{\"{f}\":{{\"permission\":{{}}}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_settings);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", user_settings);
@@ -3487,8 +3487,8 @@ test "explicit user permission mutation writes top level and preserves local rul
     const workspace_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "workspace");
     defer std.testing.allocator.free(workspace_root);
     const fixture = try std.testing.allocator.print(
-        "{{\"workspaces\":{{\"{s}\":{{\"permission\":{{\"bash\":{{\"local *\":\"allow\"}}}}}}}}}}\n",
-        .{workspace_root},
+        "{{\"workspaces\":{{\"{f}\":{{\"permission\":{{\"bash\":{{\"local *\":\"allow\"}}}}}}}}}}\n",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);
@@ -3633,8 +3633,8 @@ test "addPermissionRule preserves unrelated workspace override keys" {
     defer std.testing.allocator.free(workspace_root);
 
     const fixture = try std.testing.allocator.print(
-        "{{\"workspaces\":{{\"{s}\":{{\"model\":\"my-model\",\"permission_mode\":\"auto\"}}}}}}",
-        .{workspace_root},
+        "{{\"workspaces\":{{\"{f}\":{{\"model\":\"my-model\",\"permission_mode\":\"auto\"}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);
@@ -3663,8 +3663,8 @@ test "addPermissionRule preserves non-object category under star" {
     defer std.testing.allocator.free(workspace_root);
 
     const fixture = try std.testing.allocator.print(
-        "{{\"workspaces\":{{\"{s}\":{{\"permission\":{{\"bash\":true}}}}}}}}",
-        .{workspace_root},
+        "{{\"workspaces\":{{\"{f}\":{{\"permission\":{{\"bash\":true}}}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);
@@ -3726,8 +3726,8 @@ test "removePermissionRule missing rule returns false without rewrite" {
     defer std.testing.allocator.free(workspace_root);
 
     const fixture = try std.testing.allocator.print(
-        "{{\"workspaces\":{{\"{s}\":{{\"permission\":{{\"bash\":{{\"git *\":\"allow\"}}}}}}}}}}\n",
-        .{workspace_root},
+        "{{\"workspaces\":{{\"{f}\":{{\"permission\":{{\"bash\":{{\"git *\":\"allow\"}}}}}}}}}}\n",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);
@@ -3787,8 +3787,8 @@ test "user effort preference preserves unrelated workspace override keys" {
     defer std.testing.allocator.free(workspace_root);
 
     const fixture = try std.testing.allocator.print(
-        "{{\"workspaces\":{{\"{s}\":{{\"model\":\"my-model\",\"permission_mode\":\"auto\"}}}}}}",
-        .{workspace_root},
+        "{{\"workspaces\":{{\"{f}\":{{\"model\":\"my-model\",\"permission_mode\":\"auto\"}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);
@@ -3828,8 +3828,8 @@ test "user fast mode preference writes bool and preserves unrelated keys" {
     defer std.testing.allocator.free(workspace_root);
 
     const fixture = try std.testing.allocator.print(
-        "{{\"workspaces\":{{\"{s}\":{{\"model\":\"my-model\",\"permission_mode\":\"auto\"}}}}}}",
-        .{workspace_root},
+        "{{\"workspaces\":{{\"{f}\":{{\"model\":\"my-model\",\"permission_mode\":\"auto\"}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);
@@ -3869,8 +3869,8 @@ test "user startup scrollback preference writes bool and preserves unrelated key
     defer std.testing.allocator.free(workspace_root);
 
     const fixture = try std.testing.allocator.print(
-        "{{\"workspaces\":{{\"{s}\":{{\"model\":\"my-model\",\"permission_mode\":\"auto\"}}}}}}",
-        .{workspace_root},
+        "{{\"workspaces\":{{\"{f}\":{{\"model\":\"my-model\",\"permission_mode\":\"auto\"}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);
@@ -4095,8 +4095,8 @@ test "workspace statusline is global only in ordinary and detailed loads" {
     defer std.testing.allocator.free(workspace_root);
 
     const user_settings = try std.testing.allocator.print(
-        "{{\"status_line\":{{\"workspace\":true}},\"workspaces\":{{\"{s}\":{{\"status_line\":{{\"workspace\":\"ignored\"}}}}}}}}\n",
-        .{workspace_root},
+        "{{\"status_line\":{{\"workspace\":true}},\"workspaces\":{{\"{f}\":{{\"status_line\":{{\"workspace\":\"ignored\"}}}}}}}}\n",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_settings);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", user_settings);
@@ -4123,8 +4123,8 @@ test "ordinary and detailed loads agree on workspace overrides with legacy statu
     defer std.testing.allocator.free(workspace_root);
 
     const user_settings = try std.testing.allocator.print(
-        "{{\"startup_scrollback\":true,\"workspaces\":{{\"{s}\":{{\"status_line\":7,\"startup_scrollback\":false}}}}}}\n",
-        .{workspace_root},
+        "{{\"startup_scrollback\":true,\"workspaces\":{{\"{f}\":{{\"status_line\":7,\"startup_scrollback\":false}}}}}}\n",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_settings);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", user_settings);
@@ -4195,8 +4195,8 @@ test "notification settings merge global and workspace while project values are 
     defer std.testing.allocator.free(workspace_root);
 
     const user_settings = try std.testing.allocator.print(
-        "{{\"sound\":{{\"turn_end\":true,\"attention_required\":false}},\"workspaces\":{{\"{s}\":{{\"sound\":{{\"attention_required\":true}}}}}}}}",
-        .{workspace_root},
+        "{{\"sound\":{{\"turn_end\":true,\"attention_required\":false}},\"workspaces\":{{\"{f}\":{{\"sound\":{{\"attention_required\":true}}}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_settings);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", user_settings);
@@ -4238,8 +4238,8 @@ test "detailed settings diagnose legacy workspace preferences" {
     );
     defer std.testing.allocator.free(workspace_root);
     const fixture = try std.testing.allocator.print(
-        "{{\"model\":\"user/model\",\"workspaces\":{{\"{s}\":{{\"model\":\"legacy/model\",\"status_line\":{{\"session\":true}}}}}}}}\n",
-        .{workspace_root},
+        "{{\"model\":\"user/model\",\"workspaces\":{{\"{f}\":{{\"model\":\"legacy/model\",\"status_line\":{{\"session\":true}}}}}}}}\n",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);
@@ -4270,8 +4270,8 @@ test "detailed settings preserve model precedence and source" {
     const workspace_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "workspace");
     defer std.testing.allocator.free(workspace_root);
     const user_fixture = try std.testing.allocator.print(
-        "{{\"model\":\"user/model\",\"workspaces\":{{\"{s}\":{{\"model\":\"workspace/model\"}}}}}}\n",
-        .{workspace_root},
+        "{{\"model\":\"user/model\",\"workspaces\":{{\"{f}\":{{\"model\":\"workspace/model\"}}}}}}\n",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", user_fixture);
@@ -4297,10 +4297,10 @@ test "detailed settings expose target sources and permission views" {
     const user_settings = try std.testing.allocator.print(
         "{{\"model\":\"user/model\",\"permission_mode\":\"ask\",\"fast_mode\":true,\"input_appearance\":\"tint\",\"startup_scrollback\":false," ++
             "\"prompt_history\":{{\"enabled\":false}},\"status_line\":{{\"sandbox\":true,\"context\":false,\"session\":true}}," ++
-            "\"permission\":{{\"bash\":{{\"user *\":\"allow\"}}}},\"workspaces\":{{\"{s}\":{{" ++
+            "\"permission\":{{\"bash\":{{\"user *\":\"allow\"}}}},\"workspaces\":{{\"{f}\":{{" ++
             "\"model\":\"workspace/model\",\"permission_mode\":\"auto\",\"input_appearance\":\"lines\",\"sandbox\":\"none\",\"permission\":{{\"bash\":{{\"local *\":\"allow\"}}}}" ++
             "}}}}}}\n",
-        .{workspace_root},
+        .{std.zig.fmtString(workspace_root)},
     );
     defer std.testing.allocator.free(user_settings);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", user_settings);
@@ -4460,8 +4460,8 @@ test "workspace provider definitions stay ignored when a sibling workspace field
     var json: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer json.deinit();
     try json.writer.print(
-        "{{\"providers\":{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://localhost:11434/v1/\",\"auth\":{{\"type\":\"none\"}}}}}},\"provider\":\"local\",\"models\":{{\"local\":\"local-model\"}},\"workspaces\":{{\"{s}\":{{\"providers\":{{\"shadow\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://localhost:11435/v1/\",\"auth\":{{\"type\":\"none\"}}}}}},\"effort\":42}}}}}}\n",
-        .{workspace_root},
+        "{{\"providers\":{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://localhost:11434/v1/\",\"auth\":{{\"type\":\"none\"}}}}}},\"provider\":\"local\",\"models\":{{\"local\":\"local-model\"}},\"workspaces\":{{\"{f}\":{{\"providers\":{{\"shadow\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://localhost:11435/v1/\",\"auth\":{{\"type\":\"none\"}}}}}},\"effort\":42}}}}}}\n",
+        .{std.zig.fmtString(workspace_root)},
     );
     const user_settings = try json.toOwnedSlice();
     defer std.testing.allocator.free(user_settings);
@@ -4498,8 +4498,8 @@ test "ignored workspace provider definitions with broken protocols stay inert du
     var json: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer json.deinit();
     try json.writer.print(
-        "{{\"providers\":{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://localhost:11434/v1/\",\"auth\":{{\"type\":\"none\"}}}}}},\"provider\":\"local\",\"models\":{{\"local\":\"local-model\"}},\"workspaces\":{{\"{s}\":{{\"providers\":{{\"shadow\":{{\"protocol\":\"bogus\",\"base_url\":\"http://localhost:11435/v1/\",\"auth\":{{\"type\":\"none\"}}}}}},\"effort\":42}}}}}}\n",
-        .{workspace_root},
+        "{{\"providers\":{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://localhost:11434/v1/\",\"auth\":{{\"type\":\"none\"}}}}}},\"provider\":\"local\",\"models\":{{\"local\":\"local-model\"}},\"workspaces\":{{\"{f}\":{{\"providers\":{{\"shadow\":{{\"protocol\":\"bogus\",\"base_url\":\"http://localhost:11435/v1/\",\"auth\":{{\"type\":\"none\"}}}}}},\"effort\":42}}}}}}\n",
+        .{std.zig.fmtString(workspace_root)},
     );
     const user_settings = try json.toOwnedSlice();
     defer std.testing.allocator.free(user_settings);
@@ -4565,7 +4565,7 @@ test "detailed settings remove loose write access, load, and note it once" {
     var root_dir = try tmp.dir.openDir(io_mod.getIo(), "home/.fx", .{});
     defer root_dir.close(io_mod.getIo());
     var file = try root_dir.openFile(io_mod.getIo(), "settings.json", .{ .mode = .read_write });
-    file.setPermissions(io_mod.getIo(), compat.filePermissionsFromMode(0o666)) catch {
+    compat.setFilePermissions(file, io_mod.getIo(), compat.filePermissionsFromMode(0o666)) catch {
         file.close(io_mod.getIo());
         return error.SkipZigTest;
     };
@@ -4654,8 +4654,8 @@ test "update channel resolves only from the global user profile" {
     const workspace_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
     defer alloc.free(workspace_root);
     const user_settings = try alloc.print(
-        "{{\"update_channel\":\"dev\",\"workspaces\":{{\"{s}\":{{\"update_channel\":\"stable\"}}}}}}",
-        .{workspace_root},
+        "{{\"update_channel\":\"dev\",\"workspaces\":{{\"{f}\":{{\"update_channel\":\"stable\"}}}}}}",
+        .{std.zig.fmtString(workspace_root)},
     );
     defer alloc.free(user_settings);
 
@@ -4706,15 +4706,15 @@ test "additional directories load only from the current profile workspace" {
     defer alloc.free(project_root);
 
     const settings_fixture = try alloc.print(
-        "{{\"additional_directories\":[\"{s}\"],\"workspaces\":{{\"{s}\":{{\"additional_directories\":[\"{s}\"]}}}}}}\n",
-        .{ global_root, workspace_root, shared_root },
+        "{{\"additional_directories\":[\"{f}\"],\"workspaces\":{{\"{f}\":{{\"additional_directories\":[\"{f}\"]}}}}}}\n",
+        .{ std.zig.fmtString(global_root), std.zig.fmtString(workspace_root), std.zig.fmtString(shared_root) },
     );
     defer alloc.free(settings_fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", settings_fixture);
 
     const project_fixture = try alloc.print(
-        "{{\"additional_directories\":[\"{s}\"],\"max_agent_steps\":17}}\n",
-        .{project_root},
+        "{{\"additional_directories\":[\"{f}\"],\"max_agent_steps\":17}}\n",
+        .{std.zig.fmtString(project_root)},
     );
     defer alloc.free(project_fixture);
     try writeFixtureFile(tmp.dir, "workspace/.fx.json", project_fixture);
@@ -4737,6 +4737,7 @@ test "additional directories load only from the current profile workspace" {
 }
 
 test "detailed settings retain raw additional directory sources beside canonical entries" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4757,8 +4758,8 @@ test "detailed settings retain raw additional directory sources beside canonical
     const shared_source = try std.Io.Dir.path.resolveAlloc(alloc, &.{ workspace_root, "../shared-link" });
     defer alloc.free(shared_source);
     const fixture = try alloc.print(
-        "{{\"workspaces\":{{\"{s}\":{{\"additional_directories\":[\"{s}\"]}}}}}}\n",
-        .{ workspace_root, shared_source },
+        "{{\"workspaces\":{{\"{f}\":{{\"additional_directories\":[\"{f}\"]}}}}}}\n",
+        .{ std.zig.fmtString(workspace_root), std.zig.fmtString(shared_source) },
     );
     defer alloc.free(fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);
@@ -4783,8 +4784,8 @@ test "malformed or duplicate additional directories do not discard sibling setti
     const invalid_values = [_][]const u8{ "\"invalid\"", "[\"/duplicate\",\"/duplicate\"]" };
     for (invalid_values) |value| {
         const fixture = try alloc.print(
-            "{{\"workspaces\":{{\"{s}\":{{\"model\":\"workspace/model\",\"additional_directories\":{s}}}}}}}\n",
-            .{ workspace_root, value },
+            "{{\"workspaces\":{{\"{f}\":{{\"model\":\"workspace/model\",\"additional_directories\":{s}}}}}}}\n",
+            .{ std.zig.fmtString(workspace_root), value },
         );
         defer alloc.free(fixture);
         try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);

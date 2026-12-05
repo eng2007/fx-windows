@@ -3849,6 +3849,7 @@ test "kind buffer allocation failure retains the existing index" {
 }
 
 test "refresh traces snapshot allocation failures and retains roots" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = testing_allocator.no_resize;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

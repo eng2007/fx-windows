@@ -386,7 +386,7 @@ fn removeTestDir(path: []const u8) void {
 /// A short fx home under `/tmp`: a Unix socket path stops at 103 bytes and a
 /// test's tmpDir real path is longer than that.
 fn shortHome(alloc: Allocator, tag: []const u8) ![]u8 {
-    const path = try alloc.print("/tmp/fx-owner-{s}-{d}", .{ tag, std.c.getpid() });
+    const path = try alloc.print("/tmp/fx-owner-{s}-{d}", .{ tag, compat.getpid() });
     removeTestDir(path);
     try std.Io.Dir.cwd().createDir(testing.io, path, compat.filePermissionsFromMode(0o700));
     return path;

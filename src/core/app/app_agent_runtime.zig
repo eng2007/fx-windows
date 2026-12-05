@@ -3163,6 +3163,9 @@ const TestHostWorkspace = struct {
 };
 
 test "app agent runtime turn workspace prefers the host workspace root" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const alloc = std.testing.allocator;
     var app = RefreshContextApp{
         .alloc = alloc,
@@ -3183,9 +3186,13 @@ test "app agent runtime turn workspace prefers the host workspace root" {
     const scope = hosted.access_scope orelse return error.TestExpectedEqual;
     try std.testing.expectEqualStrings("/workspace", scope.primary_directory);
     try std.testing.expectEqual(@as(usize, 0), scope.additional_directories.len);
+    }
 }
 
 test "app agent runtime gathers project context from the host workspace root" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const alloc = std.testing.allocator;
     refresh_gather_calls = 0;
     var app = RefreshContextApp{
@@ -3203,6 +3210,7 @@ test "app agent runtime gathers project context from the host workspace root" {
     try std.testing.expectEqual(@as(usize, 1), refresh_gather_calls);
     const contribution = app.agent().context_snapshot.contribution orelse return error.TestExpectedEqual;
     try std.testing.expectEqualStrings("fresh:/workspace", contribution.content);
+    }
 }
 
 test "app agent runtime clears disabled project context without gathering" {

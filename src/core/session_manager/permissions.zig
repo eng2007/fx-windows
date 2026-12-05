@@ -31,3 +31,19 @@ pub fn dirToMode(permissions: std.Io.File.Permissions) u32 {
         return @intCast(permissions.toMode());
     }
 }
+
+/// Applies permissions to a directory entry. Windows has no POSIX mode bits
+/// and std's Dir.setFilePermissions panics there, so it is a no-op.
+pub const setDirEntryPermissions = if (builtin.os.tag == .windows) struct {
+    pub fn apply(_: std.Io.Dir, _: std.Io, _: []const u8, _: std.Io.File.Permissions, _: std.Io.Dir.SetFilePermissionsOptions) !void {}
+}.apply else struct {
+    pub fn apply(
+        dir: std.Io.Dir,
+        io: std.Io,
+        sub_path: []const u8,
+        permissions: std.Io.File.Permissions,
+        options: std.Io.Dir.SetFilePermissionsOptions,
+    ) !void {
+        try dir.setFilePermissions(io, sub_path, permissions, options);
+    }
+}.apply;

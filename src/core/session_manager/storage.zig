@@ -310,8 +310,11 @@ pub const Storage = struct {
         if (pid <= 0) return;
         var buf: [lock_pid_max_bytes]u8 = undefined;
         const text = std.mem.print(&buf, "{d}\n", .{pid}) catch return;
-        file.handle.writePositionalAll(s.io, text, 0) catch return;
-        file.handle.setLength(s.io, text.len) catch return;
+        // Byte 0 is the byte std's Windows lock covers, so the PID record
+        // starts at byte 1 and a second handle can read it while the writer
+        // holds the lock.
+        file.handle.writePositionalAll(s.io, text, lock_pid_offset) catch return;
+        file.handle.setLength(s.io, lock_pid_offset + text.len) catch return;
     }
 
     /// Empties the PID record on a clean close, so a free lock file reads as
@@ -325,7 +328,7 @@ pub const Storage = struct {
         var buf: [lock_pid_max_bytes]u8 = undefined;
         var done: usize = 0;
         while (done < buf.len) {
-            const n = file.handle.readPositional(s.io, &.{buf[done..]}, done) catch return null;
+            const n = file.handle.readPositional(s.io, &.{buf[done..]}, lock_pid_offset + done) catch return null;
             if (n == 0) break;
             done += n;
         }
@@ -350,6 +353,31 @@ pub const Storage = struct {
         try s.mutate();
         assertComponent(old_name);
         assertComponent(new_name);
+        if (comptime builtin.os.tag == .windows) {
+            // Windows hard links need full paths and std offers no wrapper, so
+            // the blob is copied. A fork's bytes stay intact; they are just
+            // not shared with the source session.
+            const source = s.openFile(old_dir, old_name, .read_only) catch |err| return err;
+            defer s.closeFile(source);
+            const destination = s.createFile(new_dir, new_name) catch |err| return err;
+            var kept = false;
+            defer if (!kept) {
+                s.closeFile(destination);
+                s.deleteFile(new_dir, new_name) catch {};
+            };
+            var buffer: [64 * 1024]u8 = undefined;
+            var offset: u64 = 0;
+            while (true) {
+                const n = source.handle.readPositionalAll(s.io, &buffer, offset) catch |err| return translate(err);
+                if (n == 0) break;
+                destination.handle.writePositionalAll(s.io, buffer[0..n], offset) catch |err| return translate(err);
+                offset += n;
+            }
+            s.closeFile(destination);
+            kept = true;
+            if (hooks) if (s.fault) |f| try f.noteCreate(s, new_dir, new_name);
+            return;
+        }
         Io.Dir.hardLink(old_dir.handle, old_name, new_dir.handle, new_name, s.io, .{
             .follow_symlinks = false,
         }) catch |err| return translate(err);
@@ -406,6 +434,11 @@ pub const Storage = struct {
 /// Bytes read from a lock file to find its writer's PID. A signed 64-bit
 /// number has at most 19 digits, so this leaves room for the newline.
 const lock_pid_max_bytes: usize = 32;
+
+/// The PID record starts one byte past the byte std's Windows lock covers
+/// (`windows_lock_range_off = 0`, length 1), so another handle can read it
+/// while the writer holds the lock. A leading zero byte is padding.
+const lock_pid_offset: usize = 1;
 
 /// The PID a lock file's writer recorded: digits only, with surrounding
 /// whitespace allowed, naming a positive process. Anything else is null.
@@ -500,6 +533,9 @@ test "an I/O failure keeps its OS cause, and only unknown ones become Io (D29)" 
 }
 
 test "folders are 0700 and files are 0600" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const s: Storage = .{ .io = testing.io };
@@ -511,9 +547,13 @@ test "folders are 0700 and files are 0600" {
     try testing.expectEqual(@as(std.posix.mode_t, folder_mode), (try s.stat(root, "session")).mode);
     try testing.expectEqual(@as(std.posix.mode_t, file_mode), (try s.stat(sub, "log.jsonl")).mode);
     try testing.expectEqual(Kind.directory, (try s.stat(root, "session")).kind);
+    }
 }
 
 test "a read-only file is written through its own handle and opens read-only only" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const s: Storage = .{ .io = testing.io };
@@ -529,9 +569,13 @@ test "a read-only file is written through its own handle and opens read-only onl
     var buffer: [4]u8 = undefined;
     try testing.expectEqual(@as(usize, 4), try s.readAt(again, &buffer, 0));
     try testing.expectEqualStrings("body", &buffer);
+    }
 }
 
 test "openRoot creates the root 0700 and refuses a symlinked root" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const io = testing.io;
@@ -558,9 +602,13 @@ test "openRoot creates the root 0700 and refuses a symlinked root" {
     const linked_path = try std.Io.Dir.path.join(testing.allocator, &.{ base, "linked" });
     defer testing.allocator.free(linked_path);
     try testing.expectError(error.Refused, s.openRoot(linked_path));
+    }
 }
 
 test "symlinks under the root are refused" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const io = testing.io;
@@ -580,6 +628,7 @@ test "symlinks under the root are refused" {
     try testing.expectEqualStrings("keep", kept);
     // A folder where a file is expected is refused too.
     try testing.expectError(error.Refused, s.openFile(root, "elsewhere", .read_only));
+    }
 }
 
 test "a second exclusive lock on the same file is refused" {
@@ -685,7 +734,7 @@ test "a lock file records its writer's PID, a shorter one replaces it, and a cle
     s.writeLockPid(lock, 1234567);
     try testing.expectEqual(@as(?i64, 1234567), s.readLockPid(lock));
     s.writeLockPid(lock, 42);
-    try testing.expectEqual(@as(u64, 3), try s.length(lock));
+    try testing.expectEqual(@as(u64, lock_pid_offset + 3), try s.length(lock));
     try testing.expectEqual(@as(?i64, 42), s.readLockPid(lock));
 
     s.writeLockPid(lock, 0);

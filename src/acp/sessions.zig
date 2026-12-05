@@ -289,6 +289,9 @@ pub fn commitWasmUltrafastPreference(alloc: Allocator, session: *server.ActiveSe
 }
 
 test "ACP ultrafast WASM saves preserve baselines and failed preference writes roll back" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     if (comptime host_target.is_wasm) return error.SkipZigTest;
     const Host = struct {
         var status: i32 = 0;
@@ -384,6 +387,7 @@ test "ACP ultrafast WASM saves preserve baselines and failed preference writes r
     active.ultrafast_mode = false;
     try commitWasmSession(alloc, &active);
     try std.testing.expect(Host.stored_ultrafast);
+    }
 }
 
 pub fn handleNewSession(state: *server.ServerState, alloc: Allocator, msg: *jsonrpc.Message) !void {

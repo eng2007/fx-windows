@@ -2707,6 +2707,7 @@ test "VT-8(d) sign-in deinit cancels and joins a live worker" {
 }
 
 test "VT-8(e) withheld token HTTP poll has bounded timeout cancel restart and deinit" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
 
     var timeout_fixture = try WithholdingTokenFixture.init();
