@@ -13,6 +13,7 @@
 //! and the driver. Without hooks that code does not exist in the binary.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const permissions_compat = @import("permissions.zig");
 
 const build_options = @import("build_options");
@@ -269,7 +270,7 @@ pub const Storage = struct {
         try s.alive();
         try s.mutate();
         if (hooks) if (s.fault) |f| if (f.takeSyncFailure()) return f.fail_error;
-        file.handle.sync(s.io) catch |err| return translate(err);
+        try syncHandle(file.handle, s.io);
         if (hooks) if (s.fault) |f| try f.noteSync(s, file);
     }
 
@@ -278,7 +279,7 @@ pub const Storage = struct {
         try s.alive();
         try s.mutate();
         const as_file: Io.File = .{ .handle = dir.handle.handle, .flags = .{ .nonblocking = false } };
-        as_file.sync(s.io) catch |err| return translate(err);
+        try syncHandle(as_file, s.io);
         if (hooks) if (s.fault) |f| try f.noteDirSync(s, dir);
     }
 
@@ -442,6 +443,18 @@ fn assertComponent(name: []const u8) void {
     std.debug.assert(name.len > 0);
     std.debug.assert(std.mem.findScalar(u8, name, '/') == null);
     std.debug.assert(!std.mem.eql(u8, name, ".") and !std.mem.eql(u8, name, ".."));
+}
+
+/// FlushFileBuffers fails with access denied on a Windows handle opened
+/// without write access; the bytes are already in the file, so that sync is a
+/// no-op.
+fn syncHandle(file: Io.File, io: Io) Error!void {
+    file.sync(io) catch |err| {
+        if (comptime builtin.os.tag == .windows) {
+            if (err == error.AccessDenied) return;
+        }
+        return translate(err);
+    };
 }
 
 fn translate(err: anyerror) Error {

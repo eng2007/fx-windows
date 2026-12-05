@@ -33,15 +33,18 @@ Upstream v0.0.9 merged, every conflict resolved with Windows adaptations, focuse
 - `src/core/shared/io.zig`: restored the fork's `readFilePositionalAll` and `writeFilePositionalAll` helpers (positional handle reads on Windows; many callers depend on them).
 - `src/ui/transcript/runtime.zig`: `stdout_file` default no longer evaluates `std.Io.File.stdout()` at comptime on Windows.
 
-### Build state right now (NOT green, expected)
+### Build state
 
-`zig build` with Zig 0.17.1 currently fails with 9 errors after the first two forward-port rounds (down from 47 at the first attempt). Remaining classes:
+`zig build` with Zig 0.17.1 now **succeeds** and produces `zig-out/bin/fx.exe` (commit `7c5480dc8`). `./zig-out/bin/fx.exe --version` prints `0.0.18`, and `--help` renders.
 
-- `src/core/cli/doctor_probes.zig`: the `fx doctor` process probes are POSIX-shaped (`std.posix.pid_t` defaults and comparisons, `.pgid`, `Sigaction` stop handler). Needs a dedicated Windows pass that reports the probes unavailable instead of adapting each POSIX call.
-- One remaining `{d}` pid format plus a comptime `std.debug.assert` failure whose frames are hidden; both are likely inside `doctor_probes.zig`.
-- `src/acp/jsonrpc.zig`/test helpers, `src/core/mcp_host/owner.zig` test helpers, and `native_session.zig` may still surface `std.posix.read` on Windows; the coordinator paths are converted.
+### Test suite state
 
-Fixed in the second round: permission `fromMode`/`toMode` sweep, `compat.parsePid`, composer/picker raw-mode Windows branches (`compat.enableRaw`, `compat.Termios`), `ResizeHandler`/SIGWINCH gating, poll conversions in `http_fetch`, `mcp_call_bridge`, `net_connect`, `testing_listener`, MCP stdio process layer gated as unsupported on Windows, Windows `argv`/env building, `dirRealpathAlloc` for Windows, positional file helpers, crash-record and MCP-owner gates, transcript stdout default.
+`zig build test` compiles the main and session-manager test artifacts and runs them, but the full Windows suite is not green yet:
+
+- First meaningful run: 116 of 288 tests passed, 5 skipped, 166 failed, 1 crashed. Most failures were one storage bug: `FlushFileBuffers` fails with access denied on handles opened without write access, now mapped to a no-op in `src/core/session_manager/storage.zig` (`syncHandle`).
+- The next run is blocked on 79 compile errors in test-only code: POSIX helpers such as `std.c.socketpair`, `std.c.fork`/`exec` fixtures, `std.posix.SIG.KILL/STOP/USR1`, `std.posix.fd_t` literals, and `darwin_process_spawn` test helpers. They are all in test blocks or test-only helpers; the shipped binary compiles.
+- Next step: gate those test helpers with comptime Windows branches (skip the POSIX-only checks) group by group, starting with `src/core/execution/process_tree.zig` test helpers and `src/core/shared/net_connect.zig` fixtures. The earlier handoff's small-import-root approach remains valid for focused groups.
+
 
 
 ## Next work

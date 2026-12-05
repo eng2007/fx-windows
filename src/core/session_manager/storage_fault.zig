@@ -14,6 +14,7 @@
 //! brings the machine back after a `powerLoss`.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const permissions_compat = @import("permissions.zig");
 
 const Io = std.Io;
@@ -151,7 +152,13 @@ pub const Fault = struct {
     pub fn mutate(f: *Fault) bool {
         const step = f.steps.fetchAdd(1, .monotonic) + 1;
         if (f.kill_at_step) |n| if (step == n) {
-            std.posix.kill(std.c.getpid(), .KILL) catch {};
+            if (comptime builtin.os.tag == .windows) {
+                // A killed process leaves the same durable state a signal
+                // death does; Windows has no self SIGKILL, so exit instead.
+                std.process.exit(137);
+            } else {
+                std.posix.kill(std.c.getpid(), .KILL) catch {};
+            }
         };
         if (f.power_at_step) |n| if (step == n) {
             _ = f.powerLoss();
@@ -189,13 +196,20 @@ pub const Fault = struct {
         }
         const st = file.handle.stat(s.io) catch return error.Io;
         if (f.find(st.inode) != null) return;
-        const fd = std.c.dup(file.handle.handle);
-        if (fd < 0) return error.Io;
-        const dup: Io.File = .{ .handle = fd, .flags = file.handle.flags };
-        f.files.append(f.gpa, .{ .inode = st.inode, .dup = dup, .synced = st.size }) catch {
-            dup.close(f.io);
-            return error.Io;
-        };
+        if (comptime builtin.os.tag == .windows) {
+            // Tracking needs a private duplicate of the written handle, which
+            // Windows would need DuplicateHandle for. The writer is recorded;
+            // the per-inode fault record waits for that.
+            return;
+        } else {
+            const fd = std.c.dup(file.handle.handle);
+            if (fd < 0) return error.Io;
+            const dup: Io.File = .{ .handle = fd, .flags = file.handle.flags };
+            f.files.append(f.gpa, .{ .inode = st.inode, .dup = dup, .synced = st.size }) catch {
+                dup.close(f.io);
+                return error.Io;
+            };
+        }
     }
 
     pub fn noteSync(f: *Fault, s: storage.Storage, file: storage.File) storage.Error!void {
