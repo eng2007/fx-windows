@@ -2678,6 +2678,9 @@ test "web_fetch response parser ignores pending bytes beyond content length" {
 }
 
 test "web_fetch TLS encrypted transport buffers satisfy stdlib minimums" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var reader: TlsDeadlineReader = undefined;
     reader.init(-1, .{});
     try std.testing.expect(reader.interface.buffer.len >= std.crypto.tls.Client.min_buffer_len);
@@ -2685,6 +2688,7 @@ test "web_fetch TLS encrypted transport buffers satisfy stdlib minimums" {
     var writer: TlsDeadlineWriter = undefined;
     writer.init(-1, .{});
     try std.testing.expect(writer.interface.buffer.len >= std.crypto.tls.Client.min_buffer_len);
+    }
 }
 
 test "web_fetch TLS deadline reader fills internal buffer for zero length readVec" {
@@ -3406,6 +3410,9 @@ fn expectAndTraceTlsTruncation(
 }
 
 test "web_fetch transport traces stable stages and redact sensitive values" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3484,6 +3491,7 @@ test "web_fetch transport traces stable stages and redact sensitive values" {
     for (sensitive) |needle| {
         try std.testing.expect(std.mem.find(u8, trace, needle) == null);
     }
+    }
 }
 
 const ScriptedDialer = struct {
@@ -3517,6 +3525,9 @@ const ScriptedDialer = struct {
 };
 
 test "web_fetch admitted dialing preserves order and one shared deadline" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var fds: [2]std.c.fd_t = undefined;
     if (std.c.pipe(&fds) != 0) return error.PipeFailed;
     defer closeFd(fds[1]);
@@ -3541,9 +3552,13 @@ test "web_fetch admitted dialing preserves order and one shared deadline" {
     try std.testing.expect(scripted.attempts[1].eql(&addresses[1]));
     try std.testing.expectEqual(deadline_ms, scripted.deadlines[0].?);
     try std.testing.expectEqual(deadline_ms, scripted.deadlines[1].?);
+    }
 }
 
 test "web_fetch admitted dialing stops on control and local resource failures" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const addresses = [_]IpAddress{
         try ip("93.184.216.34", 443),
         try ip("93.184.216.35", 443),
@@ -3597,6 +3612,7 @@ test "web_fetch admitted dialing stops on control and local resource failures" {
         .{},
         exhausted.dialer(),
     ));
+    }
 }
 
 test "web_fetch connect errno classification keeps terminal local failures out of fallback" {
@@ -3659,6 +3675,9 @@ const ScriptedPoller = struct {
 };
 
 test "web_fetch poll events preserve requested readiness and hangup semantics" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     try classifyPollEvents(-1, compat.POLL_IN, compat.POLL_IN | compat.POLL_HUP);
     try classifyPollEvents(-1, compat.POLL_IN, compat.POLL_IN | compat.POLL_ERR);
     try classifyPollEvents(-1, compat.POLL_OUT, compat.POLL_OUT | compat.POLL_HUP);
@@ -3681,9 +3700,13 @@ test "web_fetch poll events preserve requested readiness and hangup semantics" {
         error.UnexpectedClose,
         classifyPollEvents(sockets[0], compat.POLL_IN, compat.POLL_ERR),
     );
+    }
 }
 
 test "web_fetch injected poll failures and arguments remain exact" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var interrupted = ScriptedPoller{
         .result = .interrupted_once,
         .revents = compat.POLL_IN,
@@ -3717,6 +3740,7 @@ test "web_fetch injected poll failures and arguments remain exact" {
     ));
     try std.testing.expectEqual(@as(usize, 1), network_down.calls);
     try std.testing.expectEqual(compat.POLL_OUT, network_down.observed_events);
+    }
 }
 
 fn noOpSignalHandler(_: posix.SIG) callconv(.c) void {}
@@ -3735,6 +3759,9 @@ const PollSignalStorm = struct {
 };
 
 test "web_fetch poll deadline is not extended by interrupted syscalls" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const action: posix.Sigaction = .{
         .handler = .{ .handler = noOpSignalHandler },
         .mask = posix.sigemptyset(),
@@ -3772,6 +3799,7 @@ test "web_fetch poll deadline is not extended by interrupted syscalls" {
     ));
     const elapsed_ms = monotonicMillis() - started_ms;
     try std.testing.expect(elapsed_ms < 1000);
+    }
 }
 
 fn expectSyscallFailure(action: SyscallErrorAction, expected: anyerror) !void {
@@ -3828,6 +3856,9 @@ const InterruptingRead = struct {
 };
 
 test "web_fetch interrupted socket read rechecks cancellation before retry" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var cancel_flag: std.atomic.Value(bool) = .init(false);
     var poller = ScriptedPoller{ .revents = compat.POLL_IN };
     var read = InterruptingRead{ .cancel_flag = &cancel_flag };
@@ -3842,6 +3873,7 @@ test "web_fetch interrupted socket read rechecks cancellation before retry" {
     ));
     try std.testing.expectEqual(@as(usize, 1), read.calls);
     try std.testing.expectEqual(@as(usize, 1), poller.calls);
+    }
 }
 
 test "web_fetch deadline reader drains bytes after hangup and then returns eof" {
@@ -3896,6 +3928,9 @@ test "web_fetch deadline adapters retain invalid descriptor causes" {
 }
 
 test "web_fetch sockets are close-on-exec and non-blocking from the start" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     for ([_]posix.sa_family_t{ posix.AF.INET, posix.AF.INET6 }) |family| {
         const fd = openSocket(family) catch |err| switch (err) {
             error.AddressFamilyUnsupported => continue,
@@ -3910,9 +3945,13 @@ test "web_fetch sockets are close-on-exec and non-blocking from the start" {
         const nonblock: usize = @as(usize, 1) << @bitOffsetOf(posix.O, "NONBLOCK");
         try std.testing.expect(@as(usize, @intCast(status)) & nonblock != 0);
     }
+    }
 }
 
 test "web_fetch closed peer write returns a cause without terminating process" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var sockets: [2]std.c.fd_t = undefined;
     if (std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &sockets) != 0)
         return error.SocketPairFailed;
@@ -3932,6 +3971,7 @@ test "web_fetch closed peer write returns a cause without terminating process" {
         return;
     };
     return error.TestExpectedError;
+    }
 }
 
 test "web_fetch response parser reads a response the same however it is split" {

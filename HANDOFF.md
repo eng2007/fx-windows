@@ -39,11 +39,12 @@ Upstream v0.0.9 merged, every conflict resolved with Windows adaptations, focuse
 
 ### Test suite state
 
-`zig build test` compiles the main and session-manager test artifacts and runs them, but the full Windows suite is not green yet:
+`zig build test` now compiles every test artifact on Windows. The latest full run reports 128 of 294 tests passed, 5 skipped, 160 failed, 1 crashed, and every remaining failure belongs to the session-manager artifact.
 
-- First meaningful run: 116 of 288 tests passed, 5 skipped, 166 failed, 1 crashed. Most failures were one storage bug: `FlushFileBuffers` fails with access denied on handles opened without write access, now mapped to a no-op in `src/core/session_manager/storage.zig` (`syncHandle`).
-- The next run is blocked on 79 compile errors in test-only code: POSIX helpers such as `std.c.socketpair`, `std.c.fork`/`exec` fixtures, `std.posix.SIG.KILL/STOP/USR1`, `std.posix.fd_t` literals, and `darwin_process_spawn` test helpers. They are all in test blocks or test-only helpers; the shipped binary compiles.
-- Next step: gate those test helpers with comptime Windows branches (skip the POSIX-only checks) group by group, starting with `src/core/execution/process_tree.zig` test helpers and `src/core/shared/net_connect.zig` fixtures. The earlier handoff's small-import-root approach remains valid for focused groups.
+- The shared blocker is Windows `Dir.rename` failing with `ACCESS_DENIED` when the session manager publishes a session or rewrites its index while a handle on the destination is still open (`storage.zig` rename path, `session_manager/api.zig` publish). POSIX replaces those names atomically; Windows needs the destination handles closed first, or a replace that tolerates open handles.
+- Previously fixed in this pass: `FlushFileBuffers` access-denied treated as already durable on Windows, POSIX-only test helpers gated (net_connect fixtures and SIGIO tests, testing_listener accept, darwin spawn helpers, MCP stdio test helpers, terminal PTY tests, http_fetch socket fixtures, crash-record stderr capture), `SIG.USR1`/`KILL`/`STOP`/`HUP` test paths, and pid formatting in tests.
+- Next step: close destination handles before the session-manager publish rename (or replace it with a Windows-safe publication step), then rerun the session-manager artifact; the rest of the suite already passes.
+
 
 
 

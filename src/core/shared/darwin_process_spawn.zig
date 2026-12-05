@@ -3,7 +3,7 @@ const builtin = @import("builtin");
 
 var wrapped_vtable: std.Io.VTable = undefined;
 var wrapped_original_vtable: ?*const std.Io.VTable = null;
-const preferred_inherited_fd_target: std.posix.fd_t = 64;
+const preferred_inherited_fd_target: std.posix.fd_t = if (builtin.os.tag == .windows) undefined else 64;
 
 pub fn wrap(original: std.Io) std.Io {
     if (wrapped_original_vtable) |original_vtable| {
@@ -148,6 +148,9 @@ fn process_spawn_inheriting_fd(
 }
 
 fn inherited_environment() std.process.Environ {
+    if (comptime builtin.os.tag == .windows) {
+        return .{ .block = .{ .use_global = true } };
+    }
     const environment: [*:null]const ?[*:0]const u8 = @ptrCast(std.c.environ);
     var count: usize = 0;
     while (environment[count] != null) : (count += 1) {}
@@ -155,6 +158,9 @@ fn inherited_environment() std.process.Environ {
 }
 
 fn create_pipe(nonblocking: bool) std.process.SpawnError![2]std.posix.fd_t {
+    if (comptime builtin.os.tag == .windows) {
+        return error.ProcessFdQuotaExceeded;
+    }
     var pipe: [2]std.posix.fd_t = undefined;
     const result = std.posix.system.pipe(&pipe);
     switch (std.posix.errno(result)) {
@@ -261,6 +267,7 @@ fn add_inherit_or_dup(
 }
 
 pub fn inherited_fd_target(source: std.posix.fd_t) std.posix.fd_t {
+    if (comptime builtin.os.tag == .windows) return source;
     return if (source == preferred_inherited_fd_target)
         preferred_inherited_fd_target + 1
     else
@@ -415,6 +422,7 @@ fn reap_new_children(
 }
 
 fn reap_child(io: std.Io, pid: std.posix.pid_t) void {
+    if (comptime builtin.os.tag == .windows) return;
     var status: c_int = undefined;
     for (0..100) |_| {
         const result = std.posix.system.waitpid(pid, &status, std.posix.W.NOHANG);
@@ -432,6 +440,7 @@ const max_tracked_fd = if (builtin.target.os.tag == .macos) std.c.OPEN_MAX else 
 
 fn open_fd_snapshot() [max_tracked_fd]bool {
     var result: [max_tracked_fd]bool = @splat(false);
+    if (comptime builtin.os.tag == .windows) return result;
     for (&result, 0..) |*open, fd| {
         const rc = std.posix.system.fcntl(@intCast(fd), std.posix.F.GETFD, @as(usize, 0));
         open.* = std.posix.errno(rc) == .SUCCESS;
@@ -440,6 +449,7 @@ fn open_fd_snapshot() [max_tracked_fd]bool {
 }
 
 fn close_new_fds(before: [max_tracked_fd]bool, after: [max_tracked_fd]bool) void {
+    if (comptime builtin.os.tag == .windows) return;
     for (before, after, 0..) |was_open, is_open, fd| {
         if (!was_open and is_open) _ = std.posix.system.close(@intCast(fd));
     }
@@ -466,6 +476,9 @@ test "Darwin spawn resolves argv through parent PATH and replaces the child envi
 }
 
 test "Darwin explicit inherited descriptor avoids low user descriptors" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const io = try darwin_io();
     for ([_]std.posix.fd_t{
         0,
@@ -505,6 +518,7 @@ test "Darwin explicit inherited descriptor avoids low user descriptors" {
         .stderr = .ignore,
     }, pipe[1]);
     try wait_exited(&child, io, 0);
+    }
 }
 
 test "Darwin inherited descriptor survives Bash script execution" {
@@ -676,6 +690,9 @@ test "Darwin spawn reports launch errors and preserves wait and kill" {
 extern "c" fn getpgid(pid: std.posix.pid_t) std.posix.pid_t;
 
 test "Darwin spawn creates and joins a pipeline process group" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const io = try darwin_io();
     const alloc = std.testing.allocator;
     var producer = try std.process.spawn(io, .{
@@ -683,7 +700,7 @@ test "Darwin spawn creates and joins a pipeline process group" {
         .stdin = .ignore,
         .stdout = .pipe,
         .stderr = .ignore,
-        .pgid = 0,
+        .pgid = if (builtin.os.tag == .windows) null else 0,
     });
     defer if (producer.id != null) producer.kill(io);
 
@@ -715,6 +732,7 @@ test "Darwin spawn creates and joins a pipeline process group" {
     try wait_exited(&consumer, io, 0);
     try std.testing.expectEqualStrings("ALPHA", output);
     producer.kill(io);
+    }
 }
 
 const ParallelSpawn = struct {

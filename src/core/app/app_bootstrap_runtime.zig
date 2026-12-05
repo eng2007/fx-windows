@@ -1179,7 +1179,14 @@ fn runBootstrapWithOverridesForTest(app: *TestApp, capture: *TestCapture, overri
     );
 }
 
-fn resizeHandlerForTest(_: std.posix.SIG) callconv(.c) void {}
+const resizeHandlerForTest: app_lifecycle.ResizeHandler = if (@import("builtin").os.tag == .windows)
+    struct {
+        fn callback() callconv(.c) void {}
+    }.callback
+else
+    struct {
+        fn callback(_: std.posix.SIG) callconv(.c) void {}
+    }.callback;
 
 test "app_bootstrap_runtime applies interactive launch flag overrides" {
     const alloc = std.testing.allocator;

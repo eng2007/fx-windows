@@ -9829,13 +9829,15 @@ const LoopbackGatewayFixture = struct {
                 _ = self.requests_served.fetchAdd(1, .seq_cst);
                 try writeLoopbackGatewayBytes(zio, stream, "HTTP/1.1 200 OK\r\n");
                 sleepBlocking(300);
-                const rst: std.posix.linger = .{ .onoff = 1, .linger = 0 };
-                try std.posix.setsockopt(
-                    stream.socket.handle,
-                    std.posix.SOL.SOCKET,
-                    std.posix.SO.LINGER,
-                    std.mem.asBytes(&rst),
-                );
+                if (comptime !compat.is_windows) {
+                    const rst: std.posix.linger = .{ .onoff = 1, .linger = 0 };
+                    try std.posix.setsockopt(
+                        stream.socket.handle,
+                        std.posix.SOL.SOCKET,
+                        std.posix.SO.LINGER,
+                        std.mem.asBytes(&rst),
+                    );
+                }
                 // Returning closes the connection, which now sends a reset.
             },
             .reset_mid_request => {
@@ -9844,13 +9846,15 @@ const LoopbackGatewayFixture = struct {
                 var one: [1]u8 = undefined;
                 var reader = stream.reader(zio, &one);
                 _ = reader.interface.takeByte() catch {};
-                const rst: std.posix.linger = .{ .onoff = 1, .linger = 0 };
-                try std.posix.setsockopt(
-                    stream.socket.handle,
-                    std.posix.SOL.SOCKET,
-                    std.posix.SO.LINGER,
-                    std.mem.asBytes(&rst),
-                );
+                if (comptime !compat.is_windows) {
+                    const rst: std.posix.linger = .{ .onoff = 1, .linger = 0 };
+                    try std.posix.setsockopt(
+                        stream.socket.handle,
+                        std.posix.SOL.SOCKET,
+                        std.posix.SO.LINGER,
+                        std.mem.asBytes(&rst),
+                    );
+                }
                 self.markStage();
             },
             .reset_after_head_read => {
@@ -9868,13 +9872,15 @@ const LoopbackGatewayFixture = struct {
                     if (std.mem.endsWith(u8, header_buf[0..header_len], "\r\n\r\n")) break;
                 }
                 sleepBlocking(200);
-                const rst: std.posix.linger = .{ .onoff = 1, .linger = 0 };
-                try std.posix.setsockopt(
-                    stream.socket.handle,
-                    std.posix.SOL.SOCKET,
-                    std.posix.SO.LINGER,
-                    std.mem.asBytes(&rst),
-                );
+                if (comptime !compat.is_windows) {
+                    const rst: std.posix.linger = .{ .onoff = 1, .linger = 0 };
+                    try std.posix.setsockopt(
+                        stream.socket.handle,
+                        std.posix.SOL.SOCKET,
+                        std.posix.SO.LINGER,
+                        std.mem.asBytes(&rst),
+                    );
+                }
                 self.markStage();
             },
             .slow_terminal_chunk => {

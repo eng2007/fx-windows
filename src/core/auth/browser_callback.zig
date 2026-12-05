@@ -540,16 +540,18 @@ const ResetPreconnectProbe = struct {
             var reset_stream = address.connect(io, .{ .mode = .stream }) catch
                 return self.finish(true);
             defer reset_stream.close(io);
-            const reset_on_close: std.posix.linger = .{
-                .onoff = 1,
-                .linger = 0,
-            };
-            std.posix.setsockopt(
-                reset_stream.socket.handle,
-                std.posix.SOL.SOCKET,
-                std.posix.SO.LINGER,
-                std.mem.asBytes(&reset_on_close),
-            ) catch return self.finish(true);
+            if (comptime !compat.is_windows) {
+                const reset_on_close: std.posix.linger = .{
+                    .onoff = 1,
+                    .linger = 0,
+                };
+                std.posix.setsockopt(
+                    reset_stream.socket.handle,
+                    std.posix.SOL.SOCKET,
+                    std.posix.SO.LINGER,
+                    std.mem.asBytes(&reset_on_close),
+                ) catch return self.finish(true);
+            }
             self.finish(false);
             io_mod.sleep(self.hold_ms * std.time.ns_per_ms);
         }

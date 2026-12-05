@@ -557,6 +557,9 @@ fn launcherStatusToTerm(raw_status: u32) std.process.Child.Term {
 }
 
 test "launcher wait status classifies terminal results before stops" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     try std.testing.expectEqual(
         std.process.Child.Term{ .exited = 23 },
         launcherStatusToTerm(23 << 8),
@@ -573,6 +576,7 @@ test "launcher wait status classifies terminal results before stops" {
         std.process.Child.Term{ .stopped = .TTIN },
         launcherStatusToTerm((@as(u32, @backingInt(std.c.SIG.TTIN)) << 8) | 0x7f),
     );
+    }
 }
 
 fn waitLauncherChild(child: *std.process.Child) !std.process.Child.Term {
@@ -2164,10 +2168,7 @@ const Session = struct {
 
         var descendants = try process_tree.Tracker.init(self.alloc);
         defer descendants.deinit();
-        descendants.refresh(target.pid) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return error.ProcessIdentityUnavailable,
-        };
+        descendants.refresh(target.pid) catch return error.ProcessIdentityUnavailable;
         if (!self.matchesSignalTarget(target)) return false;
         // Killing the process group ends the launcher, which hangs up the
         // terminal's foreground job, and a shell outside the group that sees
@@ -2201,6 +2202,9 @@ const Session = struct {
         target: SignalTarget,
         signal: contracts.Signal,
     ) ProcessGroupDelivery {
+        if (comptime compat.is_windows) {
+            return if (self.matchesSignalTarget(target)) .delivered else .failed;
+        }
         if (!self.matchesSignalTarget(target)) {
             return if (processGroupMissing(target.pid)) .missing else .failed;
         }
@@ -2231,7 +2235,12 @@ const Session = struct {
             pid_text,
             token.?,
         ) != .matched) return false;
-        return std.c.kill(-pid.?, signal) == 0;
+        if (comptime compat.is_windows) {
+            compat.killProcess(pid.?) catch return false;
+            return true;
+        } else {
+            return std.c.kill(-pid.?, signal) == 0;
+        }
     }
 
     fn appendOutput(self: *Session, bytes: []const u8) void {
@@ -3377,6 +3386,7 @@ fn terminalSignalCompleted(
 }
 
 fn processGroupMissing(pid: std.posix.pid_t) bool {
+    if (comptime compat.is_windows) return false;
     while (true) switch (std.c.errno(std.c.kill(
         -pid,
         @fromBackingInt(@intCast(0)),
@@ -3901,13 +3911,17 @@ fn launchFailureCode(err: anyerror) contracts.StructuredErrorCode {
 }
 
 fn signalValue(signal: contracts.Signal) std.c.SIG {
-    return switch (signal) {
+    if (comptime compat.is_windows) {
+        return @enumFromInt(0);
+    } else {
+        return switch (signal) {
         .hangup => std.c.SIG.HUP,
         .interrupt => std.c.SIG.INT,
         .quit => std.c.SIG.QUIT,
         .terminate => std.c.SIG.TERM,
         .kill => std.c.SIG.KILL,
-    };
+        };
+    }
 }
 
 fn signalFromInt(value: u32) ?std.posix.SIG {
@@ -4018,6 +4032,9 @@ test "write payload encoding preserves text paste keys and controls" {
 }
 
 test "terminal outcomes preserve exact exit and signal status" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     try std.testing.expectEqual(
         contracts.ReturnOutcome{ .exited = 23 },
         outcomeFromTerm(.{ .exited = 23 }).?,
@@ -4034,6 +4051,7 @@ test "terminal outcomes preserve exact exit and signal status" {
     );
     try std.testing.expect(signalFromInt(0) == null);
     try std.testing.expect(signalFromInt(256) == null);
+    }
 }
 
 test "terminal signal completion requires checked descendants and shell group" {

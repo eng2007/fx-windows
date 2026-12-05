@@ -264,6 +264,9 @@ test "publish returns fallback for non-zero exit without stderr" {
 }
 
 test "publish reports a gh that a signal ended as a failure" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const stdout = try std.testing.allocator.dupe(u8, "https://github.com/o/r/pull/1\n");
     const stderr = try std.testing.allocator.dupe(u8, "");
 
@@ -276,6 +279,7 @@ test "publish reports a gh that a signal ended as a failure" {
 
     try std.testing.expect(!result.ok);
     try std.testing.expectEqualStrings("gh command failed", result.text);
+    }
 }
 
 test "publish returns success fallback for empty stdout" {

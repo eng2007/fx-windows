@@ -6226,12 +6226,12 @@ fn test_process_owner(
 ) !contracts.ProcessOwner {
     var pid_buffer: [32]u8 = undefined;
     const pid = std.c.getpid();
-    const pid_text = try std.mem.print(&pid_buffer, "{d}", .{pid});
+    const pid_text = try std.mem.print(&pid_buffer, "{d}", .{compat.pidInt(pid)});
     const token = try process_provider.captureToken(
         alloc,
         pid_text,
     );
-    return contracts.ProcessOwner.init(@intCast(pid), token.view());
+    return contracts.ProcessOwner.init(@intCast(compat.pidInt(pid)), token.view());
 }
 
 test "owner catalog enumerates the exact durable owner without a terminal anchor" {
@@ -6367,6 +6367,9 @@ fn recorded_lifecycle(
 }
 
 test "owner reconcile ends only terminals whose owner process is gone" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const alloc = std.testing.allocator;
     var fixture = try TestStoreFixture.init(alloc, test_options());
     defer fixture.deinit();
@@ -6431,9 +6434,13 @@ test "owner reconcile ends only terminals whose owner process is gone" {
         error.InvalidHolderProof,
         fixture.profile.reconcileOwner(forged, 4),
     );
+    }
 }
 
 test "owner identities round trip and reject malformed text" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const token = try process_identity.ProcessInstanceToken.parse(
         "linux:00112233445566778899aabbccddeeff:12345",
     );
@@ -6453,6 +6460,7 @@ test "owner identities round trip and reject malformed text" {
     try std.testing.expect(parse_owner_identity("0123456789abcdef0123456789abcdef") == null);
     try std.testing.expect(parse_owner_identity("fx-process-v1/" ++ text_utils.repeat("c", 32) ++ "/x/linux:00112233445566778899aabbccddeeff:1") == null);
     try std.testing.expect(parse_owner_identity("fx-process-v1/" ++ text_utils.repeat("c", 32) ++ "/77/not-a-token") == null);
+    }
 }
 
 fn recovered_session_index(

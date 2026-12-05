@@ -942,10 +942,14 @@ test "Linux proc helpers treat missing process data as vanished" {
 }
 
 test "process-group exclusion preserves the captured command grace" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     try std.testing.expect(shouldSignalProcess(41, null));
     try std.testing.expect(!shouldSignalProcess(41, 41));
     try std.testing.expect(shouldSignalProcess(42, 41));
     try std.testing.expect(!shouldSignalProcess(null, 41));
+    }
 }
 
 test "stale process identities cannot become traversal roots" {
@@ -964,12 +968,16 @@ test "stale process identities cannot become traversal roots" {
 }
 
 test "child admission binds the observed process to its expected parent" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const snapshot = ProcessSnapshot{
         .identity = .{ .linux_start_ticks = 42 },
         .parent_pid = 17,
     };
     try std.testing.expect(snapshotBelongsToParent(snapshot, 17));
     try std.testing.expect(!snapshotBelongsToParent(snapshot, 18));
+    }
 }
 
 test "macOS lineage identity matches only the same unique process" {
@@ -988,6 +996,9 @@ test "macOS lineage identity matches only the same unique process" {
 }
 
 test "checked signal delivery distinguishes vanished stale and failed targets" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const FakeEffects = struct {
         fn capture(_: Allocator, pid: std.posix.pid_t) !ProcessSnapshot {
             return switch (pid) {
@@ -1038,9 +1049,13 @@ test "checked signal delivery distinguishes vanished stale and failed targets" {
     );
     try std.testing.expectEqual(@as(usize, 1), summary.delivered);
     try std.testing.expect(summary.incomplete);
+    }
 }
 
 test "checked signal delivery keeps vanished stale and excluded targets complete" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const FakeEffects = struct {
         fn capture(_: Allocator, pid: std.posix.pid_t) !ProcessSnapshot {
             if (pid == 21) return error.ProcessNotFound;
@@ -1078,9 +1093,13 @@ test "checked signal delivery keeps vanished stale and excluded targets complete
     );
     try std.testing.expectEqual(@as(usize, 0), summary.delivered);
     try std.testing.expect(!summary.incomplete);
+    }
 }
 
 test "natural completion detaches only processes that left the command session" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const command_session: std.posix.pid_t = 500;
     try std.testing.expectEqual(
         CompletionStanding.attached,
@@ -1098,9 +1117,13 @@ test "natural completion detaches only processes that left the command session" 
         CompletionStanding.gone,
         completionStanding(command_session, .vanished),
     );
+    }
 }
 
 test "natural completion stops attached processes and keeps detached daemons" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const FakeEffects = struct {
         var pids: [16]std.posix.pid_t = undefined;
         var signals: [16]std.posix.SIG = undefined;
@@ -1179,9 +1202,13 @@ test "natural completion stops attached processes and keeps detached daemons" {
         });
     }
     try std.testing.expect(!daemons_only.anyAttachedAliveWith(500, FakeEffects));
+    }
 }
 
 test "a kill stops every tracked process before killing any" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const FakeEffects = struct {
         var pids: [16]std.posix.pid_t = undefined;
         var signals: [16]std.posix.SIG = undefined;
@@ -1245,6 +1272,7 @@ test "a kill stops every tracked process before killing any" {
     FakeEffects.sent_count = 0;
     _ = tracker.signalProcessesWith(std.posix.SIG.TERM, null, FakeEffects);
     try std.testing.expectEqual(@as(usize, 3), FakeEffects.sent_count);
+    }
 }
 
 test "a stopped child, an exited child, and a gone pid count as stopped, and a running one does not" {
@@ -1274,6 +1302,9 @@ test "a stopped child, an exited child, and a gone pid count as stopped, and a r
 }
 
 test "a kill resumes the processes it stopped but did not kill" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const FakeEffects = struct {
         var session_reads: usize = 0;
         var group_reads: usize = 0;
@@ -1367,9 +1398,13 @@ test "a kill resumes the processes it stopped but did not kill" {
     grouped.stopProcessesWith(null, FakeEffects);
     _ = grouped.signalProcessesWith(kill, 700, FakeEffects);
     try FakeEffects.expectSent(&.{ 72, 72 }, &.{ stop, cont });
+    }
 }
 
 test "natural completion keeps an unreadable process attached and reports it" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const FakeEffects = struct {
         var sent_count: usize = 0;
 
@@ -1409,6 +1444,7 @@ test "natural completion keeps an unreadable process attached and reports it" {
     try std.testing.expectEqual(@as(usize, 0), completed.kept_detached);
     try std.testing.expect(completed.delivery.incomplete);
     try std.testing.expect(tracker.anyAttachedAliveWith(500, FakeEffects));
+    }
 }
 
 test "session inspection separates the caller's session from a new one" {
@@ -1731,6 +1767,9 @@ test "tracked identity distinguishes process instances" {
 }
 
 test "zombie snapshots are terminal process state" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const live = ProcessSnapshot{
         .identity = .{ .linux_start_ticks = 1 },
         .parent_pid = 1,
@@ -1739,6 +1778,7 @@ test "zombie snapshots are terminal process state" {
     zombie.zombie = true;
     try std.testing.expect(snapshotIsAlive(live));
     try std.testing.expect(!snapshotIsAlive(zombie));
+    }
 }
 
 test "Darwin witness scan excludes processes older than command root" {

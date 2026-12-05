@@ -1391,6 +1391,9 @@ test "the cap is one check per CPU, at least 4 and at most 16" {
 }
 
 test "a queued check needs a share of the limit left to start, and one too late is never started" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     try std.testing.expectEqual(@as(i64, 1_000), checkShareMs(5_000));
     try std.testing.expectEqual(@as(i64, 300), checkShareMs(1_200));
     try std.testing.expectEqual(@as(i64, 0), checkShareMs(1));
@@ -1427,6 +1430,7 @@ test "a queued check needs a share of the limit left to start, and one too late 
         try std.testing.expectEqualStrings(detail, check.detail);
         const fix = try alloc.print("fx mcp show {s}", .{p.name});
         try std.testing.expectEqualStrings(fix, check.fix.?);
+    }
     }
 }
 

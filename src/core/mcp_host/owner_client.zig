@@ -645,6 +645,9 @@ test "a peer that never welcomes the client makes it give up by its deadline" {
 }
 
 test "an owner the session starts is reaped once it exits, so none stays a zombie" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const alloc = testing.allocator;
     const home = try shortHome(alloc, "reap");
     defer {
@@ -677,6 +680,7 @@ test "an owner the session starts is reaped once it exits, so none stays a zombi
     const again = std.c.waitpid(@intCast(pid), null, std.c.W.NOHANG);
     try testing.expectEqual(@as(std.c.pid_t, -1), again);
     try testing.expectEqual(std.c.E.CHILD, std.c.errno(again));
+    }
 }
 
 test "an fx home whose socket path is too long cannot share" {

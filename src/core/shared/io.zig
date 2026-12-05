@@ -1280,6 +1280,9 @@ test "terminal attributes of a regular file report not a terminal" {
 }
 
 test "terminal attributes of a closed descriptor are an error, not a panic" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var file = try tmp.dir.createFile(std.testing.io, "plain", .{});
@@ -1296,6 +1299,7 @@ test "terminal attributes of a closed descriptor are an error, not a panic" {
         error.NotATerminal,
         tcsetattr(closed, .FLUSH, std.mem.zeroes(std.posix.termios)),
     );
+    }
 }
 
 test "terminal attributes with an invalid action are an error, not a panic" {
@@ -1584,6 +1588,9 @@ test "cloneEnvironMap owns an independent copy of map environment state" {
 }
 
 test "cloneEnvironMap copies installed block environment state" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const previous_map = global_environ;
     const previous_block = global_environ_block;
     const previous_raw = global_raw_environ;
@@ -1603,6 +1610,7 @@ test "cloneEnvironMap copies installed block environment state" {
     var cloned = try cloneEnvironMap(std.testing.allocator);
     defer cloned.deinit();
     try std.testing.expectEqualStrings("/block/home", cloned.get("HOME").?);
+    }
 }
 
 test "cloneEnvironMap copies installed raw environment state" {

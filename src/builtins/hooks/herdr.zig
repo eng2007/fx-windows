@@ -337,6 +337,9 @@ fn writeClearAuthority(w: *std.Io.Writer, id: u64, pane_id: []const u8) !void {
 }
 
 test "waiting for herdr's reply ends at its line, at a close, or at the deadline" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     if (comptime host_target.is_wasm) return;
     var handles: [2]std.posix.fd_t = undefined;
     if (std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &handles) != 0) return error.SocketPairFailed;
@@ -359,6 +362,7 @@ test "waiting for herdr's reply ends at its line, at a close, or at the deadline
     started = io_mod.milliTimestamp();
     drainResponse(handles[0]);
     try std.testing.expect(io_mod.milliTimestamp() - started < response_wait_ms);
+    }
 }
 
 test "shouldEnable requires both socket path and pane id" {

@@ -1204,7 +1204,9 @@ fn answerKept(stream: Io.net.Stream, drop: Drop, requests: *std.atomic.Value(u32
             .reset => {
                 // Once the client has read the answer: a reset, not an end.
                 try Io.sleep(testing.io, .fromMilliseconds(50), .awake);
-                try std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&std.posix.linger{ .onoff = 1, .linger = 0 }));
+                if (comptime @import("builtin").os.tag != .windows) {
+                    try std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&std.posix.linger{ .onoff = 1, .linger = 0 }));
+                }
                 return;
             },
         }

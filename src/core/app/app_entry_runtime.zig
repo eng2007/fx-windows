@@ -1254,6 +1254,9 @@ test "app entry writes exact resume handoff after interactive teardown" {
 }
 
 test "app entry bounds graceful-exit SIGINT suppression to handoff lifetime" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const alloc = std.testing.allocator;
     var original_action: std.posix.Sigaction = undefined;
     const test_action: std.posix.Sigaction = .{
@@ -1281,6 +1284,7 @@ test "app entry bounds graceful-exit SIGINT suppression to handoff lifetime" {
 
     _ = std.c.raise(std.posix.SIG.INT);
     try std.testing.expectEqual(@as(usize, 1), test_sigint_count.load(.seq_cst));
+    }
 }
 
 test "app entry relaunches only after teardown with the validated handoff" {

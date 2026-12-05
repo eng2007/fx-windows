@@ -1449,6 +1449,9 @@ fn processGoneWithin(pid: std.posix.pid_t, timeout_ms: i64) bool {
 }
 
 test "in-process registry starts writes to and stops a real terminal" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var fixture: LiveTerminalFixture = undefined;
     try fixture.init();
     defer fixture.deinit();
@@ -1513,6 +1516,7 @@ test "in-process registry starts writes to and stops a real terminal" {
         contracts.Lifecycle.closed,
         try fixture.recordedLifecycle(sleeper),
     );
+    }
 }
 
 test "cancelling a start after its terminal launched closes that terminal" {

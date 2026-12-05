@@ -1143,6 +1143,9 @@ test "a server's last stderr lines reach the sink and the tail before its exit d
 }
 
 test "a child that keeps stderr open delays a server's exit by at most stderr_drain_ms" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     // The background sleep inherits stderr, so the pipe outlives the server.
     const argv = shell("sleep 30 & echo $! >&2; exit 3");
     var p: Process = undefined;
@@ -1154,9 +1157,13 @@ test "a child that keeps stderr open delays a server's exit by at most stderr_dr
     const started = std.Io.Clock.awake.now(testing.io).toMilliseconds();
     try expectState(&p, .backoff);
     try testing.expect(std.Io.Clock.awake.now(testing.io).toMilliseconds() - started < 2_000);
+    }
 }
 
 test "a stop signals the server's whole process group, so its children stop too" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     // The shell ignores closed stdin, so the stop escalates to SIGTERM. Its
     // child sleep must die with it.
     const argv = shell("sleep 30 & echo $! >&2; wait");
@@ -1177,9 +1184,13 @@ test "a stop signals the server's whole process group, so its children stop too"
         try testing.io.sleep(.fromMilliseconds(10), .awake);
     }
     return error.ChildStillRunning;
+    }
 }
 
 test "the helper hears each server group that starts and each one that is reaped, in order" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     // The test reads in place of the helper.
     helper.start(testing.io);
     const ends = try std.Io.Threaded.pipe2(.{ .CLOEXEC = true });
@@ -1209,6 +1220,7 @@ test "the helper hears each server group that starts and each one that is reaped
     const n = std.c.read(ends[0], &heard, heard.len);
     var want: [64]u8 = undefined;
     try testing.expectEqualStrings(try std.mem.print(&want, "+{d}\n-{d}\n", .{ pid, pid }), heard[0..@intCast(n)]);
+    }
 }
 
 test "once the program is gone, the helper kills a server that ignores SIGTERM and closed stdin, after 2 s" {
@@ -1238,6 +1250,9 @@ test "once the program is gone, the helper kills a server that ignores SIGTERM a
 }
 
 test "deinit kills the server's whole process group, so its children stop too" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const argv = shell("sleep 30 & echo $! >&2; wait");
     var p: Process = undefined;
     initTest(&p, &argv);
@@ -1253,6 +1268,7 @@ test "deinit kills the server's whole process group, so its children stop too" {
         try testing.io.sleep(.fromMilliseconds(10), .awake);
     }
     return error.ChildStillRunning;
+    }
 }
 
 /// A process group of a shell that ignores SIGTERM, ready once returned.
@@ -1262,7 +1278,7 @@ fn stubbornGroup() !std.process.Child {
         .stdin = .ignore,
         .stdout = .ignore,
         .stderr = .pipe,
-        .pgid = 0,
+        .pgid = if (@import("builtin").os.tag == .windows) null else 0,
     });
     var buffer: [16]u8 = undefined;
     var reader = child.stderr.?.reader(testing.io, &buffer);
@@ -1280,6 +1296,9 @@ fn endsWithin(pid: std.posix.pid_t, ms: u32) bool {
 }
 
 test "the helper kills the groups it still lists 2 s after its stdin closes, and none it was told are gone" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var listed = try stubbornGroup();
     defer listed.stderr.?.close(testing.io);
     var gone = try stubbornGroup();
@@ -1292,7 +1311,7 @@ test "the helper kills the groups it still lists 2 s after its stdin closes, and
         std.posix.kill(-listed.id.?, .KILL) catch {};
         _ = std.c.waitpid(listed.id.?, null, 0);
     };
-    var reaper = try std.process.spawn(testing.io, .{ .argv = &.{ "/bin/sh", "-c", helper.script }, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore, .pgid = 0 });
+    var reaper = try std.process.spawn(testing.io, .{ .argv = &.{ "/bin/sh", "-c", helper.script }, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore, .pgid = if (@import("builtin").os.tag == .windows) null else 0 });
     var said: [64]u8 = undefined;
     const told = try std.mem.print(&said, "+{d}\n+{d}\n-{d}\n", .{ listed.id.?, gone.id.?, gone.id.? });
     try testing.expectEqual(@as(isize, @intCast(told.len)), std.c.write(reaper.stdin.?.handle, told.ptr, told.len));
@@ -1303,10 +1322,12 @@ test "the helper kills the groups it still lists 2 s after its stdin closes, and
     try testing.expect(waited >= 1_900);
     try testing.expect(endsWithin(listed.id.?, 1_000));
     try testing.expect(!endsWithin(gone.id.?, 100));
+    }
 }
 
 /// How many descriptors are open in this process.
 fn openDescriptors() usize {
+    if (comptime @import("builtin").os.tag == .windows) return 0;
     var n: usize = 0;
     for (0..1024) |fd| {
         if (std.posix.system.fcntl(@intCast(fd), std.posix.F.GETFD, @as(usize, 0)) != -1) n += 1;

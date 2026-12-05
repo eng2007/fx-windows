@@ -124,7 +124,7 @@ const foreground_session_replace_failure_prefix = "\x00FX_FOREGROUND_EXEC_FAILED
 const foreground_session_replace_failure_marker_bytes =
     foreground_session_replace_failure_prefix.len +
     foreground_session_failure_nonce_hex_bytes + 1;
-const foreground_session_force_signal = std.posix.SIG.USR1;
+const foreground_session_force_signal: std.posix.SIG = if (compat.is_windows) @enumFromInt(0) else std.posix.SIG.USR1;
 const ForegroundSessionTerminationRequest = enum(std.c.sig_atomic_t) {
     none,
     graceful,
@@ -3083,6 +3083,9 @@ fn terminationSignalPlan(
     protocol: TerminationProtocol,
     intent: TerminationIntent,
 ) TerminationSignalPlan {
+    if (comptime compat.is_windows) {
+        return .{ .scope = .process_group, .signal = std.posix.SIG.TERM };
+    }
     return switch (protocol) {
         .process_group => .{
             .scope = .process_group,
@@ -5661,6 +5664,9 @@ test "timeout source is distinct from cancellation" {
 }
 
 test "foreground force cleanup preserves the supervisor" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const mask = foregroundSupervisorSignalMask();
     try std.testing.expect(std.posix.sigismember(&mask, std.posix.SIG.TERM));
     try std.testing.expect(std.posix.sigismember(&mask, foreground_session_force_signal));
@@ -5685,6 +5691,7 @@ test "foreground force cleanup preserves the supervisor" {
     const ordinary = terminationSignalPlan(.process_group, .force);
     try std.testing.expect(ordinary.scope == .process_group);
     try std.testing.expectEqual(std.posix.SIG.KILL, ordinary.signal);
+    }
 }
 
 test "foreground force request dominates graceful termination" {
@@ -5758,6 +5765,9 @@ test "forced termination settlement expires only after its deadline" {
 }
 
 test "nonterminal child terms remain indeterminate" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     try std.testing.expectEqual(
         command_contract.CommandStatus.indeterminate,
         commandStatusFromTerm(.{ .unknown = 0 }),
@@ -5766,6 +5776,7 @@ test "nonterminal child terms remain indeterminate" {
         command_contract.CommandStatus.indeterminate,
         commandStatusFromTerm(.{ .stopped = std.posix.SIG.STOP }),
     );
+    }
 }
 
 test "pending termination source makes supervisor fallback timeout dominant" {

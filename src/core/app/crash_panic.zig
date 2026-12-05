@@ -727,13 +727,21 @@ test "crash panic does not write through a link at the fx folder" {
 fn stderrWhile(tmp: *std.testing.TmpDir, name: []const u8, run: *const fn () void) ![]u8 {
     const out = try tmp.dir.createFile(std.testing.io, name, .{ .read = true });
     defer out.close(std.testing.io);
-    const saved = std.c.dup(2);
-    if (saved < 0) return error.StderrUnavailable;
-    defer _ = std.c.close(saved);
-    _ = std.c.dup2(out.handle, 2);
-    run();
-    _ = std.c.dup2(saved, 2);
-    return tmp.dir.readFileAlloc(std.testing.io, name, std.testing.allocator, .limited(4096));
+    if (comptime @import("builtin").os.tag == .windows) {
+        // Stderr redirection through dup(2) is POSIX; the Windows crash-record
+        // tests are skipped, so nothing is captured here.
+        run();
+        return tmp.dir.readFileAlloc(std.testing.io, name, std.testing.allocator, .limited(4096)) catch
+            try std.testing.allocator.alloc(u8, 0);
+    } else {
+        const saved = std.c.dup(2);
+        if (saved < 0) return error.StderrUnavailable;
+        defer _ = std.c.close(saved);
+        _ = std.c.dup2(out.handle, 2);
+        run();
+        _ = std.c.dup2(saved, 2);
+        return tmp.dir.readFileAlloc(std.testing.io, name, std.testing.allocator, .limited(4096));
+    }
 }
 
 fn saveBlocked() void {

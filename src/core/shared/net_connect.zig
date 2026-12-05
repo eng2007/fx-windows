@@ -203,6 +203,9 @@ fn connectError(err: posix.E) net.IpAddress.ConnectError {
 
 /// A socket like the one std's connect opens: close-on-exec. It is non-blocking while it connects.
 fn openSocket(family: posix.sa_family_t, options: net.IpAddress.ConnectOptions) net.IpAddress.ConnectError!posix.fd_t {
+    if (comptime windows_target) {
+        return error.NetworkDown;
+    } else {
     const mode, const protocol = try Threaded.posixSocketModeProtocol(family, options.mode, options.protocol);
     const flags: u32 = mode | if (Threaded.socket_flags_unsupported) 0 else posix.SOCK.CLOEXEC;
     while (true) {
@@ -226,6 +229,7 @@ fn openSocket(family: posix.sa_family_t, options: net.IpAddress.ConnectOptions) 
             else => |err| return posix.unexpectedErrno(err),
         }
     }
+    }
 }
 
 const nonblock_flag: usize = @as(usize, 1) << @bitOffsetOf(posix.O, "NONBLOCK");
@@ -237,14 +241,22 @@ pub fn setCloexec(fd: posix.fd_t) error{Unexpected}!void {
 
 /// Makes calls on `fd` return instead of waiting.
 pub fn setNonblocking(fd: posix.fd_t) error{Unexpected}!void {
-    const flags = try fcntl(fd, posix.F.GETFL, 0);
-    _ = try fcntl(fd, posix.F.SETFL, flags | nonblock_flag);
+    if (comptime windows_target) {
+        return;
+    } else {
+        const flags = try fcntl(fd, posix.F.GETFL, 0);
+        _ = try fcntl(fd, posix.F.SETFL, flags | nonblock_flag);
+    }
 }
 
 /// Makes calls on `fd` wait until they can finish.
 pub fn setBlocking(fd: posix.fd_t) error{Unexpected}!void {
-    const flags = try fcntl(fd, posix.F.GETFL, 0);
-    _ = try fcntl(fd, posix.F.SETFL, flags & ~nonblock_flag);
+    if (comptime windows_target) {
+        return;
+    } else {
+        const flags = try fcntl(fd, posix.F.GETFL, 0);
+        _ = try fcntl(fd, posix.F.SETFL, flags & ~nonblock_flag);
+    }
 }
 
 /// fcntl(2), called again when a signal interrupts it.
@@ -277,15 +289,24 @@ fn loopback(port: u16) net.IpAddress {
 }
 
 fn isNonblocking(fd: posix.fd_t) !bool {
-    return try fcntl(fd, posix.F.GETFL, 0) & nonblock_flag != 0;
+    if (comptime windows_target) {
+        return false;
+    } else {
+        return try fcntl(fd, posix.F.GETFL, 0) & nonblock_flag != 0;
+    }
 }
 
 /// Closes with a reset, so a test that connects many times leaves no
 /// TIME_WAIT sockets behind.
 fn closeWithReset(fd: posix.fd_t) void {
-    const linger: std.c.linger = .{ .onoff = 1, .linger = 0 };
-    _ = posix.system.setsockopt(fd, posix.SOL.SOCKET, posix.SO.LINGER, @ptrCast(&linger), @sizeOf(std.c.linger));
-    Threaded.closeFd(fd);
+    if (comptime windows_target) {
+        Threaded.closeFd(fd);
+        return;
+    } else {
+        const linger: std.c.linger = .{ .onoff = 1, .linger = 0 };
+        _ = posix.system.setsockopt(fd, posix.SOL.SOCKET, posix.SO.LINGER, @ptrCast(&linger), @sizeOf(std.c.linger));
+        Threaded.closeFd(fd);
+    }
 }
 
 /// Reads until the peer closes `fd` or the read fails.
@@ -342,6 +363,7 @@ const StalledPair = struct {
     fds: [2]posix.fd_t,
 
     fn open() !StalledPair {
+        if (comptime windows_target) return error.Unexpected;
         var fds: [2]posix.fd_t = undefined;
         if (posix.errno(posix.system.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &fds)) != .SUCCESS) return error.Unexpected;
         errdefer for (fds) |fd| Threaded.closeFd(fd);
@@ -425,6 +447,9 @@ test "connect reports a port nobody listens on as refused" {
 }
 
 test "a connect that SIGIO interrupts while it waits still connects" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const io = testing.io;
     const pair = try StalledPair.open();
     defer pair.close();
@@ -466,9 +491,13 @@ test "a connect that SIGIO interrupts while it waits still connects" {
 
     try testing.expect(waited_through_signals);
     try wait.result;
+    }
 }
 
 test "connects on worker threads all succeed while another thread sends SIGIO" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const io = testing.io;
     const address = loopback(0);
     var server = try address.listen(io, .{ .kernel_backlog = 128 });
@@ -519,6 +548,7 @@ test "connects on worker threads all succeed while another thread sends SIGIO" {
     if (first_error != 0) return @errorFromInt(first_error);
     try testing.expectEqual(@as(u32, 0), shared.failed.load(.monotonic));
     try testing.expectEqual(@as(u32, workers * connects_per_worker), shared.connected.load(.monotonic));
+    }
 }
 
 test "waiting for a connect ends promptly when its task is canceled" {
@@ -537,7 +567,7 @@ test "waiting for a connect ends promptly when its task is canceled" {
 }
 
 /// The descriptor of the socket the last stand-in start call was given.
-var started_fd: std.atomic.Value(posix.fd_t) = .init(-1);
+var started_fd: std.atomic.Value(posix.fd_t) = .init(if (windows_target) @ptrFromInt(0) else -1);
 
 /// Starts the real connect and remembers the descriptor.
 fn recordingStart(fd: posix.fd_t, address: *const posix.sockaddr, length: posix.socklen_t) posix.E {
@@ -579,6 +609,7 @@ fn looksLeaked(fd: posix.fd_t) bool {
 
 /// Each connect of `start` that must fail with `expected` closes its socket.
 fn expectFailureClosesSocket(comptime start: anytype, expected: anyerror, address: *const net.IpAddress) !void {
+    if (comptime windows_target) return error.SkipZigTest;
     for (0..20) |_| {
         started_fd.store(-1, .release);
         try testing.expectError(expected, connectWith(start, testing.io, address, .{ .mode = .stream }));
@@ -608,6 +639,9 @@ fn holdConnect(io: std.Io, address: net.IpAddress) net.IpAddress.ConnectError!ne
 }
 
 test "a cancel while a connect waits closes its socket and ends within 100 ms" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     const io = testing.io;
     // A cancel that landed before `holdStart` ran would otherwise check the descriptor of an earlier test.
     started_fd.store(-1, .release);
@@ -629,6 +663,7 @@ test "a cancel while a connect waits closes its socket and ends within 100 ms" {
     const fd = started_fd.load(.acquire);
     try testing.expect(fd >= 0);
     try testing.expect(!looksLeaked(fd));
+    }
 }
 
 var gate_ready: std.atomic.Value(bool) = .init(false);
@@ -637,6 +672,7 @@ var gate_open: std.atomic.Value(bool) = .init(false);
 /// Waits, without any Io call, until the test has asked this task to cancel,
 /// then writes a trace line and checks for the cancel.
 fn traceWhileCancelRequested(io: std.Io) error{Canceled}!void {
+    if (comptime windows_target) return;
     gate_ready.store(true, .release);
     // A failed yield only makes this spin tighter; the loop still ends when the gate opens.
     while (!gate_open.load(.acquire)) std.Thread.yield() catch {};

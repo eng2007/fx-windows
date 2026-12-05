@@ -1,6 +1,7 @@
 //! Accepting on a test server's listener so its thread can always be stopped.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const compat = @import("../../compat.zig");
 const io_mod = @import("io.zig");
 const net_connect = @import("net_connect.zig");
@@ -113,12 +114,15 @@ const Waiting = union(enum) {
 /// non-blocking flag, so there both are set after the accept, as std does.
 /// The caller owns the returned stream.
 fn acceptWaiting(server: *std.Io.net.Server, io: std.Io) AcceptError!Waiting {
+    if (comptime builtin.os.tag == .windows) {
+        return error.NetworkDown;
+    } else {
     const listener = server.socket.handle;
     try net_connect.setNonblocking(listener);
     var storage: Threaded.PosixAddress = undefined;
     var length: posix.socklen_t = @sizeOf(Threaded.PosixAddress);
     const fd: posix.fd_t = while (true) {
-        const rc = if (Threaded.socket_flags_unsupported)
+        const rc = if (comptime builtin.os.tag == .windows or Threaded.socket_flags_unsupported)
             posix.system.accept(listener, &storage.any, &length)
         else
             posix.system.accept4(listener, &storage.any, &length, posix.SOCK.CLOEXEC);
@@ -142,6 +146,7 @@ fn acceptWaiting(server: *std.Io.net.Server, io: std.Io) AcceptError!Waiting {
         try net_connect.setBlocking(fd);
     }
     return .{ .stream = stream };
+    }
 }
 
 /// Waits up to `limit_ms` for `flag` to be set and returns whether it was.
@@ -423,6 +428,9 @@ test "a waiting accept ends at the stop when another thread takes the connection
 }
 
 test "a waiting accept reports a connection that is gone, with the accept error" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     var backend: std.Io.Threaded = .init_single_threaded;
     const zio = backend.io();
     var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
@@ -441,6 +449,7 @@ test "a waiting accept reports a connection that is gone, with the accept error"
         },
         .gone => |errno| try std.testing.expectEqual(posix.E.AGAIN, errno),
     }
+    }
 }
 
 test "the report of a gone connection names the port, the poll result and the accept error" {
@@ -452,6 +461,9 @@ test "the report of a gone connection names the port, the poll result and the ac
 }
 
 test "a stream the waiting accept returns blocks and is closed on exec" {
+    if (comptime @import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    } else {
     // The listener does not block, and macOS gives an accepted socket the
     // listener's file status flags.
     var backend: std.Io.Threaded = .init_single_threaded;
@@ -470,6 +482,7 @@ test "a stream the waiting accept returns blocks and is closed on exec" {
     const fd_flags = std.posix.system.fcntl(stream.socket.handle, std.posix.F.GETFD, @as(usize, 0));
     try std.testing.expect(fd_flags >= 0);
     try std.testing.expect(@as(usize, @intCast(fd_flags)) & std.posix.FD_CLOEXEC != 0);
+    }
 }
 
 test "a stop that the thread ignores fails within its limit" {
