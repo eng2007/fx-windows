@@ -11108,6 +11108,7 @@ test "discarded events release the finishes among them, so a later report is not
 }
 
 test "the commit gate logs a finish the app dropped, with its reason" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

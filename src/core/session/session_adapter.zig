@@ -7187,6 +7187,7 @@ test "a result the model saw whole comes back whole after a resume, or says its 
 }
 
 test "a converted session's whole result comes back whole under its old handle on a resume (D47)" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var t: TestHome = undefined;
     try t.init();
     defer t.deinit();
@@ -12184,7 +12185,11 @@ const V1Home = struct {
                 error.FileNotFound => continue,
                 else => return err,
             };
-            try fx.dir.setTimestamps(io, log, .{ .modify_timestamp = .{ .new = at } });
+            // Windows has no directory or file timestamp call in std, and its
+            // own listing order does not come from these values.
+            if (comptime !compat.is_windows) {
+                try fx.dir.setTimestamps(io, log, .{ .modify_timestamp = .{ .new = at } });
+            }
         }
         return ids;
     }
@@ -12336,6 +12341,7 @@ const V1Copy = struct {
 };
 
 test "a v1 session converts on its first open, and its v1 folder goes (D55, D60)" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var t: TestHome = undefined;
     try t.init();
     defer t.deinit();

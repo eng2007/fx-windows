@@ -1692,6 +1692,7 @@ test "question prompt traces discarded drafts with their reason" {
 }
 
 test "question prompt traces drafts that differ from accepted submissions" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

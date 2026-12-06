@@ -20,10 +20,9 @@ fn permissionsToMode(permissions: std.Io.File.Permissions) u32 {
 }
 
 fn permissionsFromMode(mode: u32) std.Io.File.Permissions {
-    if (comptime builtin.os.tag == .windows) return @enumFromInt(0);
+    if (comptime builtin.os.tag == .windows) return @fromBackingInt(@intCast(0));
     return std.Io.File.Permissions.fromMode(mode);
 }
-
 
 const debug_trace = @import("../shared/debug_trace.zig");
 const tree_mod = @import("tree.zig");
