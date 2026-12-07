@@ -201,8 +201,9 @@ fn formatMatches(
     }
 
     out.writer.print("[glob] {d} matches for {s}\n", .{ matches.len, pattern }) catch return error.OutOfMemory;
+    var display_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     for (matches) |match| {
-        out.writer.print(" - {s}\n", .{match}) catch return error.OutOfMemory;
+        out.writer.print(" - {s}\n", .{displayMatch(match, &display_buf)}) catch return error.OutOfMemory;
     }
     if (output_truncated) {
         out.writer.print("... truncated to first {d} matches\n", .{max_list_entries}) catch return error.OutOfMemory;
@@ -969,4 +970,13 @@ fn runGitForTest(alloc: Allocator, cwd: []const u8, args: []const []const u8) !v
         .exited => |code| if (code != 0) return error.SkipZigTest,
         else => return error.SkipZigTest,
     }
+}
+
+/// A match as the model reads it: / separators on every platform.
+fn displayMatch(match: []const u8, buffer: []u8) []const u8 {
+    if (comptime builtin.os.tag != .windows) return match;
+    const len = @min(match.len, buffer.len);
+    @memcpy(buffer[0..len], match[0..len]);
+    std.mem.replaceScalar(u8, buffer[0..len], '\\', '/');
+    return buffer[0..len];
 }

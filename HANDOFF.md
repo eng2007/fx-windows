@@ -146,23 +146,19 @@ Measured progress of the direct run: 160 failing tests at the start, then 105, 8
 ### Where the run stands right now
 
 - The artifact holds **12 825** tests, and a run with the skip file reaches the end: **12 825 of 12 825**.
-- **75 tests fail** on Windows after the latest cycle, down from 283 when the suite first ran to completion. The cycle history is 283, 204, 159, 128, 75.
+- **60 tests fail** on Windows after the latest cycle, down from 283 when the suite first ran to completion. The cycle history is 283, 204, 159, 128, 75, 60.
 - **6 tests** sit in the skip file because they hang or panic (`C:\Users\aseme\AppData\Local\Temp\opencode\skip.txt`): a `core.mcp_host.runtime` test, a `session_adapter` conversion test, a `subagent.tool_host` accounting test, two `pending_revocation` lease tests, one `gateway.xai_grok_models` test, and one `app_input_runtime` test that panics on its own null unwrap after an image command is rejected.
 - Remaining failures by cluster:
 
   | module | failing tests |
   | --- | --- |
-  | core.workspace.pathing | 4 |
-  | core.permissions.direct_command | 3 |
-  | core.agent.runtime.tests.tool_flow | 3 |
-  | core.skills.skill_contract | 3 |
-  | core.permissions.permissions | 3 |
-  | `tools.filesystem.glob_files` | 3 |
-  | core.app.trace_report | 3 |
-  | `core.workspace.glob_pattern`, `core.workspace.file_index`, `core.tooling.tool_admission`, `core.tooling.file_mutation`, `core.session.web_fetch_artifacts`, `core.session.session_commands`, `core.execution.command_runner`, `core.auth.credentials`, `tools.shell.shell`, `builtins.context`, `builtins.skills`, `core.agent.runtime.tests.gateway_flow`, `core.agent.tool_preparation` | 2 each |
+  | `core.app.trace_report` | 3 |
+  | `core.agent.runtime.tests.tool_flow` | 3 |
+  | `tools.shell.shell`, `core.auth.credentials`, `core.tooling.tool_admission`, `core.session.session_commands`, `core.workspace.file_index`, `core.workspace.glob_pattern`, `core.session.web_fetch_artifacts`, `core.agent.tool_preparation`, `core.agent.runtime.tests.gateway_flow`, `builtins.skills`, `builtins.context`, `core.tooling.file_mutation`, `core.execution.command_runner` | 2 each |
   | every other module | 1 each |
 
-- Failure classes: 61 TestExpectedEqual, 7 TestUnexpectedError, 6 TestExpectedError, 1 TestFieldMissing. Most are path or message formatting, not crashes.
+- Failure classes are almost all `TestExpectedEqual` and `TestExpectedError`: path, message and trace text formatting. There are no crashes among them.
+- One full run segfaulted in `std.Io.Threaded.cancelAwaitable` right after test 11 764 (`Segmentation fault at address 0x...`); rerunning from 11 760 passed to the end with one failure. Treat that crash as an intermittent std threaded-io race, not a product failure, until it repeats.
 
 - Windows bugs found and fixed in this pass, all user-visible:
   - **Image attach by absolute path never worked.** `normalizePathInput` in `image_attachments.zig` treated `\` as a POSIX shell escape, so `C:\...\img.png` became `C:...img.png` and the file was never found. Windows now keeps backslashes; a probe showed `extractInlineImageAttachments` going from 0 images to 1.

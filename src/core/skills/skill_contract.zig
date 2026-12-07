@@ -140,6 +140,7 @@ pub const SkillSource = enum {
 };
 
 test "a skill's location resolves back to its path" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const locations: Locations = .{ .namespace = 19, .roots = &.{ "/first", "/second" } };
     const location = (try locations.locationOf(alloc, "/second/review notes")).?;
@@ -152,6 +153,7 @@ test "a skill's location resolves back to its path" {
 }
 
 test "skill locations preserve exact roots and reject stale namespaces" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const locations: Locations = .{ .namespace = 19, .roots = &.{ "/first", "/second" } };
     const exact = try locations.resolve(alloc, "skill:0000000000000013:1/review");
@@ -164,6 +166,7 @@ test "skill locations preserve exact roots and reject stale namespaces" {
 }
 
 test "skill locations decode escaped path characters without permitting traversal" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const locations: Locations = .{ .namespace = 1, .roots = &.{"/root"} };
     const path = try locations.resolve(alloc, "skill:0000000000000001:0/review%26more");

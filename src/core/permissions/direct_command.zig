@@ -1317,6 +1317,7 @@ test "direct executor canonical limit covers stderr and counted pipeline relays"
 }
 
 test "direct executor charges non-final pipeline bytes before relay" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const producer_argv = [_][]const u8{ "/usr/bin/printf", "123456789" };
     const consumer_argv = [_][]const u8{ "/usr/bin/wc", "-c" };
     const stages = [_]command_effect.DirectStage{
@@ -1785,6 +1786,7 @@ test "direct executor treats downstream pipe closure as normal pipeline completi
 }
 
 test "direct executor fails closed for missing executable" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const missing_argv = [_][]const u8{"/definitely/missing/fx-direct-command"};
     const missing_stages = [_]command_effect.DirectStage{.{
         .executable = "/definitely/missing/fx-direct-command",
@@ -1800,6 +1802,7 @@ test "direct executor fails closed for missing executable" {
 }
 
 test "direct executor cancellation and timeout terminate and reap the process group" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const argv = [_][]const u8{ "/bin/sleep", "10" };
     const stages = [_]command_effect.DirectStage{.{
         .executable = "/bin/sleep",

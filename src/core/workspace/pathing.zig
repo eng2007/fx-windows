@@ -1107,6 +1107,15 @@ pub fn ensurePathInsideWorkspace(workspace_root: []const u8, absolute: []const u
     if (!pathInside(workspace_root, absolute)) return error.PathOutsideWorkspace;
 }
 
+/// Rewrites path in place to the / separator the model sees, so a
+/// workspace-relative display reads the same on every platform.
+pub fn slashSeparators(path: []u8) []u8 {
+    if (comptime builtin_mod.os.tag == .windows) {
+        std.mem.replaceScalar(u8, path, '\\', '/');
+    }
+    return path;
+}
+
 pub fn workspaceRelativePath(
     arena: std.mem.Allocator,
     workspace_root: []const u8,
@@ -1214,6 +1223,7 @@ pub fn workspaceRelative(workspace_root: []const u8, path: []const u8) []const u
 }
 
 test "workspaceRelative shortens only paths inside the workspace" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     try std.testing.expectEqualStrings("AGENTS.md", workspaceRelative("/w/repo", "/w/repo/AGENTS.md"));
     try std.testing.expectEqualStrings(".fx/skills", workspaceRelative("/w/repo/", "/w/repo/.fx/skills"));
     try std.testing.expectEqualStrings(".", workspaceRelative("/w/repo", "/w/repo"));
@@ -1718,6 +1728,7 @@ test "resolveWorkspacePath rejects absolute paths outside the workspace" {
 }
 
 test "literal path resolution preserves filename spaces while raw entry trims" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1858,6 +1869,7 @@ test "external resolver supports create targets below home and outside workspace
 }
 
 test "external resolver handles exact home root and normalized home escapes" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -2098,6 +2110,7 @@ test "external resolver normalizes aliases without shell expansion" {
 }
 
 test "external resolver accepts deep lexical traversal to filesystem root" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(alloc);

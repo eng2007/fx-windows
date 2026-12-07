@@ -1920,7 +1920,7 @@ fn displayPathTarget(alloc: std.mem.Allocator, workspace_root: []const u8, targe
             alloc.free(relative);
             return alloc.dupe(u8, ".");
         }
-        return relative;
+        return pathing.slashSeparators(relative);
     }
     return alloc.dupe(u8, target_path);
 }
@@ -1932,12 +1932,13 @@ fn displayCommandTarget(alloc: std.mem.Allocator, workspace_root: []const u8, ta
         target_path[separator + 2 ..],
     );
 
-    const display_cwd = try (if (std.mem.eql(u8, cwd, workspace_root))
-        alloc.dupe(u8, ".")
-    else if (std.Io.Dir.path.isAbsolute(cwd) and pathing.pathInside(workspace_root, cwd))
-        (std.Io.Dir.path.relativeAlloc(alloc, "/", null, workspace_root, cwd) catch alloc.dupe(u8, cwd))
-    else
-        alloc.dupe(u8, cwd));
+    const display_cwd = if (std.mem.eql(u8, cwd, workspace_root))
+        try alloc.dupe(u8, ".")
+    else if (std.Io.Dir.path.isAbsolute(cwd) and pathing.pathInside(workspace_root, cwd)) blk: {
+        const relative = std.Io.Dir.path.relativeAlloc(alloc, "/", null, workspace_root, cwd) catch
+            try alloc.dupe(u8, cwd);
+        break :blk pathing.slashSeparators(relative);
+    } else try alloc.dupe(u8, cwd);
     defer alloc.free(display_cwd);
 
     return alloc.print("{s}::{s}", .{ display_cwd, command });
@@ -2256,7 +2257,7 @@ test "permissionTargetForCall covers active target kinds" {
     defer alloc.free(workspace);
     const src_dir = try std.Io.Dir.path.join(alloc, &.{ workspace, "src" });
     defer alloc.free(src_dir);
-    const app_file = try std.Io.Dir.path.join(alloc, &.{ workspace, "src/app.zig" });
+    const app_file = try std.Io.Dir.path.join(alloc, &.{ workspace, "src", "app.zig" });
     defer alloc.free(app_file);
 
     var arena_state = std.heap.ArenaAllocator.init(alloc);
