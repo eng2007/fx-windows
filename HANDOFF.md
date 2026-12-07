@@ -146,32 +146,28 @@ Measured progress of the direct run: 160 failing tests at the start, then 105, 8
 ### Where the run stands right now
 
 - The artifact holds **12 825** tests, and a run with the skip file reaches the end: **12 825 of 12 825**.
-- **128 tests fail** on Windows after the latest cycle, down from 283 when the suite first ran to completion. The run before this one had 204, then 159, now 128.
+- **75 tests fail** on Windows after the latest cycle, down from 283 when the suite first ran to completion. The cycle history is 283, 204, 159, 128, 75.
 - **6 tests** sit in the skip file because they hang or panic (`C:\Users\aseme\AppData\Local\Temp\opencode\skip.txt`): a `core.mcp_host.runtime` test, a `session_adapter` conversion test, a `subagent.tool_host` accounting test, two `pending_revocation` lease tests, one `gateway.xai_grok_models` test, and one `app_input_runtime` test that panics on its own null unwrap after an image command is rejected.
 - Remaining failures by cluster:
 
   | module | failing tests |
   | --- | --- |
-  | `core.images.image_attachments` | 6 |
-  | `core.shared.io` | 5 |
-  | `core.skills.skill_runtime` | 5 |
-  | `gateway.client` | 4 |
-  | `core.indexer.git_config` | 4 |
-  | `core.agent.runtime.tests.tool_flow` | 4 |
-  | `core.workspace.pathing` | 4 |
-  | `core.config.settings_store` | 3 |
-  | `core.app.trace_report` | 3 |
-  | `core.skills.skill_contract` | 3 |
-  | `core.tooling.tool_runtime` | 3 |
-  | `tools.shell.shell` | 3 |
-  | `core.indexer.layout` | 3 |
+  | core.workspace.pathing | 4 |
+  | core.permissions.direct_command | 3 |
+  | core.agent.runtime.tests.tool_flow | 3 |
+  | core.skills.skill_contract | 3 |
+  | core.permissions.permissions | 3 |
   | `tools.filesystem.glob_files` | 3 |
-  | `core.agent.runtime.tests.gateway_flow` | 3 |
-  | every other module | 1 or 2 each |
+  | core.app.trace_report | 3 |
+  | `core.workspace.glob_pattern`, `core.workspace.file_index`, `core.tooling.tool_admission`, `core.tooling.file_mutation`, `core.session.web_fetch_artifacts`, `core.session.session_commands`, `core.execution.command_runner`, `core.auth.credentials`, `tools.shell.shell`, `builtins.context`, `builtins.skills`, `core.agent.runtime.tests.gateway_flow`, `core.agent.tool_preparation` | 2 each |
+  | every other module | 1 each |
 
-- Two Windows bugs found and fixed in this pass, both user-visible:
+- Failure classes: 61 TestExpectedEqual, 7 TestUnexpectedError, 6 TestExpectedError, 1 TestFieldMissing. Most are path or message formatting, not crashes.
+
+- Windows bugs found and fixed in this pass, all user-visible:
   - **Image attach by absolute path never worked.** `normalizePathInput` in `image_attachments.zig` treated `\` as a POSIX shell escape, so `C:\...\img.png` became `C:...img.png` and the file was never found. Windows now keeps backslashes; a probe showed `extractInlineImageAttachments` going from 0 images to 1.
   - **File writes could be policy-denied in `full-access`.** Test fixtures built JSON like `{"path":"C:\..."}` without escaping, so the arguments failed to parse and admission answered `.policy_denied` where `.once` was expected. Every such fixture now formats the path with `{f}` and `std.zig.fmtString`; the same fix cleared the 26 `tools.filesystem.read_file` failures.
+  - **Trace files kept only their last line.** `appendLineToFile` in `debug_trace.zig` positioned with `std.c.lseek(handle, ...)`, but a Windows file handle is a Win32 `HANDLE`, not a CRT descriptor, so the call failed and every line was written at offset 0. `compat.seekToEnd` now uses `SetFilePointerEx(..., FILE_END)`. This cleared most trace-based failures across `gateway.client`, `tool_flow`, `trace_report` and `assistant_stream`.
 - The hang that used to stop the run at 4945 is gone: `compat.socketAcceptPending` lets the local-server fixtures accept on Windows (see the AFD section above). The `gateway.xai_grok` and `gateway.client` stall and deadline tests are timing-dependent and still hang on Windows, which is why the skip file keeps them.
 - `zig build` is green, and `zig-out/bin/fx.exe` still starts and renders.
 - The `ui.resize_runtime` crash is **not** in `enableShadowVt`. The ReleaseSafe trace that names `errdefer alloc.destroy(grid)` (`src/ui/transcript/io.zig:25`) is unreliable: every frame in it shares one program counter, and the artifact is built with `-fomit-frame-pointer -fno-error-tracing`. Verified with an instrumented probe:
