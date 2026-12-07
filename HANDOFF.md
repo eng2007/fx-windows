@@ -141,36 +141,39 @@ comptime {
 
 `--test-filter` is a build-time flag of `zig test`; the binary itself takes only `--cache-dir`, `--skip-file`, `--from`, `--timeout-ms` and `--seed`. Instrumentation that has to survive a failing test should write with `win_api.WriteFile` to `GetStdHandle(STD_ERROR_HANDLE)`: `std.debug.print` goes through `std.Options.debug_io` and can crash while it reports the failure.
 
-Measured progress of the direct run: 160 failing tests at the start, then 105, 88, 39, 28, 11, 8, 4, 0. Later cycles kept clearing panics: the run reached 2368 (79 skips), then 2860 (114 skips, 6 failures), then 2978 (7 failures) before the next panic.
+Measured progress of the direct run: 160 failing tests at the start, then 105, 88, 39, 28, 11, 8, 4, 0. Later cycles kept clearing panics: the run reached 2368 (79 skips), then 2860 (114 skips, 6 failures), then 2978 (7 failures) before the next panic. A small loop then drove the run to the end by appending each `HANG <name>` line to the skip file and starting again (`hang_loop.ps1` in the temp folder): five hangs, then **12 825 of 12 825** with 204 failures. Two fix cycles after that brought it to 159 and then 128.
 
 ### Where the run stands right now
 
-- The artifact holds **12 825** tests, and a run with the skip file now reaches the end: **12 825 of 12 825**.
-- **283 distinct tests fail** on Windows, and **34 more** are in the skip file because they hang or panic. The full list is in `C:\Users\aseme\AppData\Local\Temp\opencode\fail_list.txt`. The largest clusters:
+- The artifact holds **12 825** tests, and a run with the skip file reaches the end: **12 825 of 12 825**.
+- **128 tests fail** on Windows after the latest cycle, down from 283 when the suite first ran to completion. The run before this one had 204, then 159, now 128.
+- **6 tests** sit in the skip file because they hang or panic (`C:\Users\aseme\AppData\Local\Temp\opencode\skip.txt`): a `core.mcp_host.runtime` test, a `session_adapter` conversion test, a `subagent.tool_host` accounting test, two `pending_revocation` lease tests, one `gateway.xai_grok_models` test, and one `app_input_runtime` test that panics on its own null unwrap after an image command is rejected.
+- Remaining failures by cluster:
 
   | module | failing tests |
   | --- | --- |
-  | `core.session.session_adapter` | 24 |
-  | `gateway.client` | 19 |
-  | `core.app.app_render_runtime` | 16 |
-  | `core.shell_command.safe_git` | 15 |
-  | `core.images.image_attachments` | 12 |
-  | `mcp.io.process` | 11 |
-  | `core.session.command_replay_store` | 10 |
-  | `core.config.settings_store` | 9 |
-  | `core.app.crash_panic` | 7 |
-  | `core.config.config_runtime` | 7 |
-  | `core.shared.net_connect` | 6 |
-  | `tools.web.http_fetch` | 6 |
-  | `core.mcp_host.login` | 5 |
-  | `core.skills.skill_runtime` | 5 |
+  | `core.images.image_attachments` | 6 |
   | `core.shared.io` | 5 |
+  | `core.skills.skill_runtime` | 5 |
+  | `gateway.client` | 4 |
+  | `core.indexer.git_config` | 4 |
+  | `core.agent.runtime.tests.tool_flow` | 4 |
+  | `core.workspace.pathing` | 4 |
+  | `core.config.settings_store` | 3 |
+  | `core.app.trace_report` | 3 |
+  | `core.skills.skill_contract` | 3 |
+  | `core.tooling.tool_runtime` | 3 |
+  | `tools.shell.shell` | 3 |
+  | `core.indexer.layout` | 3 |
+  | `tools.filesystem.glob_files` | 3 |
+  | `core.agent.runtime.tests.gateway_flow` | 3 |
+  | every other module | 1 or 2 each |
 
-- The hang that used to stop the run at 4945 is gone: `compat.socketAcceptPending` lets the local-server fixtures accept on Windows (see the AFD section above). What still stops a run, and is therefore in the skip file:
-  - `gateway.xai_grok` and `gateway.client` stall and deadline tests, which are timing-dependent and hang on Windows: `xAI Grok request deadline closes slow headers and stalled SSE`, `xAI Grok agent stream closes a silent body as stalled so recovery restarts it`, `connection watch closes a body that stops sending as stalled`, `cancelling a request wins over its body stall window`.
-  - `core.shared.net_connect`, which is POSIX-only by design (`supported` covers macOS and Linux): its test `a trace line does not swallow the cancel that a connect is waiting for` spins on a flag that its Windows branch never sets.
-  - `mcp.io.process`, the POSIX stdio process layer: four tests panic.
-  - `core.session.history_snapshot`, `core.shell_command.safe_git`, `core.indexer.scan`, `tools.shell.shell`, `core.permissions.direct_command`, `core.tooling.tool_runtime`, `core.tooling.tool_admission`, `core.cli.cli_ask`, `core.images.image_commands`, `core.workspace.capture_retention`, `core.execution.command_runner`, `core.auth.browser_callback` and `core.app.app_input_runtime`: one to three tests each that panic or hang.
+- Two Windows bugs found and fixed in this pass, both user-visible:
+  - **Image attach by absolute path never worked.** `normalizePathInput` in `image_attachments.zig` treated `\` as a POSIX shell escape, so `C:\...\img.png` became `C:...img.png` and the file was never found. Windows now keeps backslashes; a probe showed `extractInlineImageAttachments` going from 0 images to 1.
+  - **File writes could be policy-denied in `full-access`.** Test fixtures built JSON like `{"path":"C:\..."}` without escaping, so the arguments failed to parse and admission answered `.policy_denied` where `.once` was expected. Every such fixture now formats the path with `{f}` and `std.zig.fmtString`; the same fix cleared the 26 `tools.filesystem.read_file` failures.
+- The hang that used to stop the run at 4945 is gone: `compat.socketAcceptPending` lets the local-server fixtures accept on Windows (see the AFD section above). The `gateway.xai_grok` and `gateway.client` stall and deadline tests are timing-dependent and still hang on Windows, which is why the skip file keeps them.
+- `zig build` is green, and `zig-out/bin/fx.exe` still starts and renders.
 - The `ui.resize_runtime` crash is **not** in `enableShadowVt`. The ReleaseSafe trace that names `errdefer alloc.destroy(grid)` (`src/ui/transcript/io.zig:25`) is unreliable: every frame in it shares one program counter, and the artifact is built with `-fomit-frame-pointer -fno-error-tracing`. Verified with an instrumented probe:
   - `enableShadowVt` succeeds: the allocator's vtable and `free` are valid, `Grid.init(alloc, 120, 24)` returns, and the same call on a minimal shell passes.
   - The real panic is the test's own null unwrap at `src/ui/resize_runtime.zig:992` (`shell.pending_resize_observation.?.expected_row.?`). A print right before it shows `pending_resize_observation == null`.
@@ -185,11 +188,11 @@ A killed `zig build test` can leave its `maker.exe` worker running with a killed
 
 ## Next work
 
-1. Fold the 34 skip-file entries into source gates (`if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;`), rebuild once, and rerun to confirm that the suite reaches the end without the skip file. `core.shared.net_connect` and `mcp.io.process` are POSIX-only modules, so their tests can be gated as a whole.
-2. Work through the 283 failing tests, largest cluster first. The ones that assert POSIX semantics (permission bits, symlinks, inode identity, `/` separators, signal delivery) can be gated; the ones that exercise a Windows code path (`gateway.client`, `core.shell_command.safe_git`, `core.images.image_attachments`, `tools.web.http_fetch`, the session snapshot codec) need a fix.
-3. Decide the resize path on Windows (see above): either implement the resize-signal source and set `supports_resize_signal` to `true` so the `ui.resize_runtime` and `core.app.app_render_runtime` tests exercise real behavior, or keep the fallback path and rewrite those tests to assert what Windows actually does. Do not "fix" `enableShadowVt`; it is not involved.
-4. Re-check the runtime-only Windows adaptations that are still unverified against the v0.0.18 code: nlink checks, auth file permission admission, and the filtered groups the v0.0.9 branch ran (session store, session log, auth, tool runtime, provider picker, change tracker).
-5. Final gate: `zig build test` (Debug, listen mode) must finish on Windows with only justified skips, then `zig build` and a real `.\zig-out\bin\fx.exe` interaction.
+1. Gate the remaining POSIX-semantics clusters, which are most of the tail: `core.images.image_attachments` (shell-style `\ ` escapes, symlink refusals), `core.shared.io` (hardlinks, FIFO, realpath error classes), `core.indexer.git_config` and `core.indexer.layout` (POSIX include/gitdir paths), `core.skills.skill_runtime` and `skill_contract` (exact path traces and identity), `core.workspace.pathing` (`/` expectations), `tools.filesystem.glob_files` (path narrowing), `core.config.settings_store` (mode bits), `core.app.trace_report` (trace rendering). That is roughly 35 of the 128.
+2. Fix the clusters that exercise a real Windows code path: `gateway.client` (4), `core.tooling.tool_runtime` (3), `core.agent.runtime.tests.tool_flow` (4), `core.agent.runtime.tests.gateway_flow` (3), `tools.shell.shell` (3). Read the expected/found block each one prints before changing code; several are fixture paths rather than product behavior.
+3. Work the 1-or-2-failure tail after that, then rebuild once and rerun. Keep using `--skip-file` for anything that hangs instead of waiting for a 20-minute compile.
+4. Decide the resize path on Windows (see above): either implement the resize-signal source and set `supports_resize_signal` to `true` so the `ui.resize_runtime` and `core.app.app_render_runtime` tests exercise real behavior, or keep the fallback path and rewrite those tests to assert what Windows actually does. Do not "fix" `enableShadowVt`; it is not involved.
+5. Fold the remaining skip-file entries into source gates and confirm the suite reaches the end without the skip file, then the final gate: `zig build test` (Debug, listen mode) with only justified skips, `zig build`, and a real `.\zig-out\bin\fx.exe` interaction.
 6. Run `python3 .fx/skills/zig/scripts/check_deprecated.py` on the changed files (AGENTS.md requires no 0.17-deprecated declarations).
 7. The patched test runner, the skip file, the failure list and the loop logs live under `C:\Users\aseme\AppData\Local\Temp\opencode\` and are **not** in the repository; recreate them from this description if the temp folder is cleared.
 
