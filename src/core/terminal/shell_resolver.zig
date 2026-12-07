@@ -3,6 +3,7 @@ const testing_allocator = @import("../shared/testing_allocator.zig");
 const builtin = @import("builtin");
 const contracts = @import("contracts.zig");
 const command_environment = @import("../execution/command_environment.zig");
+const io_mod = @import("../shared/io.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -24,14 +25,32 @@ pub fn shellKind(path: []const u8) ?ShellKind {
     return null;
 }
 
+/// Whether `path` names the Windows command interpreter. It has no `ShellKind`
+/// because that selects POSIX startup conventions and startup-file snapshots,
+/// which cmd has neither of.
+pub fn isCmdShell(path: []const u8) bool {
+    const basename = std.Io.Dir.path.basename(path);
+    return std.ascii.eqlIgnoreCase(basename, "cmd") or
+        std.ascii.eqlIgnoreCase(basename, "cmd.exe");
+}
+
 fn fallbackLoginShell() []const u8 {
-    return if (builtin.target.os.tag == .macos) "/bin/zsh" else "/bin/bash";
+    return switch (builtin.target.os.tag) {
+        .macos => "/bin/zsh",
+        .windows => "C:\\Windows\\System32\\cmd.exe",
+        else => "/bin/bash",
+    };
 }
 
 fn supportedLoginShell(configured_login_shell: ?[]const u8) ResolveError![]const u8 {
-    const path = configured_login_shell orelse return error.MissingLoginShell;
+    // Windows does not keep a login shell in the password database, so the
+    // command interpreter stands in for an unset one.
+    const path = configured_login_shell orelse if (builtin.target.os.tag == .windows)
+        fallbackLoginShell()
+    else
+        return error.MissingLoginShell;
     if (!std.Io.Dir.path.isAbsolute(path)) return error.RelativeShellPath;
-    if (shellKind(path) != null) return path;
+    if (shellKind(path) != null or isCmdShell(path)) return path;
     return fallbackLoginShell();
 }
 
@@ -50,7 +69,14 @@ pub const Invocation = struct {
     }
 
     pub fn setCommand(self: *Invocation, command: []const u8) void {
-        self.append("-c");
+        if (isCmdShell(self.path)) {
+            // `/S` makes cmd strip only the outer quote pair, so a command
+            // that starts and ends with a quote reaches the shell intact.
+            self.append("/S");
+            self.append("/C");
+        } else {
+            self.append("-c");
+        }
         self.append(command);
     }
 };
@@ -77,10 +103,17 @@ pub fn resolve(
         return error.RelativeShellPath;
     }
 
-    const kind = shellKind(selection.path) orelse return error.UnsupportedShell;
-
     var result = Invocation{ .path = selection.path };
     result.append(selection.path);
+    if (isCmdShell(selection.path)) {
+        // `/D` keeps a clean start from running the AutoRun command the
+        // registry registers for cmd.
+        if (selection.clean_start) result.append("/D");
+        return result;
+    }
+
+    const kind = shellKind(selection.path) orelse return error.UnsupportedShell;
+
     switch (kind) {
         .bash => {
             if (selection.clean_start) {
@@ -104,7 +137,13 @@ pub fn resolve(
 }
 
 pub fn configuredLoginShellInto(buffer: []u8) ?[]const u8 {
-    if (comptime !builtin.link_libc or builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .windows) {
+        const shell = io_mod.getenv("COMSPEC") orelse return fallbackLoginShell();
+        if (shell.len == 0 or shell.len > buffer.len) return fallbackLoginShell();
+        @memcpy(buffer[0..shell.len], shell);
+        return buffer[0..shell.len];
+    }
+    if (comptime !builtin.link_libc or builtin.target.os.tag == .wasi) {
         return null;
     }
     var entry: std.c.passwd = undefined;
@@ -214,7 +253,8 @@ pub fn capturedInvocation(
                 .path = path,
                 .clean_start = true,
             } });
-            removeInteractiveFlag(&invocation);
+            // cmd's argv carries no `-i`, so there is no interactive flag to drop.
+            if (!isCmdShell(path)) removeInteractiveFlag(&invocation);
             invocation.setCommand(if (shellKind(path) == .zsh)
                 try std.mem.concat(alloc, u8, &.{ zsh_command_prelude, command })
             else
@@ -613,10 +653,16 @@ test "shell environments bind executable path and startup mode" {
 }
 
 test "resolver rejects missing relative and unsupported shells" {
-    try std.testing.expectError(
-        error.MissingLoginShell,
-        resolve(null, .user_login),
-    );
+    if (builtin.target.os.tag == .windows) {
+        // Windows has no password-database login shell, so cmd stands in.
+        const fallback = try resolve(null, .user_login);
+        try std.testing.expectEqualStrings(fallbackLoginShell(), fallback.path);
+    } else {
+        try std.testing.expectError(
+            error.MissingLoginShell,
+            resolve(null, .user_login),
+        );
+    }
     try std.testing.expectError(
         error.RelativeShellPath,
         resolve(null, .{ .executable = .{ .path = "zsh" } }),
@@ -630,19 +676,12 @@ test "resolver rejects missing relative and unsupported shells" {
 test "login shell resolution falls back without accepting explicit unsupported shells" {
     const fallback = try resolve("/opt/homebrew/bin/fish", .user_login);
     try std.testing.expectEqualStrings(fallbackLoginShell(), fallback.path);
-    if (builtin.target.os.tag == .macos) {
-        try std.testing.expectEqualSlices(
-            []const u8,
-            &.{ "/bin/zsh", "-l", "-i" },
-            fallback.argv(),
-        );
-    } else {
-        try std.testing.expectEqualSlices(
-            []const u8,
-            &.{ "/bin/bash", "--login", "-i" },
-            fallback.argv(),
-        );
-    }
+    const expected: []const []const u8 = switch (builtin.target.os.tag) {
+        .macos => &.{ "/bin/zsh", "-l", "-i" },
+        .windows => &.{"C:\\Windows\\System32\\cmd.exe"},
+        else => &.{ "/bin/bash", "--login", "-i" },
+    };
+    try std.testing.expectEqualSlices([]const u8, expected, fallback.argv());
 
     try std.testing.expectError(
         error.UnsupportedShell,
@@ -690,6 +729,23 @@ test "captured profiles use exact non-PTY argv" {
     for (&expected_zsh_user, zsh_user.argv()) |expected, actual| {
         try std.testing.expectEqualStrings(expected, actual);
     }
+}
+
+test "captured Windows command profiles use cmd without AutoRun for clean startup" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const shell = "C:\\Windows\\System32\\cmd.exe";
+    const clean = try capturedInvocation(std.testing.allocator, .{ .clean = shell }, "echo clean");
+    try std.testing.expectEqualSlices(
+        []const u8,
+        &.{ shell, "/D", "/S", "/C", "echo clean" },
+        clean.argv(),
+    );
+    const user = try capturedInvocation(std.testing.allocator, .{ .user = shell }, "echo user");
+    try std.testing.expectEqualSlices(
+        []const u8,
+        &.{ shell, "/S", "/C", "echo user" },
+        user.argv(),
+    );
 }
 
 test "captured invocation provider projection shell-quotes every argv word" {

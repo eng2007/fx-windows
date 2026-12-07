@@ -124,7 +124,7 @@ const foreground_session_replace_failure_prefix = "\x00FX_FOREGROUND_EXEC_FAILED
 const foreground_session_replace_failure_marker_bytes =
     foreground_session_replace_failure_prefix.len +
     foreground_session_failure_nonce_hex_bytes + 1;
-const foreground_session_force_signal: std.posix.SIG = if (compat.is_windows) @enumFromInt(0) else std.posix.SIG.USR1;
+const foreground_session_force_signal: std.posix.SIG = if (compat.is_windows) @fromBackingInt(@intCast(0)) else std.posix.SIG.USR1;
 const ForegroundSessionTerminationRequest = enum(std.c.sig_atomic_t) {
     none,
     graceful,
@@ -2172,8 +2172,14 @@ fn executeRawInvocation(
     cwd: []const u8,
     invocation: *const shell_resolver.Invocation,
 ) !command_contract.RunCommandResult {
-    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) {
+    if (builtin.target.os.tag == .wasi) {
         return error.InvalidCommandEnvironment;
+    }
+    if (builtin.target.os.tag == .windows) {
+        // Windows has no stdin script launcher for an arbitrary shell argv, so
+        // the invocation runs as a plain process.
+        const result = try executeProcess(scratch, cfg, invocation.argv(), cwd);
+        return formatCollectedOutput(alloc, command, cwd, result);
     }
     const result = try executeProcessWithScript(
         scratch,
@@ -2284,7 +2290,8 @@ test "zsh user profile reports natural SIGTERM after alias-safe startup" {
             .{ quoted_home, quoted_home, quoted_debug_log },
         );
         try wrapper.writeStreamingAll(io_mod.getIo(), source);
-        try compat.setFilePermissions(wrapper, 
+        try compat.setFilePermissions(
+            wrapper,
             io_mod.getIo(),
             compat.filePermissionsFromMode(0o700),
         );
@@ -5312,7 +5319,8 @@ test "cancellation preserves the termination grace in an invoked script" {
                 "printf 'GRACE-READY\\n'\n" ++
                 "while :; do sleep 1; done\n",
         );
-        try compat.setFilePermissions(script, 
+        try compat.setFilePermissions(
+            script,
             io_mod.getIo(),
             compat.filePermissionsFromMode(0o700),
         );
@@ -5667,30 +5675,30 @@ test "foreground force cleanup preserves the supervisor" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const mask = foregroundSupervisorSignalMask();
-    try std.testing.expect(std.posix.sigismember(&mask, std.posix.SIG.TERM));
-    try std.testing.expect(std.posix.sigismember(&mask, foreground_session_force_signal));
+        const mask = foregroundSupervisorSignalMask();
+        try std.testing.expect(std.posix.sigismember(&mask, std.posix.SIG.TERM));
+        try std.testing.expect(std.posix.sigismember(&mask, foreground_session_force_signal));
 
-    try std.testing.expectEqual(
-        ForegroundSessionTerminationRequest.force,
-        mergeForegroundSessionTerminationRequest(.graceful, foreground_session_force_signal),
-    );
-    try std.testing.expectEqual(
-        ForegroundSessionTerminationRequest.force,
-        mergeForegroundSessionTerminationRequest(.force, std.posix.SIG.TERM),
-    );
+        try std.testing.expectEqual(
+            ForegroundSessionTerminationRequest.force,
+            mergeForegroundSessionTerminationRequest(.graceful, foreground_session_force_signal),
+        );
+        try std.testing.expectEqual(
+            ForegroundSessionTerminationRequest.force,
+            mergeForegroundSessionTerminationRequest(.force, std.posix.SIG.TERM),
+        );
 
-    const timeout = terminationSignalPlan(.foreground_supervisor, .force);
-    try std.testing.expect(timeout.scope == .supervisor);
-    try std.testing.expectEqual(foreground_session_force_signal, timeout.signal);
+        const timeout = terminationSignalPlan(.foreground_supervisor, .force);
+        try std.testing.expect(timeout.scope == .supervisor);
+        try std.testing.expectEqual(foreground_session_force_signal, timeout.signal);
 
-    const cancellation = terminationSignalPlan(.foreground_supervisor, .cooperative);
-    try std.testing.expect(cancellation.scope == .process_group);
-    try std.testing.expectEqual(std.posix.SIG.TERM, cancellation.signal);
+        const cancellation = terminationSignalPlan(.foreground_supervisor, .cooperative);
+        try std.testing.expect(cancellation.scope == .process_group);
+        try std.testing.expectEqual(std.posix.SIG.TERM, cancellation.signal);
 
-    const ordinary = terminationSignalPlan(.process_group, .force);
-    try std.testing.expect(ordinary.scope == .process_group);
-    try std.testing.expectEqual(std.posix.SIG.KILL, ordinary.signal);
+        const ordinary = terminationSignalPlan(.process_group, .force);
+        try std.testing.expect(ordinary.scope == .process_group);
+        try std.testing.expectEqual(std.posix.SIG.KILL, ordinary.signal);
     }
 }
 
@@ -5768,14 +5776,14 @@ test "nonterminal child terms remain indeterminate" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    try std.testing.expectEqual(
-        command_contract.CommandStatus.indeterminate,
-        commandStatusFromTerm(.{ .unknown = 0 }),
-    );
-    try std.testing.expectEqual(
-        command_contract.CommandStatus.indeterminate,
-        commandStatusFromTerm(.{ .stopped = std.posix.SIG.STOP }),
-    );
+        try std.testing.expectEqual(
+            command_contract.CommandStatus.indeterminate,
+            commandStatusFromTerm(.{ .unknown = 0 }),
+        );
+        try std.testing.expectEqual(
+            command_contract.CommandStatus.indeterminate,
+            commandStatusFromTerm(.{ .stopped = std.posix.SIG.STOP }),
+        );
     }
 }
 
@@ -5899,8 +5907,7 @@ test "timeout terminates foreground process group descendants" {
 
     const pid_text = try readAbsoluteFile(alloc, ready_path, 64);
     defer alloc.free(pid_text);
-    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"),
-        10);
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"), 10);
 
     const started_ms = io_mod.milliTimestamp();
     while (true) {
@@ -5948,8 +5955,7 @@ test "timeout terminates redirected descendant after setsid" {
 
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"),
-        10);
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"), 10);
     try expectProcessGone(pid);
 }
 
@@ -5987,8 +5993,7 @@ test "timeout terminates double-forked descendant after setsid" {
 
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"),
-        10);
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"), 10);
     try expectProcessGone(pid);
 }
 
@@ -6078,8 +6083,7 @@ test "natural command completion terminates background child inheriting pipes" {
 
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"),
-        10);
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"), 10);
     try expectProcessGone(pid);
 }
 
@@ -6110,8 +6114,7 @@ test "natural command completion terminates background child with redirected str
 
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"),
-        10);
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"), 10);
     try expectProcessGone(pid);
 }
 
@@ -6850,8 +6853,7 @@ test "cancellation preserves grace and removes an escaped descendant" {
     try std.testing.expectEqualStrings("TERM", term_text);
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"),
-        10);
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"), 10);
     try expectProcessGone(pid);
 }
 

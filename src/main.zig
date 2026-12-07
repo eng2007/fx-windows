@@ -4138,6 +4138,9 @@ fn runNonBenchmark(raw_args: []const [*:0]const u8, raw_env: RawEnviron, cli_arg
             // or a disk scan, so end the process here. The app is declared in
             // this scope because those threads still reference it.
             var app: App = undefined;
+            // The console decodes raw UTF-8 output through its OEM code page
+            // unless it is switched first.
+            compat.enableUtf8Console();
             const outcome = app_entry_runtime.runInteractive(App, &app, alloc, &owned_launch, auth_mode) catch exitFast(1);
             exitFast(switch (outcome) {
                 .returned => 0,

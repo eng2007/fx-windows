@@ -1242,6 +1242,35 @@ fn readChunkedTrailers(reader: *BodyReader, alloc: Allocator) !void {
 
 fn connectPinned(address: IpAddress, options: FetchOptions) !posix.fd_t {
     try checkControl(options);
+    if (comptime @import("builtin").os.tag == .windows) {
+        const family: u16 = switch (address) {
+            .ip4 => compat.AF_INET,
+            .ip6 => compat.AF_INET6,
+        };
+        const fd = try openSocket(family);
+        errdefer closeFd(fd);
+
+        var storage: compat.SockaddrBuffer = .{};
+        switch (address) {
+            .ip4 => |ip4| _ = compat.addrBuildV4(&storage, ip4.port, ip4.bytes),
+            .ip6 => |ip6| _ = compat.addrBuildV6(&storage, ip6.port, ip6.bytes, ip6.interface.index),
+        }
+        while (true) {
+            compat.socketConnect(fd, &storage) catch |err| switch (err) {
+                error.ConnectInterrupted => {
+                    try checkControl(options);
+                    continue;
+                },
+                error.ConnectInProgress => {
+                    try pollFd(fd, compat.POLL_OUT, options);
+                    try checkSocketError(fd);
+                    return fd;
+                },
+                else => |root| return root,
+            };
+            return fd;
+        }
+    }
     const family: posix.sa_family_t = switch (address) {
         .ip4 => posix.AF.INET,
         .ip6 => posix.AF.INET6,
@@ -1314,28 +1343,31 @@ fn addressToPosix(address: IpAddress, storage: *PosixAddress) posix.socklen_t {
 /// takes neither, so there `fcntl` sets both right after it opens.
 fn openSocket(family: posix.sa_family_t) !posix.fd_t {
     if (comptime @import("builtin").os.tag == .windows) {
-        // The HTTP client opens its own sockets through std.Io on Windows.
-        return error.SocketOpenFailed;
+        const fd = try compat.socketCreate(@intCast(family));
+        errdefer closeFd(fd);
+        try compat.socketSetCloexec(fd);
+        try compat.socketSetNonblocking(fd);
+        return fd;
     } else {
-    const flags: u32 = posix.SOCK.STREAM | if (std.Io.Threaded.socket_flags_unsupported) 0 else posix.SOCK.CLOEXEC | posix.SOCK.NONBLOCK;
-    const fd = while (true) {
-        const rc = posix.system.socket(family, flags, 0);
-        switch (posix.errno(rc)) {
-            .SUCCESS => break @as(posix.fd_t, @intCast(rc)),
-            .INTR => continue,
-            .AFNOSUPPORT => return error.AddressFamilyUnsupported,
-            .MFILE => return error.ProcessFdQuotaExceeded,
-            .NFILE => return error.SystemFdQuotaExceeded,
-            .NOBUFS, .NOMEM => return error.SystemResources,
-            else => return error.SocketOpenFailed,
+        const flags: u32 = posix.SOCK.STREAM | if (std.Io.Threaded.socket_flags_unsupported) 0 else posix.SOCK.CLOEXEC | posix.SOCK.NONBLOCK;
+        const fd = while (true) {
+            const rc = posix.system.socket(family, flags, 0);
+            switch (posix.errno(rc)) {
+                .SUCCESS => break @as(posix.fd_t, @intCast(rc)),
+                .INTR => continue,
+                .AFNOSUPPORT => return error.AddressFamilyUnsupported,
+                .MFILE => return error.ProcessFdQuotaExceeded,
+                .NFILE => return error.SystemFdQuotaExceeded,
+                .NOBUFS, .NOMEM => return error.SystemResources,
+                else => return error.SocketOpenFailed,
+            }
+        };
+        errdefer closeFd(fd);
+        if (std.Io.Threaded.socket_flags_unsupported) {
+            try setCloexec(fd);
+            try setNonblocking(fd);
         }
-    };
-    errdefer closeFd(fd);
-    if (std.Io.Threaded.socket_flags_unsupported) {
-        try setCloexec(fd);
-        try setNonblocking(fd);
-    }
-    return fd;
+        return fd;
     }
 }
 
@@ -1367,15 +1399,28 @@ fn setNonblocking(fd: posix.fd_t) !void {
 }
 
 fn checkSocketError(fd: posix.fd_t) !void {
-    var value: c_int = 0;
-    var len: std.c.socklen_t = @sizeOf(c_int);
-    if (std.c.getsockopt(fd, posix.SOL.SOCKET, posix.SO.ERROR, &value, &len) != 0) return error.ConnectionFailed;
-    if (value == 0) return;
-    const socket_error: posix.E = @fromBackingInt(@intCast(value));
-    return classifyConnectErrno(socket_error);
+    const pending = compat.socketPendingErrorKind(fd) catch return error.ConnectionFailed;
+    const kind = pending orelse return;
+    return switch (kind) {
+        .connection_refused => error.ConnectionRefused,
+        .connection_reset => error.ConnectionResetByPeer,
+        .timed_out => error.Timeout,
+        .network_down => error.NetworkDown,
+        .network_unreachable => error.NetworkUnreachable,
+        .host_unreachable => error.HostUnreachable,
+        .system_resources => error.SystemResources,
+        .input_output => error.InputOutput,
+        .invalid_descriptor => error.InvalidDescriptor,
+        .canceled => error.Canceled,
+        .broken_pipe, .not_connected, .unknown => error.ConnectionFailed,
+    };
 }
 
 fn closeFd(fd: posix.fd_t) void {
+    if (comptime @import("builtin").os.tag == .windows) {
+        compat.socketClose(fd);
+        return;
+    }
     while (true) switch (posix.errno(posix.system.close(fd))) {
         .SUCCESS => return,
         .INTR => continue,
@@ -1551,6 +1596,15 @@ const ReadSyscall = struct {
 };
 
 fn readDefault(_: ?*anyopaque, fd: posix.fd_t, buf: []u8) RawSyscallResult {
+    if (comptime @import("builtin").os.tag == .windows) {
+        const n = compat.socketRead(fd, buf) catch |err| return .{ .failure = switch (err) {
+            error.WouldBlock => .AGAIN,
+            error.Interrupted => .INTR,
+            error.ConnectionResetByPeer => .CONNRESET,
+            else => .IO,
+        } };
+        return .{ .count = n };
+    }
     const rc = posix.system.read(fd, buf.ptr, buf.len);
     return switch (posix.errno(rc)) {
         .SUCCESS => .{ .count = @intCast(rc) },
@@ -1629,11 +1683,31 @@ fn rawWriteAllWith(fd: posix.fd_t, bytes: []const u8, options: FetchOptions, pol
     var written: usize = 0;
     while (written < bytes.len) {
         try pollFdWith(fd, compat.POLL_OUT, options, poller);
+        if (comptime @import("builtin").os.tag == .windows) {
+            const sent = compat.socketWrite(fd, bytes[written..]) catch |err| {
+                const wsa_errno: posix.E = switch (err) {
+                    error.WouldBlock => .AGAIN,
+                    error.Interrupted => .INTR,
+                    error.ConnectionResetByPeer => .CONNRESET,
+                    else => .IO,
+                };
+                switch (classifyWriteErrno(wsa_errno)) {
+                    .retry => {
+                        if (wsa_errno == .INTR) try checkControl(options);
+                        continue;
+                    },
+                    .failure => |root| return root,
+                }
+            };
+            if (sent == 0) return error.UnexpectedClose;
+            written += sent;
+            continue;
+        }
         const rc = std.c.send(
             fd,
             bytes[written..].ptr,
             bytes.len - written,
-            @intCast(if (comptime @import("builtin").os.tag == .windows) 0 else posix.MSG.NOSIGNAL),
+            @intCast(posix.MSG.NOSIGNAL),
         );
         const errno = posix.errno(rc);
         if (errno != .SUCCESS) switch (classifyWriteErrno(errno)) {
@@ -1686,26 +1760,22 @@ fn classifyPollEvents(fd: posix.fd_t, events: i16, revents: i16) !void {
 }
 
 fn pollSocketError(fd: posix.fd_t) !void {
-    var value: c_int = 0;
-    var len: std.c.socklen_t = @sizeOf(c_int);
-    if (std.c.getsockopt(fd, posix.SOL.SOCKET, posix.SO.ERROR, &value, &len) != 0)
-        return error.UnexpectedClose;
-    if (value == 0) return error.UnexpectedClose;
-    const socket_error: posix.E = @fromBackingInt(@intCast(value));
-    return switch (socket_error) {
-        .CONNREFUSED => error.ConnectionRefused,
-        .CONNRESET => error.ConnectionResetByPeer,
-        .TIMEDOUT => error.Timeout,
-        .NETDOWN => error.NetworkDown,
-        .NETUNREACH => error.NetworkUnreachable,
-        .HOSTUNREACH => error.HostUnreachable,
-        .PIPE => error.BrokenPipe,
-        .NOTCONN => error.SocketUnconnected,
-        .NOBUFS, .NOMEM => error.SystemResources,
-        .IO => error.InputOutput,
-        .BADF => error.InvalidDescriptor,
-        .CANCELED => error.Canceled,
-        else => error.UnexpectedClose,
+    const pending = compat.socketPendingErrorKind(fd) catch return error.UnexpectedClose;
+    const kind = pending orelse return error.UnexpectedClose;
+    return switch (kind) {
+        .connection_refused => error.ConnectionRefused,
+        .connection_reset => error.ConnectionResetByPeer,
+        .timed_out => error.Timeout,
+        .network_down => error.NetworkDown,
+        .network_unreachable => error.NetworkUnreachable,
+        .host_unreachable => error.HostUnreachable,
+        .broken_pipe => error.BrokenPipe,
+        .not_connected => error.SocketUnconnected,
+        .system_resources => error.SystemResources,
+        .input_output => error.InputOutput,
+        .invalid_descriptor => error.InvalidDescriptor,
+        .canceled => error.Canceled,
+        .unknown => error.UnexpectedClose,
     };
 }
 
@@ -2681,13 +2751,13 @@ test "web_fetch TLS encrypted transport buffers satisfy stdlib minimums" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    var reader: TlsDeadlineReader = undefined;
-    reader.init(-1, .{});
-    try std.testing.expect(reader.interface.buffer.len >= std.crypto.tls.Client.min_buffer_len);
+        var reader: TlsDeadlineReader = undefined;
+        reader.init(-1, .{});
+        try std.testing.expect(reader.interface.buffer.len >= std.crypto.tls.Client.min_buffer_len);
 
-    var writer: TlsDeadlineWriter = undefined;
-    writer.init(-1, .{});
-    try std.testing.expect(writer.interface.buffer.len >= std.crypto.tls.Client.min_buffer_len);
+        var writer: TlsDeadlineWriter = undefined;
+        writer.init(-1, .{});
+        try std.testing.expect(writer.interface.buffer.len >= std.crypto.tls.Client.min_buffer_len);
     }
 }
 
@@ -3413,84 +3483,84 @@ test "web_fetch transport traces stable stages and redact sensitive values" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const trace_path = try std.Io.Dir.path.join(alloc, &.{ root, "web-fetch-transport.log" });
-    defer alloc.free(trace_path);
+        const alloc = std.testing.allocator;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+        defer alloc.free(root);
+        const trace_path = try std.Io.Dir.path.join(alloc, &.{ root, "web-fetch-transport.log" });
+        defer alloc.free(trace_path);
 
-    debug_trace.resetForTest();
-    defer debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "tool");
+        debug_trace.resetForTest();
+        defer debug_trace.resetForTest();
+        try debug_trace.configureForTestWithScopes(alloc, trace_path, "tool");
 
-    traceFailure(.connect, error.ConnectionRefused);
-    traceFailure(.tls_handshake, error.CertificateVerificationFailed);
-    traceFailure(.request_write, error.BrokenPipe);
+        traceFailure(.connect, error.ConnectionRefused);
+        traceFailure(.tls_handshake, error.CertificateVerificationFailed);
+        traceFailure(.request_write, error.BrokenPipe);
 
-    var malformed_reader: std.Io.Reader = .fixed(
-        "NOT-HTTP 200 OK\r\nContent-Length: 0\r\n\r\n",
-    );
-    try expectAndTraceResponseFailure(
-        &malformed_reader,
-        .response_head,
-        error.InvalidHttpResponse,
-    );
+        var malformed_reader: std.Io.Reader = .fixed(
+            "NOT-HTTP 200 OK\r\nContent-Length: 0\r\n\r\n",
+        );
+        try expectAndTraceResponseFailure(
+            &malformed_reader,
+            .response_head,
+            error.InvalidHttpResponse,
+        );
 
-    var transport_reader: PlainDeadlineReader = undefined;
-    var boundary_reader: ScriptedTlsBoundaryReader = undefined;
-    const truncated_fd = try pipeBackedTlsBoundaryReader(
-        "HTTP/1.1 200 OK\r\n\r\nRESPONSE_BODY_MARKER",
-        .truncated,
-        &transport_reader,
-        &boundary_reader,
-    );
-    defer closeFd(truncated_fd);
-    try expectAndTraceTlsTruncation(&transport_reader, &boundary_reader);
+        var transport_reader: PlainDeadlineReader = undefined;
+        var boundary_reader: ScriptedTlsBoundaryReader = undefined;
+        const truncated_fd = try pipeBackedTlsBoundaryReader(
+            "HTTP/1.1 200 OK\r\n\r\nRESPONSE_BODY_MARKER",
+            .truncated,
+            &transport_reader,
+            &boundary_reader,
+        );
+        defer closeFd(truncated_fd);
+        try expectAndTraceTlsTruncation(&transport_reader, &boundary_reader);
 
-    const addresses = [_]IpAddress{
-        try ip("93.184.216.34", 443),
-        try ip("93.184.216.35", 443),
-    };
-    var scripted = ScriptedDialer{
-        .errors = &.{ error.ConnectionRefused, error.NetworkUnreachable },
-        .returned_fds = &.{ -1, -1 },
-    };
-    try std.testing.expectError(error.NetworkUnreachable, connectAdmitted(
-        &addresses,
-        .{},
-        scripted.dialer(),
-    ));
-    debug_trace.shutdown();
+        const addresses = [_]IpAddress{
+            try ip("93.184.216.34", 443),
+            try ip("93.184.216.35", 443),
+        };
+        var scripted = ScriptedDialer{
+            .errors = &.{ error.ConnectionRefused, error.NetworkUnreachable },
+            .returned_fds = &.{ -1, -1 },
+        };
+        try std.testing.expectError(error.NetworkUnreachable, connectAdmitted(
+            &addresses,
+            .{},
+            scripted.dialer(),
+        ));
+        debug_trace.shutdown();
 
-    var trace_file = try std.Io.Dir.openFileAbsolute(io_mod.getIo(), trace_path, .{});
-    defer trace_file.close(io_mod.getIo());
-    const trace = try io_mod.readFileToEnd(alloc, &trace_file, 64 * 1024);
-    defer alloc.free(trace);
+        var trace_file = try std.Io.Dir.openFileAbsolute(io_mod.getIo(), trace_path, .{});
+        defer trace_file.close(io_mod.getIo());
+        const trace = try io_mod.readFileToEnd(alloc, &trace_file, 64 * 1024);
+        defer alloc.free(trace);
 
-    const expected = [_][]const u8{
-        "[tool] web_fetch transport failed stage=connect err=ConnectionRefused",
-        "[tool] web_fetch transport failed stage=tls_handshake err=CertificateVerificationFailed",
-        "[tool] web_fetch transport failed stage=request_write err=BrokenPipe",
-        "[tool] web_fetch transport failed stage=response_head err=InvalidHttpResponse",
-        "[tool] web_fetch transport failed stage=response_body err=TlsConnectionTruncated",
-        "[tool] web_fetch dial failed stage=connect attempt=1/2 err=ConnectionRefused",
-        "[tool] web_fetch dial failed stage=connect attempt=2/2 err=NetworkUnreachable",
-    };
-    for (expected) |needle| {
-        try std.testing.expect(std.mem.find(u8, trace, needle) != null);
-    }
+        const expected = [_][]const u8{
+            "[tool] web_fetch transport failed stage=connect err=ConnectionRefused",
+            "[tool] web_fetch transport failed stage=tls_handshake err=CertificateVerificationFailed",
+            "[tool] web_fetch transport failed stage=request_write err=BrokenPipe",
+            "[tool] web_fetch transport failed stage=response_head err=InvalidHttpResponse",
+            "[tool] web_fetch transport failed stage=response_body err=TlsConnectionTruncated",
+            "[tool] web_fetch dial failed stage=connect attempt=1/2 err=ConnectionRefused",
+            "[tool] web_fetch dial failed stage=connect attempt=2/2 err=NetworkUnreachable",
+        };
+        for (expected) |needle| {
+            try std.testing.expect(std.mem.find(u8, trace, needle) != null);
+        }
 
-    const sensitive = [_][]const u8{
-        "signature-value",
-        "RESPONSE_BODY_MARKER",
-        "Authorization: Bearer secret",
-        "credential-marker",
-    };
-    for (sensitive) |needle| {
-        try std.testing.expect(std.mem.find(u8, trace, needle) == null);
-    }
+        const sensitive = [_][]const u8{
+            "signature-value",
+            "RESPONSE_BODY_MARKER",
+            "Authorization: Bearer secret",
+            "credential-marker",
+        };
+        for (sensitive) |needle| {
+            try std.testing.expect(std.mem.find(u8, trace, needle) == null);
+        }
     }
 }
 
@@ -3528,30 +3598,30 @@ test "web_fetch admitted dialing preserves order and one shared deadline" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    var fds: [2]std.c.fd_t = undefined;
-    if (std.c.pipe(&fds) != 0) return error.PipeFailed;
-    defer closeFd(fds[1]);
+        var fds: [2]std.c.fd_t = undefined;
+        if (std.c.pipe(&fds) != 0) return error.PipeFailed;
+        defer closeFd(fds[1]);
 
-    const addresses = [_]IpAddress{
-        try ip("93.184.216.34", 443),
-        try ip("93.184.216.35", 443),
-    };
-    const deadline_ms = monotonicMillis() + 10_000;
-    var scripted = ScriptedDialer{
-        .errors = &.{ error.ConnectionRefused, null },
-        .returned_fds = &.{ -1, fds[0] },
-    };
+        const addresses = [_]IpAddress{
+            try ip("93.184.216.34", 443),
+            try ip("93.184.216.35", 443),
+        };
+        const deadline_ms = monotonicMillis() + 10_000;
+        var scripted = ScriptedDialer{
+            .errors = &.{ error.ConnectionRefused, null },
+            .returned_fds = &.{ -1, fds[0] },
+        };
 
-    const fd = try connectAdmitted(&addresses, .{
-        .deadline = .{ .deadline_ms = deadline_ms },
-    }, scripted.dialer());
-    defer closeFd(fd);
+        const fd = try connectAdmitted(&addresses, .{
+            .deadline = .{ .deadline_ms = deadline_ms },
+        }, scripted.dialer());
+        defer closeFd(fd);
 
-    try std.testing.expectEqual(@as(usize, 2), scripted.calls);
-    try std.testing.expect(scripted.attempts[0].eql(&addresses[0]));
-    try std.testing.expect(scripted.attempts[1].eql(&addresses[1]));
-    try std.testing.expectEqual(deadline_ms, scripted.deadlines[0].?);
-    try std.testing.expectEqual(deadline_ms, scripted.deadlines[1].?);
+        try std.testing.expectEqual(@as(usize, 2), scripted.calls);
+        try std.testing.expect(scripted.attempts[0].eql(&addresses[0]));
+        try std.testing.expect(scripted.attempts[1].eql(&addresses[1]));
+        try std.testing.expectEqual(deadline_ms, scripted.deadlines[0].?);
+        try std.testing.expectEqual(deadline_ms, scripted.deadlines[1].?);
     }
 }
 
@@ -3559,59 +3629,59 @@ test "web_fetch admitted dialing stops on control and local resource failures" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const addresses = [_]IpAddress{
-        try ip("93.184.216.34", 443),
-        try ip("93.184.216.35", 443),
-    };
+        const addresses = [_]IpAddress{
+            try ip("93.184.216.34", 443),
+            try ip("93.184.216.35", 443),
+        };
 
-    var cancel_flag: std.atomic.Value(bool) = .init(false);
-    var canceled = ScriptedDialer{
-        .errors = &.{ error.ConnectionRefused, null },
-        .returned_fds = &.{ -1, -1 },
-        .cancel_after_call = 1,
-        .cancel_flag = &cancel_flag,
-    };
-    try std.testing.expectError(error.Canceled, connectAdmitted(&addresses, .{
-        .cancel_flag = &cancel_flag,
-    }, canceled.dialer()));
-    try std.testing.expectEqual(@as(usize, 1), canceled.calls);
+        var cancel_flag: std.atomic.Value(bool) = .init(false);
+        var canceled = ScriptedDialer{
+            .errors = &.{ error.ConnectionRefused, null },
+            .returned_fds = &.{ -1, -1 },
+            .cancel_after_call = 1,
+            .cancel_flag = &cancel_flag,
+        };
+        try std.testing.expectError(error.Canceled, connectAdmitted(&addresses, .{
+            .cancel_flag = &cancel_flag,
+        }, canceled.dialer()));
+        try std.testing.expectEqual(@as(usize, 1), canceled.calls);
 
-    var resources = ScriptedDialer{
-        .errors = &.{ error.SystemResources, null },
-        .returned_fds = &.{ -1, -1 },
-    };
-    try std.testing.expectError(error.SystemResources, connectAdmitted(
-        &addresses,
-        .{},
-        resources.dialer(),
-    ));
-    try std.testing.expectEqual(@as(usize, 1), resources.calls);
+        var resources = ScriptedDialer{
+            .errors = &.{ error.SystemResources, null },
+            .returned_fds = &.{ -1, -1 },
+        };
+        try std.testing.expectError(error.SystemResources, connectAdmitted(
+            &addresses,
+            .{},
+            resources.dialer(),
+        ));
+        try std.testing.expectEqual(@as(usize, 1), resources.calls);
 
-    var expired = ScriptedDialer{
-        .errors = &.{null},
-        .returned_fds = &.{-1},
-    };
-    try std.testing.expectError(error.Timeout, connectAdmitted(&addresses, .{
-        .deadline = .{ .deadline_ms = monotonicMillis() - 1 },
-    }, expired.dialer()));
-    try std.testing.expectEqual(@as(usize, 0), expired.calls);
+        var expired = ScriptedDialer{
+            .errors = &.{null},
+            .returned_fds = &.{-1},
+        };
+        try std.testing.expectError(error.Timeout, connectAdmitted(&addresses, .{
+            .deadline = .{ .deadline_ms = monotonicMillis() - 1 },
+        }, expired.dialer()));
+        try std.testing.expectEqual(@as(usize, 0), expired.calls);
 
-    var exhausted = ScriptedDialer{
-        .errors = &.{ error.ConnectionRefused, error.HostUnreachable },
-        .returned_fds = &.{ -1, -1 },
-    };
-    try std.testing.expectError(error.HostUnreachable, connectAdmitted(
-        &addresses,
-        .{},
-        exhausted.dialer(),
-    ));
-    try std.testing.expectEqual(@as(usize, 2), exhausted.calls);
+        var exhausted = ScriptedDialer{
+            .errors = &.{ error.ConnectionRefused, error.HostUnreachable },
+            .returned_fds = &.{ -1, -1 },
+        };
+        try std.testing.expectError(error.HostUnreachable, connectAdmitted(
+            &addresses,
+            .{},
+            exhausted.dialer(),
+        ));
+        try std.testing.expectEqual(@as(usize, 2), exhausted.calls);
 
-    try std.testing.expectError(error.NoAddressReturned, connectAdmitted(
-        &.{},
-        .{},
-        exhausted.dialer(),
-    ));
+        try std.testing.expectError(error.NoAddressReturned, connectAdmitted(
+            &.{},
+            .{},
+            exhausted.dialer(),
+        ));
     }
 }
 
@@ -3678,28 +3748,28 @@ test "web_fetch poll events preserve requested readiness and hangup semantics" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    try classifyPollEvents(-1, compat.POLL_IN, compat.POLL_IN | compat.POLL_HUP);
-    try classifyPollEvents(-1, compat.POLL_IN, compat.POLL_IN | compat.POLL_ERR);
-    try classifyPollEvents(-1, compat.POLL_OUT, compat.POLL_OUT | compat.POLL_HUP);
-    try classifyPollEvents(-1, compat.POLL_IN, compat.POLL_HUP);
-    try std.testing.expectError(
-        error.UnexpectedClose,
-        classifyPollEvents(-1, compat.POLL_OUT, compat.POLL_HUP),
-    );
-    try std.testing.expectError(
-        error.InvalidDescriptor,
-        classifyPollEvents(-1, compat.POLL_IN, compat.POLL_NVAL),
-    );
+        try classifyPollEvents(-1, compat.POLL_IN, compat.POLL_IN | compat.POLL_HUP);
+        try classifyPollEvents(-1, compat.POLL_IN, compat.POLL_IN | compat.POLL_ERR);
+        try classifyPollEvents(-1, compat.POLL_OUT, compat.POLL_OUT | compat.POLL_HUP);
+        try classifyPollEvents(-1, compat.POLL_IN, compat.POLL_HUP);
+        try std.testing.expectError(
+            error.UnexpectedClose,
+            classifyPollEvents(-1, compat.POLL_OUT, compat.POLL_HUP),
+        );
+        try std.testing.expectError(
+            error.InvalidDescriptor,
+            classifyPollEvents(-1, compat.POLL_IN, compat.POLL_NVAL),
+        );
 
-    var sockets: [2]std.c.fd_t = undefined;
-    if (std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &sockets) != 0)
-        return error.SocketPairFailed;
-    defer closeFd(sockets[0]);
-    defer closeFd(sockets[1]);
-    try std.testing.expectError(
-        error.UnexpectedClose,
-        classifyPollEvents(sockets[0], compat.POLL_IN, compat.POLL_ERR),
-    );
+        var sockets: [2]std.c.fd_t = undefined;
+        if (std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &sockets) != 0)
+            return error.SocketPairFailed;
+        defer closeFd(sockets[0]);
+        defer closeFd(sockets[1]);
+        try std.testing.expectError(
+            error.UnexpectedClose,
+            classifyPollEvents(sockets[0], compat.POLL_IN, compat.POLL_ERR),
+        );
     }
 }
 
@@ -3707,39 +3777,39 @@ test "web_fetch injected poll failures and arguments remain exact" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    var interrupted = ScriptedPoller{
-        .result = .interrupted_once,
-        .revents = compat.POLL_IN,
-    };
-    try pollFdWith(
-        42,
-        compat.POLL_IN,
-        .{ .deadline = .{ .deadline_ms = monotonicMillis() + 1000 } },
-        interrupted.poller(),
-    );
-    try std.testing.expectEqual(@as(usize, 2), interrupted.calls);
-    try std.testing.expectEqual(compat.POLL_IN, interrupted.observed_events);
+        var interrupted = ScriptedPoller{
+            .result = .interrupted_once,
+            .revents = compat.POLL_IN,
+        };
+        try pollFdWith(
+            42,
+            compat.POLL_IN,
+            .{ .deadline = .{ .deadline_ms = monotonicMillis() + 1000 } },
+            interrupted.poller(),
+        );
+        try std.testing.expectEqual(@as(usize, 2), interrupted.calls);
+        try std.testing.expectEqual(compat.POLL_IN, interrupted.observed_events);
 
-    var resources = ScriptedPoller{ .result = .system_resources };
-    try std.testing.expectError(error.SystemResources, pollFdWith(
-        42,
-        compat.POLL_IN,
-        .{},
-        resources.poller(),
-    ));
-    try std.testing.expectEqual(@as(usize, 1), resources.calls);
-    try std.testing.expectEqual(compat.POLL_IN, resources.observed_events);
-    try std.testing.expectEqual(@as(i32, 1000), resources.observed_timeout_ms);
+        var resources = ScriptedPoller{ .result = .system_resources };
+        try std.testing.expectError(error.SystemResources, pollFdWith(
+            42,
+            compat.POLL_IN,
+            .{},
+            resources.poller(),
+        ));
+        try std.testing.expectEqual(@as(usize, 1), resources.calls);
+        try std.testing.expectEqual(compat.POLL_IN, resources.observed_events);
+        try std.testing.expectEqual(@as(i32, 1000), resources.observed_timeout_ms);
 
-    var network_down = ScriptedPoller{ .result = .network_down };
-    try std.testing.expectError(error.NetworkDown, pollFdWith(
-        42,
-        compat.POLL_OUT,
-        .{},
-        network_down.poller(),
-    ));
-    try std.testing.expectEqual(@as(usize, 1), network_down.calls);
-    try std.testing.expectEqual(compat.POLL_OUT, network_down.observed_events);
+        var network_down = ScriptedPoller{ .result = .network_down };
+        try std.testing.expectError(error.NetworkDown, pollFdWith(
+            42,
+            compat.POLL_OUT,
+            .{},
+            network_down.poller(),
+        ));
+        try std.testing.expectEqual(@as(usize, 1), network_down.calls);
+        try std.testing.expectEqual(compat.POLL_OUT, network_down.observed_events);
     }
 }
 
@@ -3762,43 +3832,43 @@ test "web_fetch poll deadline is not extended by interrupted syscalls" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const action: posix.Sigaction = .{
-        .handler = .{ .handler = noOpSignalHandler },
-        .mask = posix.sigemptyset(),
-        .flags = 0,
-    };
-    var old_action: posix.Sigaction = undefined;
-    posix.sigaction(.USR1, &action, &old_action);
-    defer posix.sigaction(.USR1, &old_action, null);
+        const action: posix.Sigaction = .{
+            .handler = .{ .handler = noOpSignalHandler },
+            .mask = posix.sigemptyset(),
+            .flags = 0,
+        };
+        var old_action: posix.Sigaction = undefined;
+        posix.sigaction(.USR1, &action, &old_action);
+        defer posix.sigaction(.USR1, &old_action, null);
 
-    var fds: [2]std.c.fd_t = undefined;
-    if (std.c.pipe(&fds) != 0) return error.PipeFailed;
-    defer closeFd(fds[0]);
-    defer closeFd(fds[1]);
+        var fds: [2]std.c.fd_t = undefined;
+        if (std.c.pipe(&fds) != 0) return error.PipeFailed;
+        defer closeFd(fds[0]);
+        defer closeFd(fds[1]);
 
-    const started_ms = monotonicMillis();
-    const deadline_ms = started_ms + 75;
-    var stop: std.atomic.Value(bool) = .init(false);
-    const storm = try std.Thread.spawn(
-        .{},
-        PollSignalStorm.run,
-        .{PollSignalStorm{
-            .target = std.c.pthread_self(),
-            .stop = &stop,
-        }},
-    );
-    defer {
-        stop.store(true, .seq_cst);
-        storm.join();
-    }
+        const started_ms = monotonicMillis();
+        const deadline_ms = started_ms + 75;
+        var stop: std.atomic.Value(bool) = .init(false);
+        const storm = try std.Thread.spawn(
+            .{},
+            PollSignalStorm.run,
+            .{PollSignalStorm{
+                .target = std.c.pthread_self(),
+                .stop = &stop,
+            }},
+        );
+        defer {
+            stop.store(true, .seq_cst);
+            storm.join();
+        }
 
-    try std.testing.expectError(error.Timeout, pollFd(
-        fds[0],
-        compat.POLL_IN,
-        .{ .deadline = .{ .deadline_ms = deadline_ms } },
-    ));
-    const elapsed_ms = monotonicMillis() - started_ms;
-    try std.testing.expect(elapsed_ms < 1000);
+        try std.testing.expectError(error.Timeout, pollFd(
+            fds[0],
+            compat.POLL_IN,
+            .{ .deadline = .{ .deadline_ms = deadline_ms } },
+        ));
+        const elapsed_ms = monotonicMillis() - started_ms;
+        try std.testing.expect(elapsed_ms < 1000);
     }
 }
 
@@ -3859,20 +3929,20 @@ test "web_fetch interrupted socket read rechecks cancellation before retry" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    var cancel_flag: std.atomic.Value(bool) = .init(false);
-    var poller = ScriptedPoller{ .revents = compat.POLL_IN };
-    var read = InterruptingRead{ .cancel_flag = &cancel_flag };
-    var buf: [1]u8 = undefined;
+        var cancel_flag: std.atomic.Value(bool) = .init(false);
+        var poller = ScriptedPoller{ .revents = compat.POLL_IN };
+        var read = InterruptingRead{ .cancel_flag = &cancel_flag };
+        var buf: [1]u8 = undefined;
 
-    try std.testing.expectError(error.Canceled, rawReadWith(
-        42,
-        &buf,
-        .{ .cancel_flag = &cancel_flag },
-        poller.poller(),
-        read.syscall(),
-    ));
-    try std.testing.expectEqual(@as(usize, 1), read.calls);
-    try std.testing.expectEqual(@as(usize, 1), poller.calls);
+        try std.testing.expectError(error.Canceled, rawReadWith(
+            42,
+            &buf,
+            .{ .cancel_flag = &cancel_flag },
+            poller.poller(),
+            read.syscall(),
+        ));
+        try std.testing.expectEqual(@as(usize, 1), read.calls);
+        try std.testing.expectEqual(@as(usize, 1), poller.calls);
     }
 }
 
@@ -3931,20 +4001,20 @@ test "web_fetch sockets are close-on-exec and non-blocking from the start" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    for ([_]posix.sa_family_t{ posix.AF.INET, posix.AF.INET6 }) |family| {
-        const fd = openSocket(family) catch |err| switch (err) {
-            error.AddressFamilyUnsupported => continue,
-            else => return err,
-        };
-        defer closeFd(fd);
-        const fd_flags = posix.system.fcntl(fd, posix.F.GETFD, @as(usize, 0));
-        try std.testing.expect(fd_flags >= 0);
-        try std.testing.expect(@as(usize, @intCast(fd_flags)) & posix.FD_CLOEXEC != 0);
-        const status = posix.system.fcntl(fd, posix.F.GETFL, @as(usize, 0));
-        try std.testing.expect(status >= 0);
-        const nonblock: usize = @as(usize, 1) << @bitOffsetOf(posix.O, "NONBLOCK");
-        try std.testing.expect(@as(usize, @intCast(status)) & nonblock != 0);
-    }
+        for ([_]posix.sa_family_t{ posix.AF.INET, posix.AF.INET6 }) |family| {
+            const fd = openSocket(family) catch |err| switch (err) {
+                error.AddressFamilyUnsupported => continue,
+                else => return err,
+            };
+            defer closeFd(fd);
+            const fd_flags = posix.system.fcntl(fd, posix.F.GETFD, @as(usize, 0));
+            try std.testing.expect(fd_flags >= 0);
+            try std.testing.expect(@as(usize, @intCast(fd_flags)) & posix.FD_CLOEXEC != 0);
+            const status = posix.system.fcntl(fd, posix.F.GETFL, @as(usize, 0));
+            try std.testing.expect(status >= 0);
+            const nonblock: usize = @as(usize, 1) << @bitOffsetOf(posix.O, "NONBLOCK");
+            try std.testing.expect(@as(usize, @intCast(status)) & nonblock != 0);
+        }
     }
 }
 
@@ -3952,25 +4022,25 @@ test "web_fetch closed peer write returns a cause without terminating process" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    var sockets: [2]std.c.fd_t = undefined;
-    if (std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &sockets) != 0)
-        return error.SocketPairFailed;
-    defer closeFd(sockets[0]);
-    if (std.c.shutdown(sockets[1], posix.SHUT.RDWR) != 0)
-        return error.SocketShutdownFailed;
-    closeFd(sockets[1]);
+        var sockets: [2]std.c.fd_t = undefined;
+        if (std.c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &sockets) != 0)
+            return error.SocketPairFailed;
+        defer closeFd(sockets[0]);
+        if (std.c.shutdown(sockets[1], posix.SHUT.RDWR) != 0)
+            return error.SocketShutdownFailed;
+        closeFd(sockets[1]);
 
-    var poller = ScriptedPoller{ .revents = compat.POLL_OUT | compat.POLL_HUP };
-    rawWriteAllWith(
-        sockets[0],
-        "x",
-        .{ .deadline = .{ .deadline_ms = monotonicMillis() + 1000 } },
-        poller.poller(),
-    ) catch |err| {
-        try std.testing.expect(err == error.BrokenPipe or err == error.ConnectionResetByPeer);
-        return;
-    };
-    return error.TestExpectedError;
+        var poller = ScriptedPoller{ .revents = compat.POLL_OUT | compat.POLL_HUP };
+        rawWriteAllWith(
+            sockets[0],
+            "x",
+            .{ .deadline = .{ .deadline_ms = monotonicMillis() + 1000 } },
+            poller.poller(),
+        ) catch |err| {
+            try std.testing.expect(err == error.BrokenPipe or err == error.ConnectionResetByPeer);
+            return;
+        };
+        return error.TestExpectedError;
     }
 }
 

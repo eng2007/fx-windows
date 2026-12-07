@@ -5429,6 +5429,11 @@ pub const TranscriptRuntime = struct {
         var result: TranscriptRuntime = .{
             .notebook = .{ .compact_transcript_source_cache = undefined },
         };
+        // The Windows field default cannot evaluate `std.Io.File.stdout()` at
+        // comptime, so the real handle is resolved here, at runtime.
+        if (comptime builtin.os.tag == .windows and !builtin.is_test) {
+            result.stdout_file = compat.stdoutFile();
+        }
         for (&result.notebook.compact_transcript_source_cache.entries) |*entry| {
             entry.* = null;
         }

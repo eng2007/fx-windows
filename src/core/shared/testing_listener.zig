@@ -49,6 +49,18 @@ fn acceptUntilStop(
     stopping: *const std.atomic.Value(bool),
     on_gone: OnGone,
 ) AcceptError!?std.Io.net.Stream {
+    if (comptime builtin.os.tag == .windows) {
+        // `std`'s Windows sockets are AFD endpoints, which Winsock can neither
+        // poll nor accept on, so the standard `accept` is the only call that
+        // takes a connection here, and it waits for one. Asking AFD whether a
+        // connection is waiting keeps it from waiting, and the stop is read
+        // between asks.
+        while (!stopping.load(.seq_cst)) {
+            if (try compat.socketAcceptPending(server.socket.handle)) return try server.accept(io);
+            io_mod.sleep(stop_check_ms * std.time.ns_per_ms);
+        }
+        return null;
+    }
     var fds = [_]compat.SocketPollFd{.{
         .fd = server.socket.handle,
         .events = compat.POLL_IN,
@@ -115,37 +127,41 @@ const Waiting = union(enum) {
 /// The caller owns the returned stream.
 fn acceptWaiting(server: *std.Io.net.Server, io: std.Io) AcceptError!Waiting {
     if (comptime builtin.os.tag == .windows) {
-        return error.NetworkDown;
+        // AFD reports whether a connection is waiting without taking it, so the
+        // standard `accept` returns at once; with nothing waiting there is no
+        // connection to take, as when another thread took it first.
+        if (!try compat.socketAcceptPending(server.socket.handle)) return .{ .gone = .AGAIN };
+        return .{ .stream = try server.accept(io) };
     } else {
-    const listener = server.socket.handle;
-    try net_connect.setNonblocking(listener);
-    var storage: Threaded.PosixAddress = undefined;
-    var length: posix.socklen_t = @sizeOf(Threaded.PosixAddress);
-    const fd: posix.fd_t = while (true) {
-        const rc = if (comptime builtin.os.tag == .windows or Threaded.socket_flags_unsupported)
-            posix.system.accept(listener, &storage.any, &length)
-        else
-            posix.system.accept4(listener, &storage.any, &length, posix.SOCK.CLOEXEC);
-        switch (posix.errno(rc)) {
-            .SUCCESS => break @intCast(rc),
-            .INTR => continue,
-            .AGAIN, .CONNABORTED => |errno| return .{ .gone = errno },
-            .MFILE => return error.ProcessFdQuotaExceeded,
-            .NFILE => return error.SystemFdQuotaExceeded,
-            .NOBUFS, .NOMEM => return error.SystemResources,
-            else => |err| return posix.unexpectedErrno(err),
+        const listener = server.socket.handle;
+        try net_connect.setNonblocking(listener);
+        var storage: Threaded.PosixAddress = undefined;
+        var length: posix.socklen_t = @sizeOf(Threaded.PosixAddress);
+        const fd: posix.fd_t = while (true) {
+            const rc = if (comptime builtin.os.tag == .windows or Threaded.socket_flags_unsupported)
+                posix.system.accept(listener, &storage.any, &length)
+            else
+                posix.system.accept4(listener, &storage.any, &length, posix.SOCK.CLOEXEC);
+            switch (posix.errno(rc)) {
+                .SUCCESS => break @intCast(rc),
+                .INTR => continue,
+                .AGAIN, .CONNABORTED => |errno| return .{ .gone = errno },
+                .MFILE => return error.ProcessFdQuotaExceeded,
+                .NFILE => return error.SystemFdQuotaExceeded,
+                .NOBUFS, .NOMEM => return error.SystemResources,
+                else => |err| return posix.unexpectedErrno(err),
+            }
+        };
+        const stream: std.Io.net.Stream = .{ .socket = .{
+            .handle = fd,
+            .address = Threaded.addressFromPosix(&storage),
+        } };
+        if (Threaded.socket_flags_unsupported) {
+            errdefer stream.close(io);
+            try net_connect.setCloexec(fd);
+            try net_connect.setBlocking(fd);
         }
-    };
-    const stream: std.Io.net.Stream = .{ .socket = .{
-        .handle = fd,
-        .address = Threaded.addressFromPosix(&storage),
-    } };
-    if (Threaded.socket_flags_unsupported) {
-        errdefer stream.close(io);
-        try net_connect.setCloexec(fd);
-        try net_connect.setBlocking(fd);
-    }
-    return .{ .stream = stream };
+        return .{ .stream = stream };
     }
 }
 
@@ -408,22 +424,29 @@ test "a waiting accept returns the client that connects" {
 }
 
 test "a waiting accept ends at the stop when another thread takes the connection it saw" {
-    // Both threads can see the one connection as ready, and only one accept
-    // gets it. The other must go back to waiting for the stop: an accept that
-    // blocks there never reads the flag again.
-    for (0..10) |_| {
-        var rivals: Rivals = .{};
-        try rivals.start();
-        rivals.waitUntilStarted();
-        connectOnce(&rivals.server) catch |err| {
-            rivals.finish(5_000) catch {};
-            return err;
-        };
-        const taken = waitFor(&rivals.taken, 5_000);
-        try rivals.finish(2_000);
-        try std.testing.expect(taken);
-        try std.testing.expectEqual(@as(usize, 1), rivals.accepted.load(.seq_cst));
-        try std.testing.expect(!rivals.failed.load(.seq_cst));
+    if (comptime @import("builtin").os.tag == .windows) {
+        // Both threads can see the one connection as waiting, and only the
+        // standard accept can take it on Windows, so the loser waits for the
+        // next connection instead of reporting this one gone.
+        return error.SkipZigTest;
+    } else {
+        // Both threads can see the one connection as ready, and only one accept
+        // gets it. The other must go back to waiting for the stop: an accept that
+        // blocks there never reads the flag again.
+        for (0..10) |_| {
+            var rivals: Rivals = .{};
+            try rivals.start();
+            rivals.waitUntilStarted();
+            connectOnce(&rivals.server) catch |err| {
+                rivals.finish(5_000) catch {};
+                return err;
+            };
+            const taken = waitFor(&rivals.taken, 5_000);
+            try rivals.finish(2_000);
+            try std.testing.expect(taken);
+            try std.testing.expectEqual(@as(usize, 1), rivals.accepted.load(.seq_cst));
+            try std.testing.expect(!rivals.failed.load(.seq_cst));
+        }
     }
 }
 
@@ -431,24 +454,24 @@ test "a waiting accept reports a connection that is gone, with the accept error"
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    var backend: std.Io.Threaded = .init_single_threaded;
-    const zio = backend.io();
-    var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
-    var server = try address.listen(zio, .{ .reuse_address = true });
-    defer server.deinit(zio);
-    try connectOnce(&server);
-    // Another accept takes the connection first, as a thread that saw the
-    // same poll result could.
-    const taken = posix.system.accept(server.socket.handle, null, null);
-    try std.testing.expectEqual(posix.E.SUCCESS, posix.errno(taken));
-    _ = posix.system.close(@intCast(taken));
-    switch (try acceptWaiting(&server, zio)) {
-        .stream => |stream| {
-            stream.close(zio);
-            return error.TestUnexpectedResult;
-        },
-        .gone => |errno| try std.testing.expectEqual(posix.E.AGAIN, errno),
-    }
+        var backend: std.Io.Threaded = .init_single_threaded;
+        const zio = backend.io();
+        var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+        var server = try address.listen(zio, .{ .reuse_address = true });
+        defer server.deinit(zio);
+        try connectOnce(&server);
+        // Another accept takes the connection first, as a thread that saw the
+        // same poll result could.
+        const taken = posix.system.accept(server.socket.handle, null, null);
+        try std.testing.expectEqual(posix.E.SUCCESS, posix.errno(taken));
+        _ = posix.system.close(@intCast(taken));
+        switch (try acceptWaiting(&server, zio)) {
+            .stream => |stream| {
+                stream.close(zio);
+                return error.TestUnexpectedResult;
+            },
+            .gone => |errno| try std.testing.expectEqual(posix.E.AGAIN, errno),
+        }
     }
 }
 
@@ -464,24 +487,24 @@ test "a stream the waiting accept returns blocks and is closed on exec" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    // The listener does not block, and macOS gives an accepted socket the
-    // listener's file status flags.
-    var backend: std.Io.Threaded = .init_single_threaded;
-    const zio = backend.io();
-    var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
-    var server = try address.listen(zio, .{ .reuse_address = true });
-    defer server.deinit(zio);
-    try connectOnce(&server);
-    var stopping = std.atomic.Value(bool).init(false);
-    const stream = (try acceptUnlessStopping(&server, zio, &stopping)).?;
-    defer stream.close(zio);
-    const flags = std.posix.system.fcntl(stream.socket.handle, std.posix.F.GETFL, @as(usize, 0));
-    try std.testing.expect(flags >= 0);
-    const nonblock: usize = @as(usize, 1) << @bitOffsetOf(std.posix.O, "NONBLOCK");
-    try std.testing.expectEqual(@as(usize, 0), @as(usize, @intCast(flags)) & nonblock);
-    const fd_flags = std.posix.system.fcntl(stream.socket.handle, std.posix.F.GETFD, @as(usize, 0));
-    try std.testing.expect(fd_flags >= 0);
-    try std.testing.expect(@as(usize, @intCast(fd_flags)) & std.posix.FD_CLOEXEC != 0);
+        // The listener does not block, and macOS gives an accepted socket the
+        // listener's file status flags.
+        var backend: std.Io.Threaded = .init_single_threaded;
+        const zio = backend.io();
+        var address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+        var server = try address.listen(zio, .{ .reuse_address = true });
+        defer server.deinit(zio);
+        try connectOnce(&server);
+        var stopping = std.atomic.Value(bool).init(false);
+        const stream = (try acceptUnlessStopping(&server, zio, &stopping)).?;
+        defer stream.close(zio);
+        const flags = std.posix.system.fcntl(stream.socket.handle, std.posix.F.GETFL, @as(usize, 0));
+        try std.testing.expect(flags >= 0);
+        const nonblock: usize = @as(usize, 1) << @bitOffsetOf(std.posix.O, "NONBLOCK");
+        try std.testing.expectEqual(@as(usize, 0), @as(usize, @intCast(flags)) & nonblock);
+        const fd_flags = std.posix.system.fcntl(stream.socket.handle, std.posix.F.GETFD, @as(usize, 0));
+        try std.testing.expect(fd_flags >= 0);
+        try std.testing.expect(@as(usize, @intCast(fd_flags)) & std.posix.FD_CLOEXEC != 0);
     }
 }
 

@@ -186,6 +186,10 @@ pub const TerminalState = struct {
     pub fn queryLayout(self: TerminalState, footer_rows: u16) !Layout {
         return if (comptime builtin.target.os.tag == .wasi)
             wasm_terminal.queryLayout(footer_rows)
+        else if (comptime compat.is_windows)
+            // The console's size lives in the screen buffer, and only an output
+            // handle names one; the input handle is not a screen buffer.
+            ui_terminal.queryLayout(compat.stdoutFd(), footer_rows)
         else
             ui_terminal.queryLayout(self.stdinHandle(), footer_rows);
     }

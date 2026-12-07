@@ -679,8 +679,10 @@ fn resolveImageSnapshotLocators(
 test "session snapshot locators resolve through their owning store" {
     const alloc = std.testing.allocator;
     var history = try alloc.alloc(session.HistoryTurn, 1);
-    errdefer alloc.free(history);
-    history[0] = try session.makeAssistantTurn(alloc, "images", "done");
+    history[0] = session.makeAssistantTurn(alloc, "images", "done") catch |err| {
+        alloc.free(history);
+        return err;
+    };
     defer session.freeHistoryTurnSlice(alloc, history);
     history[0].assistant.user.images = try session.dupeImageAttachmentSlice(alloc, &.{
         .{
@@ -712,12 +714,22 @@ test "session snapshot locators resolve through their owning store" {
         "id",
     );
 
+    const expected_first = try std.Io.Dir.path.join(
+        alloc,
+        &.{ "/new/fx-home/sessions", "id", "images", "image-1-aaaaaaaaaaaaaaaa.bin" },
+    );
+    defer alloc.free(expected_first);
     try std.testing.expectEqualStrings(
-        "/new/fx-home/sessions/id/images/image-1-aaaaaaaaaaaaaaaa.bin",
+        expected_first,
         history[0].assistant.user.images[0].snapshot_path.?,
     );
+    const expected_second = try std.Io.Dir.path.join(
+        alloc,
+        &.{ "/new/fx-home/sessions", "id", "images", "image-2-bbbbbbbbbbbbbbbb.bin" },
+    );
+    defer alloc.free(expected_second);
     try std.testing.expectEqualStrings(
-        "/new/fx-home/sessions/id/images/image-2-bbbbbbbbbbbbbbbb.bin",
+        expected_second,
         history[0].assistant.user.images[1].snapshot_path.?,
     );
     try std.testing.expect(history[0].assistant.user.images[2].snapshot_path == null);

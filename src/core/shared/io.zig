@@ -543,9 +543,15 @@ pub const no_home_dir_reason = "HOME is not set to an absolute path";
 /// inherit `HOME` unchanged.
 pub fn homeDir() ?[]const u8 {
     // With HOME unset, FX_HOME alone names fx's files, so its parent serves.
-    const home = getenv("HOME") orelse return profile_paths.fxHomeParent();
+    // Windows does not define HOME, so the user profile stands in for it.
+    const home = getenv("HOME") orelse windowsUserProfile() orelse return profile_paths.fxHomeParent();
     if (!std.Io.Dir.path.isAbsolute(home)) return profile_paths.fxHomeParent();
     return home;
+}
+
+fn windowsUserProfile() ?[]const u8 {
+    if (comptime builtin.target.os.tag != .windows) return null;
+    return getenv("USERPROFILE");
 }
 
 pub fn e2eFailIfDurableMutationAttempted() void {
@@ -1369,6 +1375,19 @@ pub fn realpathAlloc(alloc: std.mem.Allocator, path: []const u8) RealpathError![
             error.NameTooLong => return error.NameTooLong,
             else => return error.Unexpected,
         };
+        // `GetFullPathNameW` only normalises the string, while POSIX `realpath`
+        // also follows junctions and symbolic links. Resolve them here so
+        // authority checks and alias deduplication see the real target.
+        errdefer alloc.free(resolved);
+        const final = compat.windowsFinalPath(alloc, resolved) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.FileNotFound => return error.FileNotFound,
+            else => return error.Unexpected,
+        };
+        if (final) |target| {
+            alloc.free(resolved);
+            return target;
+        }
         return resolved;
     }
     var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;

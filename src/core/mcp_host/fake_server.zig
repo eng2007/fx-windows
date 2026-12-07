@@ -55,6 +55,9 @@ pub const Fixture = struct {
     inherited: std.process.Environ.Map,
 
     pub fn init(f: *Fixture) !void {
+        // The fake server is a `#!/bin/sh` script, which Windows cannot run, so
+        // every test that needs a live server skips there.
+        if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
         f.tmp = testing.tmpDir(.{});
         errdefer f.tmp.cleanup();
         try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "server", .data = script, .flags = .{ .permissions = .executable_file } });

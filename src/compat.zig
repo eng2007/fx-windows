@@ -711,7 +711,9 @@ pub fn socketConnect(fd: fd_t, addr: *const SockaddrBuffer) !void {
             const err = win.WSAGetLastError();
             return switch (err) {
                 win.WSAEINTR => error.ConnectInterrupted,
-                win.WSAEINPROGRESS, win.WSAEALREADY => error.ConnectInProgress,
+                // A non-blocking connect answers WSAEWOULDBLOCK, where POSIX
+                // answers EINPROGRESS.
+                win.WSAEINPROGRESS, win.WSAEALREADY, win.WSAEWOULDBLOCK => error.ConnectInProgress,
                 win.WSAEAFNOSUPPORT => error.AddressFamilyUnsupported,
                 win.WSAECONNREFUSED => error.ConnectionRefused,
                 win.WSAENETUNREACH, win.WSAEHOSTUNREACH => error.NetworkUnreachable,
@@ -833,6 +835,72 @@ pub fn socketClose(fd: fd_t) void {
     }
 }
 
+/// The failure a socket reports, independent of whether the platform answers
+/// with a POSIX errno or a WSA code.
+pub const SocketErrorKind = enum {
+    connection_refused,
+    connection_reset,
+    timed_out,
+    network_down,
+    network_unreachable,
+    host_unreachable,
+    broken_pipe,
+    not_connected,
+    system_resources,
+    input_output,
+    invalid_descriptor,
+    canceled,
+    unknown,
+};
+
+/// The pending error on a socket, as `getsockopt(SO_ERROR)` reports it, or null
+/// when the socket has none.
+pub fn socketPendingErrorKind(fd: fd_t) !?SocketErrorKind {
+    if (comptime is_windows) {
+        var value: c_int = 0;
+        var len: c_int = @sizeOf(c_int);
+        if (win.getsockopt(@ptrCast(fd), win.SOL_SOCKET, win.SO_ERROR, std.mem.asBytes(&value).ptr, &len) != 0) {
+            return error.SocketOptionFailed;
+        }
+        if (value == 0) return null;
+        return switch (value) {
+            win.WSAECONNREFUSED => .connection_refused,
+            win.WSAECONNRESET, win.WSAECONNABORTED => .connection_reset,
+            win.WSAETIMEDOUT => .timed_out,
+            win.WSAENETDOWN => .network_down,
+            win.WSAENETUNREACH => .network_unreachable,
+            win.WSAEHOSTUNREACH, win.WSAEHOSTDOWN => .host_unreachable,
+            win.WSAENOTCONN => .not_connected,
+            win.WSAENOBUFS, win.WSAENOMEM => .system_resources,
+            win.WSAEBADF, win.WSAENOTSOCK => .invalid_descriptor,
+            win.WSAEINTR => .canceled,
+            else => .unknown,
+        };
+    } else {
+        var value: c_int = 0;
+        var len: std.c.socklen_t = @sizeOf(c_int);
+        if (std.c.getsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.ERROR, &value, &len) != 0) {
+            return error.SocketOptionFailed;
+        }
+        if (value == 0) return null;
+        return switch (@as(std.posix.E, @fromBackingInt(@intCast(value)))) {
+            .CONNREFUSED => .connection_refused,
+            .CONNRESET => .connection_reset,
+            .TIMEDOUT => .timed_out,
+            .NETDOWN => .network_down,
+            .NETUNREACH => .network_unreachable,
+            .HOSTUNREACH => .host_unreachable,
+            .PIPE => .broken_pipe,
+            .NOTCONN => .not_connected,
+            .NOBUFS, .NOMEM => .system_resources,
+            .IO => .input_output,
+            .BADF => .invalid_descriptor,
+            .CANCELED => .canceled,
+            else => .unknown,
+        };
+    }
+}
+
 pub fn socketSetNonblocking(fd: fd_t) !void {
     if (comptime is_windows) {
         var one: win.ULONG = 1;
@@ -917,19 +985,38 @@ pub fn pollFds(fds: []SocketPollFd, timeout_ms: i32) !usize {
     }
 }
 
+/// Translates the POSIX event bits callers use into WSAPoll's own bits.
+fn winsockEvents(events: i16) i16 {
+    var translated: i16 = 0;
+    if ((events & POLL_IN) != 0) translated |= win.POLLIN;
+    if ((events & POLL_OUT) != 0) translated |= win.POLLOUT;
+    return translated;
+}
+
+/// Translates WSAPoll's reported bits back into the POSIX ones callers read.
+fn posixRevents(revents: i16) i16 {
+    var translated: i16 = 0;
+    if ((revents & (win.POLLIN | win.POLLPRI)) != 0) translated |= POLL_IN;
+    if ((revents & win.POLLOUT) != 0) translated |= POLL_OUT;
+    if ((revents & win.POLLERR) != 0) translated |= POLL_ERR;
+    if ((revents & win.POLLHUP) != 0) translated |= POLL_HUP;
+    if ((revents & win.POLLNVAL) != 0) translated |= POLL_NVAL;
+    return translated;
+}
+
 pub fn socketPoll(fds: []SocketPollFd, timeout_ms: i32) !usize {
     if (comptime is_windows) {
         if (fds.len == 0) return 0;
         var wfds: [64]win.WSAPOLLFD = undefined;
         for (fds, 0..) |f, i| {
-            wfds[i] = .{ .fd = @ptrCast(f.fd), .events = f.events, .revents = 0 };
+            wfds[i] = .{ .fd = @ptrCast(f.fd), .events = winsockEvents(f.events), .revents = 0 };
         }
         const rc = win.WSAPoll(&wfds, @intCast(fds.len), timeout_ms);
         if (rc < 0) return error.Unexpected;
         var ready: usize = 0;
         for (fds, 0..) |*f, i| {
-            f.revents = wfds[i].revents;
-            if (wfds[i].revents != 0) ready += 1;
+            f.revents = posixRevents(wfds[i].revents);
+            if (f.revents != 0) ready += 1;
         }
         return ready;
     } else {
@@ -950,6 +1037,75 @@ pub fn socketPoll(fds: []SocketPollFd, timeout_ms: i32) !usize {
             .INTR => return 0,
             else => return error.Unexpected,
         }
+    }
+}
+
+/// One handle of an `IOCTL_AFD_POLL` request, and what it reported.
+const AfdPollHandleInfo = extern struct {
+    Handle: std.os.windows.HANDLE,
+    PollEvents: u32,
+    Status: std.os.windows.NTSTATUS,
+};
+
+/// What `IOCTL_AFD_POLL` takes and reports. `Timeout` counts 100 ns units;
+/// zero asks for what is ready now.
+const AfdPollInfo = extern struct {
+    Timeout: std.os.windows.LARGE_INTEGER,
+    NumberOfHandles: u32,
+    Exclusive: u32,
+    Handles: [1]AfdPollHandleInfo,
+};
+
+/// `AFD_POLL_ACCEPT`: a connection is waiting on a listening socket.
+const afd_poll_accept: u32 = 0x0080;
+
+/// How long an AFD poll that is still in flight is waited for. A poll with no
+/// timeout answers at once, so this only bounds a request that never lands.
+const afd_poll_wait_ms: win.DWORD = 1_000;
+
+/// Whether a connection is waiting on a listening socket that `std` created.
+/// `std` opens Windows sockets as AFD endpoints, which are not Winsock
+/// SOCKETs: `socketPoll` answers `WSAENOTSOCK` for them and Winsock's `accept`
+/// cannot take a connection from them either. This asks AFD itself, which
+/// reports without taking the connection, so the standard `accept` can then
+/// take it without waiting.
+pub fn socketAcceptPending(fd: fd_t) !bool {
+    if (comptime is_windows) {
+        const windows = std.os.windows;
+        const event = win.CreateEventW(null, .FALSE, .FALSE, null) orelse return error.Unexpected;
+        defer _ = win.CloseHandle(event);
+        var info: AfdPollInfo = .{
+            .Timeout = 0,
+            .NumberOfHandles = 1,
+            .Exclusive = 0,
+            .Handles = .{.{ .Handle = fd, .PollEvents = afd_poll_accept, .Status = .SUCCESS }},
+        };
+        var iosb: windows.IO_STATUS_BLOCK = undefined;
+        switch (windows.ntdll.NtDeviceIoControlFile(
+            fd,
+            event,
+            null,
+            null,
+            &iosb,
+            windows.IOCTL.AFD.POLL,
+            &info,
+            @sizeOf(AfdPollInfo),
+            &info,
+            @sizeOf(AfdPollInfo),
+        )) {
+            .SUCCESS => {},
+            // The endpoint is asynchronous, so the request can still be in
+            // flight.
+            .PENDING => if (win.WaitForSingleObject(event, afd_poll_wait_ms) != win.WAIT_OBJECT_0) return error.Unexpected,
+            else => return error.Unexpected,
+        }
+        // AFD answers into the same buffer, and only writes the handles that
+        // reported something: `NumberOfHandles` counts those, and the request's
+        // own values stay in place for a handle that reported nothing.
+        return info.NumberOfHandles != 0 and (info.Handles[0].PollEvents & afd_poll_accept) != 0;
+    } else {
+        var fds = [_]SocketPollFd{.{ .fd = fd, .events = POLL_IN, .revents = 0 }};
+        return try socketPoll(&fds, 0) != 0;
     }
 }
 
@@ -1035,6 +1191,34 @@ pub fn dirPathFromHandle(alloc: std.mem.Allocator, handle: fd_t) ![]u8 {
         if (rc < 0) return error.FileNotFound;
         return alloc.dupe(u8, link_buf[0..@intCast(rc)]);
     }
+}
+
+/// The path a reparse point resolves to, which `GetFullPathNameW` does not do.
+/// Null for every other path, so callers keep the string-normalised form they
+/// already compare against. A reparse point whose target is gone fails with
+/// `error.FileNotFound`, which is what POSIX `realpath` reports for a dangling
+/// link.
+pub fn windowsFinalPath(alloc: std.mem.Allocator, path: []const u8) !?[]u8 {
+    if (comptime !is_windows) return null;
+    const path_w = try std.unicode.utf8ToUtf16LeAllocZ(std.heap.page_allocator, path);
+    defer std.heap.page_allocator.free(path_w);
+
+    const attributes = win.GetFileAttributesW(path_w.ptr);
+    if (attributes == win.INVALID_FILE_ATTRIBUTES) return null;
+    if ((attributes & win.FILE_ATTRIBUTE_REPARSE_POINT) == 0) return null;
+
+    const handle = win.CreateFileW(
+        path_w.ptr,
+        win.FILE_READ_ATTRIBUTES,
+        win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE,
+        null,
+        win.OPEN_EXISTING,
+        win.FILE_FLAG_BACKUP_SEMANTICS,
+        null,
+    );
+    if (handle == win.INVALID_HANDLE_VALUE) return error.FileNotFound;
+    defer _ = win.CloseHandle(handle);
+    return dirPathFromHandle(alloc, handle) catch null;
 }
 
 pub fn windowsFullPath(alloc: std.mem.Allocator, path: []const u8) ![]u8 {

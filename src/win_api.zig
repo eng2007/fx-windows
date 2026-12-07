@@ -131,8 +131,11 @@ pub const TCP_NODELAY: c_int = 1;
 pub const FIONBIO: u32 = 0x8004_667e;
 pub const FIONREAD: u32 = 0x4004_667f;
 
+// WSAPoll's event bits differ from POSIX poll's: a caller that passes the
+// POSIX POLLOUT (0x0004) would have Winsock read it as POLLNVAL.
 pub const POLLIN: i16 = 0x0300;
 pub const POLLOUT: i16 = 0x0010;
+pub const POLLPRI: i16 = 0x0400;
 pub const POLLERR: i16 = 0x0001;
 pub const POLLHUP: i16 = 0x0002;
 pub const POLLNVAL: i16 = 0x0004;
@@ -270,6 +273,28 @@ pub extern "kernel32" fn GetFullPathNameW(
     lpFilePart: ?*LPWSTR,
 ) callconv(.winapi) DWORD;
 
+pub const FILE_READ_ATTRIBUTES: DWORD = 0x0080;
+pub const FILE_SHARE_READ: DWORD = 0x0000_0001;
+pub const FILE_SHARE_WRITE: DWORD = 0x0000_0002;
+pub const FILE_SHARE_DELETE: DWORD = 0x0000_0004;
+pub const OPEN_EXISTING: DWORD = 3;
+pub const FILE_FLAG_BACKUP_SEMANTICS: DWORD = 0x0200_0000;
+pub const FILE_FLAG_OPEN_REPARSE_POINT: DWORD = 0x0020_0000;
+pub const FILE_ATTRIBUTE_REPARSE_POINT: DWORD = 0x0400;
+pub const INVALID_FILE_ATTRIBUTES: DWORD = 0xFFFF_FFFF;
+
+pub extern "kernel32" fn GetFileAttributesW(lpFileName: LPCWSTR) callconv(.winapi) DWORD;
+
+pub extern "kernel32" fn CreateFileW(
+    lpFileName: LPCWSTR,
+    dwDesiredAccess: DWORD,
+    dwShareMode: DWORD,
+    lpSecurityAttributes: ?*anyopaque,
+    dwCreationDisposition: DWORD,
+    dwFlagsAndAttributes: DWORD,
+    hTemplateFile: ?HANDLE,
+) callconv(.winapi) HANDLE;
+
 pub const OVERLAPPED = extern struct {
     Internal: usize = 0,
     InternalHigh: usize = 0,
@@ -331,3 +356,12 @@ pub extern "ws2_32" fn setsockopt(
 ) callconv(.winapi) c_int;
 pub extern "ws2_32" fn ioctlsocket(s: SOCKET, cmd: LONG, argp: *ULONG) callconv(.winapi) c_int;
 pub extern "ws2_32" fn WSAPoll(fdarray: [*]WSAPOLLFD, nfds: ULONG, timeout: c_int) callconv(.winapi) c_int;
+
+pub const SO_ERROR: c_int = 0x1007;
+pub extern "ws2_32" fn getsockopt(
+    s: SOCKET,
+    level: c_int,
+    optname: c_int,
+    optval: [*]u8,
+    optlen: *c_int,
+) callconv(.winapi) c_int;
