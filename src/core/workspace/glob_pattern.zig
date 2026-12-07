@@ -55,7 +55,7 @@ pub const Pattern = struct {
     /// Returns true when the pattern matches a path. Patterns without slash match the basename.
     pub fn matchesPath(self: Pattern, candidate_path: []const u8) bool {
         if (!self.has_path_separator) {
-            return matchSegment(self.raw, std.Io.Dir.path.basename(candidate_path));
+            return matchSegment(self.raw, basenameSlash(candidate_path));
         }
         return matchSegmented(self.segments, candidate_path);
     }
@@ -66,6 +66,14 @@ pub const Pattern = struct {
         return matchSegment(self.raw, basename);
     }
 };
+
+/// The name after the last /. Glob patterns and the paths they match are
+/// written with / on every platform, so a backslash is a literal character
+/// even on Windows rather than a separator.
+fn basenameSlash(path: []const u8) []const u8 {
+    const slash = std.mem.findScalarLast(u8, path, '/') orelse return path;
+    return path[slash + 1 ..];
+}
 
 fn appendSegments(alloc: Allocator, path: []const u8, segments: *std.ArrayList([]const u8)) Allocator.Error!void {
     var rest = path;

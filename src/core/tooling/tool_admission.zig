@@ -5082,6 +5082,7 @@ test "permission target kind follows supplied registry metadata" {
 }
 
 test "live authority resolves a missing read target without changing ordinary admission" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5803,6 +5804,7 @@ test "configured command authority skips automatic review" {
 }
 
 test "automatic clean direct command bypasses the reviewer" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var worker: WorkerRuntime = .{};

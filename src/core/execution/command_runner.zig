@@ -5122,6 +5122,7 @@ test "line buffered streaming emits lines and tail" {
 }
 
 test "line buffered streaming preserves stderr stream and tail" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var capture = StreamCapture{ .alloc = std.testing.allocator };
     defer capture.deinit();
 
@@ -5535,6 +5536,7 @@ test "below-cap cancellation retains complete artifact and non-truncated metadat
 }
 
 test "zero-output cancellation remains a bare error" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

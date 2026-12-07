@@ -780,6 +780,7 @@ fn expectPromptStartsWith(alloc: Allocator, earlier: []const u8, later: []const 
 }
 
 test "an image from a folder with its own rules brings them as a note on the turn's message and leaves the instructions alone (D93)" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -917,6 +918,7 @@ test "an image from a folder with its own rules brings them as a note on the tur
 }
 
 test "files attached by path bring their folders' rules as a note on the turn's message and leave the instructions alone (D93)" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

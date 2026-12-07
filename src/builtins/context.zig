@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const testing_allocator = @import("../core/shared/testing_allocator.zig");
 const debug_trace = @import("../core/shared/debug_trace.zig");
 const host = @import("../core/hosts/host.zig");
@@ -466,12 +467,27 @@ fn renderRuleReminders(alloc: Allocator, root: []const u8, sources: []const []co
         if (index > 0) try out.writer.writeAll("\n");
         const scope = std.Io.Dir.path.dirname(source) orelse source;
         try out.writer.writeAll("<" ++ scoped_rules_tag ++ "-reminder from=\"");
-        try model_context_encoding.writeScalar(&out.writer, pathing.workspaceRelative(root, source));
+        try writeRelativePath(&out.writer, root, source);
         try out.writer.writeAll("\" scope=\"");
-        try model_context_encoding.writeScalar(&out.writer, pathing.workspaceRelative(root, scope));
+        try writeRelativePath(&out.writer, root, scope);
         try out.writer.writeAll("\">" ++ rule_reminder_text ++ "</" ++ scoped_rules_tag ++ "-reminder>");
     }
     return out.toOwnedSlice();
+}
+
+/// A workspace-relative path as the model reads it: / separators on every
+/// platform, written through the same scalar escaping the rules block uses.
+fn writeRelativePath(writer: *std.Io.Writer, root: []const u8, path: []const u8) !void {
+    const relative = pathing.workspaceRelative(root, path);
+    if (comptime builtin.os.tag == .windows) {
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const len = @min(relative.len, buffer.len);
+        @memcpy(buffer[0..len], relative[0..len]);
+        std.mem.replaceScalar(u8, buffer[0..len], '\\', '/');
+        try model_context_encoding.writeScalar(writer, buffer[0..len]);
+        return;
+    }
+    try model_context_encoding.writeScalar(writer, relative);
 }
 
 fn loadRuleForSelection(

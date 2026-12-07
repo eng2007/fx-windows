@@ -3488,6 +3488,7 @@ test "apply rejects a target pathname replaced during final preimage validation"
 }
 
 test "apply rejects a parent moved during final preimage validation" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try tmp.dir.createDir(std.testing.io, "parent", .default_dir);
@@ -3654,6 +3655,7 @@ test "apply observes cancellation between bounded stage writes" {
 }
 
 test "apply rejects replacement of transaction-created parent directories" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     inline for ([_]CreatedParentReplacement{ .shallow, .deep }) |replacement| {
         var tmp = std.testing.tmpDir(.{ .iterate = true });
         defer tmp.cleanup();

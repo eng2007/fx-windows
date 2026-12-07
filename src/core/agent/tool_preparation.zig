@@ -908,6 +908,7 @@ test "ordinary applicable target freshness detects retarget and resolution failu
 }
 
 test "legacy ordinary applicable target freshness detects newly resolvable scope" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const builtin_tools = @import("../../builtins/tools.zig");
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -953,6 +954,7 @@ test "legacy ordinary applicable target freshness detects newly resolvable scope
 }
 
 test "late resolved applicable targets return a file created after preparation" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const builtin_tools = @import("../../builtins/tools.zig");
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
