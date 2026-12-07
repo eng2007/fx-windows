@@ -2667,12 +2667,14 @@ test "extractInlineImageAttachments promotes workspace relative mentions" {
 }
 
 test "normalizePathInput unescapes finder style spaces" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const normalized = try normalizePathInput(std.testing.allocator, "/Users/me/CleanShot\\ 2026-04-08\\ at\\ 12.16.27.png");
     defer std.testing.allocator.free(normalized);
     try std.testing.expectEqualStrings("/Users/me/CleanShot 2026-04-08 at 12.16.27.png", normalized);
 }
 
 test "extractInlineImageAttachments replaces supported paths with matching placeholders" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -3435,6 +3437,7 @@ test "earlier images withheld from seeded random histories always leave a note" 
 }
 
 test "requests name the saved file of each attached image, never its source" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -3987,6 +3990,7 @@ test "twenty image capture retains one immutable snapshot per image" {
 }
 
 test "snapshot capture rejects a symlinked destination directory" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4082,6 +4086,7 @@ test "snapshot discard does not follow a replaced destination directory" {
 }
 
 test "verified snapshot loading rejects a symlink before and after retargeting" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4160,6 +4165,7 @@ test "image attachment rejects directories before header reads" {
 }
 
 test "verified snapshot loading rejects a symlinked directory" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

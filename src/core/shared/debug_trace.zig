@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../../compat.zig");
 const io_mod = @import("io.zig");
 const profile_paths = @import("profile_paths.zig");
 
@@ -406,7 +407,7 @@ fn appendLineToFile(zio: std.Io, path: []const u8, line: []const u8) void {
         .lock = .exclusive,
     }) catch return;
     defer file.close(zio);
-    _ = std.c.lseek(file.handle, 0, std.posix.SEEK.END);
+    compat.seekToEnd(file.handle);
     file.writeStreamingAll(zio, line) catch {};
 }
 

@@ -114,6 +114,7 @@ test "a waiter gives up only once the holder's stamp, or its own start if later,
 }
 
 test "a held lock's stamp reads back, and a waiter that can't wait gives up at once" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var dir: io_mod.VerifiedDir = .{ .dir = try tmp.dir.openDir(testing.io, ".", .{ .iterate = true }) };

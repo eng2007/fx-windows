@@ -273,6 +273,16 @@ pub fn syncFileHandle(fd: fd_t) !void {
     return error.Unexpected;
 }
 
+/// Moves a file's position to its end so the next write appends. Windows
+/// handles are not CRT descriptors, so std.c.lseek cannot serve them.
+pub fn seekToEnd(fd: fd_t) void {
+    if (comptime is_windows) {
+        _ = win.SetFilePointerEx(fd, 0, null, win.FILE_END);
+        return;
+    }
+    _ = std.c.lseek(fd, 0, std.posix.SEEK.END);
+}
+
 pub fn fileEndOffset(fd: fd_t) !u64 {
     if (comptime is_windows) {
         var end_offset: i64 = 0;

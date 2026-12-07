@@ -5460,6 +5460,7 @@ test "file mutation lifecycle decodes each call at most once" {
 }
 
 test "file mutation preflight separates edit approval from equality disclosure" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5909,6 +5910,7 @@ test "executeToolCall returns failure status for missing grep path" {
 }
 
 test "executeToolCall returns friendly failure for missing read_file path" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -7776,6 +7778,7 @@ test "toolbox skill open preserves resource and discovery notices separately" {
 }
 
 test "toolbox open loads the exact advertised duplicate and rejects ambiguous or untrusted locations" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

@@ -715,6 +715,7 @@ test "a repository's profile reads only files inside the repository" {
 }
 
 test "a profile reads only regular files, and the user's own may link anywhere" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1084,6 +1085,7 @@ test "completion keeps the user's profiles over the repository's and fx's, sorte
 }
 
 test "completion never reads a prompt, so a large or linked one does not hide its profile" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

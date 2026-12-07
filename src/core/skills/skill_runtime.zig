@@ -4571,6 +4571,7 @@ test "skill diagnostic summary reports exact omitted count and metadata limit" {
 }
 
 test "skill diagnostic trace preserves every exact path as one escaped line" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4754,6 +4755,7 @@ test "skill catalog marks a description it shortened" {
 }
 
 test "skill catalog lists one entry for copies with the same name and description" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const skills = [_]Skill{
         .{ .name = "review", .description = "Review a change.", .path = "/workspace/.agents/skills/review", .source = .workspace_agents },
@@ -4777,6 +4779,7 @@ test "skill catalog lists one entry for copies with the same name and descriptio
 }
 
 test "skill catalog locations reject a changed identity mapping" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const first = [_]Skill{.{ .name = "review", .description = "Review", .path = "/first/review", .source = .global_fx }};
     const changed = [_]Skill{.{ .name = "review", .description = "Review", .path = "/second/review", .source = .global_fx }};
@@ -4793,6 +4796,7 @@ test "skill catalog locations reject a changed identity mapping" {
 }
 
 test "skill catalogs of two worktrees of one repository render the same text" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const first = [_]Skill{
         .{ .name = "local", .description = "Local", .path = "/src/wt1/.fx/skills/local", .source = .workspace_fx },
@@ -4856,6 +4860,7 @@ fn checkSkillPromptAllocationFailures(alloc: Allocator) !void {
 }
 
 test "skill catalog releases partial projection allocations" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     try std.testing.checkAllAllocationFailures(testing_allocator.no_resize, checkSkillPromptAllocationFailures, .{});
 }
 

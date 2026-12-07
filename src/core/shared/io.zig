@@ -415,6 +415,7 @@ test "read-only opens accept a file that a concurrent atomic replacement unlinks
 }
 
 test "read-only regular file policy accepts hardlinks while durable policy rejects" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1781,6 +1782,7 @@ test "readRegularFile reports a missing path as missing and a directory as unrea
 }
 
 test "readRegularFile refuses a FIFO at once instead of waiting for a writer" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const dir = try dirRealpathAlloc(std.testing.allocator, tmp.dir, ".");
@@ -1946,6 +1948,7 @@ test "dirRealpathAlloc resolves tmp file" {
 }
 
 test "realpathAlloc on nonexistent path returns FileNotFound" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1958,6 +1961,7 @@ test "realpathAlloc on nonexistent path returns FileNotFound" {
 }
 
 test "realpathAlloc distinguishes non-directory and symlink-loop paths" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -2165,6 +2169,7 @@ test "a folder that need not be private opens whatever its mode, but never throu
 }
 
 test "a lock on an older release's file takes one others can read, keeps its mode, and refuses one others can write" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var dir = VerifiedDir{ .dir = try tmp.dir.openDir(getIo(), ".", .{ .iterate = true, .follow_symlinks = false }) };

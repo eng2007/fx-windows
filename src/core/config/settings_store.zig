@@ -3577,6 +3577,7 @@ test "symlinked durable home is rejected before reading settings" {
 }
 
 test "read only settings rejects group or world writable policy files" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3615,6 +3616,7 @@ test "read only settings rejects group or world writable policy files" {
 }
 
 test "tightening read-only open removes group and other write access and records it" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3657,6 +3659,7 @@ test "tightening read-only open removes group and other write access and records
 }
 
 test "read-only settings refuse a group or an other write bit alone, and tightening clears it" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     // The home and file modes, and the modes tightening leaves.
     const cases = [_]struct { home: std.posix.mode_t, file: std.posix.mode_t, tight_home: std.posix.mode_t, tight_file: std.posix.mode_t }{

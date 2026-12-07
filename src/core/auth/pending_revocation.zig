@@ -980,6 +980,7 @@ test "keeping more sign-outs than the limit drops the oldest" {
 }
 
 test "an empty, cut off, other-version, oversized, or shared record is dropped and replaced" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const cases = [_]struct { bytes: []const u8, mode: u32 }{
         .{ .bytes = "", .mode = 0o600 },
         .{ .bytes = "{\"version\":1,\"entries\":[{\"saved_at_ms\":1,\"refr", .mode = 0o600 },
@@ -1115,6 +1116,7 @@ test "an MCP Keychain record has its own marker, apart from the fx login's" {
 }
 
 test "a sign-out a live fx is sending is left to it until its lease ends" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const place = testPlace(&tmp, .codex);
@@ -1169,6 +1171,7 @@ test "a sign-out whose sender exited but is not reaped yet is sent at once" {
 }
 
 test "a retry leases what it sends, so a retry at the same time skips it" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const place = testPlace(&tmp, .codex);

@@ -3327,7 +3327,10 @@ test "shell decoder runs a call that names the login shell" {
     var login_shell_buffer: [4096]u8 = undefined;
     const login = shell_resolver.configuredLoginShellInto(&login_shell_buffer) orelse return error.SkipZigTest;
     const ctx = tool_dispatch.DispatchContext{ .allocator = alloc };
-    const args = try std.mem.concat(alloc, u8, &.{ "{\"action\":\"run\",\"command\":\"true\",\"profile\":\"clean\",\"shell\":{\"kind\":\"executable\",\"path\":\"", login, "\"},\"tty\":false}" });
+    const args = try alloc.print(
+        "{{\"action\":\"run\",\"command\":\"true\",\"profile\":\"clean\",\"shell\":{{\"kind\":\"executable\",\"path\":\"{f}\"}},\"tty\":false}}",
+        .{std.zig.fmtString(login)},
+    );
     defer alloc.free(args);
     const input = try decodeOrFail(ctx, args);
     defer input.deinit(alloc);

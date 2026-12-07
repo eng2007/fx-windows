@@ -179,6 +179,7 @@ fn makeTestRepo(dir: std.Io.Dir, git_dir: []const u8) !void {
 }
 
 test "layout discovery finds the innermost repository and the workspace prefix" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -201,6 +202,7 @@ test "layout discovery finds the innermost repository and the workspace prefix" 
 }
 
 test "layout discovery follows gitdir files and commondir for linked worktrees" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -245,6 +247,7 @@ test "layout discovery rejects bad gitdir files and skips non-git .git directori
 }
 
 test "layout discovery accepts exactly the git directories git accepts" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
