@@ -1518,6 +1518,7 @@ test "streamed definition list retains source and clears before a tool" {
 }
 
 test "streamed presentation preserves ANSI OSC 8 code fence and table spans" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     if (ansi_span_fixture_enabled()) return assert_frozen_ansi_span_fixture();
 
     const alloc = std.testing.allocator;

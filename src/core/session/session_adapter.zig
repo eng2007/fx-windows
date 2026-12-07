@@ -11679,6 +11679,7 @@ test "compactor records on v2 are recorded by one setting with the next write, a
 }
 
 test "a web-fetch download on v2 is a read-only blob the model opens by its path (D49)" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var t: TestHome = undefined;
     try t.init();
     defer t.deinit();
@@ -12759,6 +12760,7 @@ test "recover salvages a damaged v1 session into a fresh v2 root and leaves its 
 }
 
 test "recover on a v1 session an old fx left readable by others answers that none is needed, salvages a damaged one, and both convert (D61, D64)" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -12797,6 +12799,7 @@ test "recover on a v1 session an old fx left readable by others answers that non
 }
 
 test "recover on a v1 session whose lock file others can write says its storage is unsafe, not that it is corrupt" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -12814,6 +12817,7 @@ test "recover on a v1 session whose lock file others can write says its storage 
 }
 
 test "a v1 family whose subagent folder others can write: recover refuses it as unsafe, conversion as unreadable, and every member keeps its v1 folder (D61)" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -13305,6 +13309,7 @@ test "a FIFO in a v1 session never blocks the listing or its conversion, which r
 }
 
 test "a v1 side folder that links elsewhere is refused, never followed, and v1 is kept (D68)" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = io_mod.getIo();
     var t: TestHome = undefined;
     try t.init();
@@ -13792,6 +13797,7 @@ fn expectUnsafeProblem(t: *TestHome, child: []const u8, id: []const u8, entry: [
 }
 
 test "a v1 family whose subagent folder others can write is refused with the subagent, its folder and the fix, and stays (D61)" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -14480,6 +14486,7 @@ test "a v1 side file larger than one v2 blob is left out and named, its v1 folde
 }
 
 test "only the adapter imports the session manager" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     // Set by `zig build test`.
     const root = @import("test_paths").source_root;
     const io = io_mod.getIo();

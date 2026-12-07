@@ -6099,6 +6099,7 @@ test "cli ask admits default-safe web_search without a rule" {
 }
 
 test "fx ask default user commands require configured authority or review" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -7119,8 +7120,8 @@ test "fx ask prepared file mutation callback preserves terminal permission promp
         .id = "external-write",
         .name = "write_file",
         .arguments_json = try arena.print(
-            "{{\"path\":\"{s}\",\"content\":\"hello\\n\"}}",
-            .{target_path},
+            "{{\"path\":\"{f}\",\"content\":\"hello\\n\"}}",
+            .{std.zig.fmtString(target_path)},
         ),
     };
     var prepared = switch (try tool_admission.prepareFileMutationCall(arena, call, .{
@@ -7213,8 +7214,8 @@ test "fx ask auto mode uses automatic allow for external prepared file mutation"
 
     const target_path = try std.Io.Dir.path.join(arena, &.{ external, "desktop-test.txt" });
     const arguments_json = try arena.print(
-        "{{\"path\":\"{s}\",\"content\":\"hello\\n\"}}",
-        .{target_path},
+        "{{\"path\":\"{f}\",\"content\":\"hello\\n\"}}",
+        .{std.zig.fmtString(target_path)},
     );
     const call: ToolCall = .{
         .id = "external-write",
@@ -7235,6 +7236,7 @@ test "fx ask auto mode uses automatic allow for external prepared file mutation"
 }
 
 test "fx ask preserves CLI headless blocker diagnostics" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

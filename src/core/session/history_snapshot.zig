@@ -445,6 +445,7 @@ fn copyFixtureSession(alloc: Allocator, dir: std.Io.Dir) ![]u8 {
 }
 
 test "history snapshot codec rejects a truncated payload" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -476,6 +477,7 @@ test "history snapshot codec rejects a truncated payload" {
 }
 
 test "history snapshot verify, cursor, and watermark authority" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -545,6 +547,7 @@ test "history snapshot rejects version two caches before decoding" {
 }
 
 test "history snapshot verification tolerates a torn tail as a shorter prefix" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

@@ -1259,8 +1259,8 @@ test "preserved external file denial stops equivalent retry before effects or di
         &.{ external, "denied", "nested", "file.txt" },
     );
     const first_arguments = try arena.print(
-        "{{\"path\":\"{s}\",\"content\":\"private-value\\n\"}}",
-        .{target},
+        "{{\"path\":\"{f}\",\"content\":\"private-value\\n\"}}",
+        .{std.zig.fmtString(target)},
     );
 
     var first = switch (try tooling_tool_admission.prepareFileMutationCall(

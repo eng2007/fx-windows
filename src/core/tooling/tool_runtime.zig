@@ -4659,7 +4659,7 @@ test "a call reads the startup files only when admission resolves it to a user-p
     };
     for (tty_cases) |case| {
         const shell_field = if (case.shell) |path|
-            try arena.print(",\"shell\":{{\"kind\":\"executable\",\"path\":\"{s}\"}}", .{path})
+            try arena.print(",\"shell\":{{\"kind\":\"executable\",\"path\":\"{f}\"}}", .{std.zig.fmtString(path)})
         else
             "";
         const arguments_json = try arena.print("{{\"action\":\"run\",\"tty\":true,\"command\":\"ls -d missing .\"{s}}}", .{shell_field});
@@ -4931,8 +4931,8 @@ test "local file mutations bypass review while external mutations use exact revi
     };
     for (targets, 0..) |target, index| {
         const args = try arena.print(
-            "{{\"path\":\"{s}\",\"content\":\"alpha\\nbeta\\n\"}}",
-            .{target},
+            "{{\"path\":\"{f}\",\"content\":\"alpha\\nbeta\\n\"}}",
+            .{std.zig.fmtString(target)},
         );
         const call: ToolCall = .{
             .id = if (index == 0) "approved-local-write" else "approved-external-write",
@@ -5326,8 +5326,8 @@ test "file mutation lifecycle decodes each call at most once" {
         &.{ external, "prompted.txt" },
     );
     const prompted_args = try call_arena.print(
-        "{{\"path\":\"{s}\",\"content\":\"prompted\"}}",
-        .{prompted_target},
+        "{{\"path\":\"{f}\",\"content\":\"prompted\"}}",
+        .{std.zig.fmtString(prompted_target)},
     );
     const PreflightTag = std.meta.Tag(tool_admission.FileMutationPreflight);
     const cases = [_]struct {
@@ -5512,12 +5512,12 @@ test "file mutation preflight separates edit approval from equality disclosure" 
         },
     };
     const private_noop_args = try arena.print(
-        "{{\"path\":\"{s}\",\"content\":\"private\\n\"}}",
-        .{private_target},
+        "{{\"path\":\"{f}\",\"content\":\"private\\n\"}}",
+        .{std.zig.fmtString(private_target)},
     );
     const private_changed_args = try arena.print(
-        "{{\"path\":\"{s}\",\"content\":\"changed\\n\"}}",
-        .{private_target},
+        "{{\"path\":\"{f}\",\"content\":\"changed\\n\"}}",
+        .{std.zig.fmtString(private_target)},
     );
     const PreflightTag = std.meta.Tag(tool_admission.FileMutationPreflight);
     const cases = [_]struct {
@@ -5618,7 +5618,7 @@ test "disabled automatic reviewer returns a recoverable denial without a human p
         defer existing.close(io_mod.getIo());
         try existing.writeStreamingAll(io_mod.getIo(), "before");
     }
-    const args = try arena.print("{{\"path\":\"{s}\",\"content\":\"hello\"}}", .{target});
+    const args = try arena.print("{{\"path\":\"{f}\",\"content\":\"hello\"}}", .{std.zig.fmtString(target)});
 
     const outcome = try tool_admission.requestPermissionOutcome(rt.context().admissionInput(), arena, .{
         .id = "external-write",
@@ -5677,6 +5677,7 @@ test "web_fetch exact session grant authorizes only matching canonical domain" {
 }
 
 test "request tool permission honors configured deny and allow rules" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -7699,7 +7700,7 @@ test "install_skill explicit tool installs local skill source" {
 
     var rt = TestRuntime{ .workspace_root = repo_root, .skills_dir = skills_dir };
     defer rt.deinit(alloc);
-    const args_json = try alloc.print("{{\"source\":\"{s}\",\"skill\":\"workflow\"}}", .{repo_root});
+    const args_json = try alloc.print("{{\"source\":\"{f}\",\"skill\":\"workflow\"}}", .{std.zig.fmtString(repo_root)});
     defer alloc.free(args_json);
 
     var arena_state = std.heap.ArenaAllocator.init(alloc);

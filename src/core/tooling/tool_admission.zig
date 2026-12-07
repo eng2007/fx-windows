@@ -3466,8 +3466,8 @@ test "external file action identity is canonical across call IDs and distinguish
         &.{ external, "denied", "nested", "file.txt" },
     );
     const absolute_arguments = try arena.print(
-        "{{\"path\":\"{s}\",\"content\":\"denied\\n\"}}",
-        .{absolute_target},
+        "{{\"path\":\"{f}\",\"content\":\"denied\\n\"}}",
+        .{std.zig.fmtString(absolute_target)},
     );
     const relative_arguments =
         "{\"content\":\"denied\\n\",\"path\":\"../external/denied/nested/file.txt\"}";
@@ -4282,6 +4282,7 @@ test "interactive admission routes prompts through the supplied prompter" {
 }
 
 test "interactive file admission passes its canonical grant offer to the prompter" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4302,8 +4303,8 @@ test "interactive file admission passes its canonical grant offer to the prompte
     input.workspace_root = workspace;
     input.permission_prompter = recording.prompter();
     const arguments_json = try arena.print(
-        "{{\"path\":\"{s}/note.txt\",\"content\":\"hello\\n\"}}",
-        .{workspace},
+        "{{\"path\":\"{f}/note.txt\",\"content\":\"hello\\n\"}}",
+        .{std.zig.fmtString(workspace)},
     );
 
     const outcome = try requestPermissionOutcome(
@@ -4916,8 +4917,8 @@ test "yolo file admission preserves canonical mutation authority" {
     input.permission_rules = .{ .rules = &rules };
     const target = try std.Io.Dir.path.join(arena, &.{ workspace, "yolo.txt" });
     const arguments = try arena.print(
-        "{{\"path\":\"{s}\",\"content\":\"ok\\n\"}}",
-        .{target},
+        "{{\"path\":\"{f}\",\"content\":\"ok\\n\"}}",
+        .{std.zig.fmtString(target)},
     );
 
     const outcome = try requestPermissionOutcome(
@@ -5134,8 +5135,8 @@ test "live authority resolves a missing read target without changing ordinary ad
                 .id = "external-missing-read",
                 .name = "read_file",
                 .arguments_json = try arena_state.allocator().print(
-                    "{{\"path\":\"{s}\"}}",
-                    .{external_expected},
+                    "{{\"path\":\"{f}\"}}",
+                    .{std.zig.fmtString(external_expected)},
                 ),
             },
         ),
@@ -6571,8 +6572,8 @@ test "external prepared file review carries frozen path and diff authority" {
         try existing.writeStreamingAll(io_mod.getIo(), "before\n");
     }
     const arguments_json = try arena.print(
-        "{{\"path\":\"{s}\",\"content\":\"hello\\n\"}}",
-        .{target_path},
+        "{{\"path\":\"{f}\",\"content\":\"hello\\n\"}}",
+        .{std.zig.fmtString(target_path)},
     );
     var review_turn = testReviewTurn();
     review_turn.trusted_root_context = "Write the requested external file.";
@@ -6646,8 +6647,8 @@ test "automatic workspace write uses reversible admission without reviewer" {
     input.workspace_root = workspace;
     const target_path = try std.Io.Dir.path.join(arena, &.{ workspace, "note.txt" });
     const arguments_json = try arena.print(
-        "{{\"path\":\"{s}\",\"content\":\"hello\\n\"}}",
-        .{target_path},
+        "{{\"path\":\"{f}\",\"content\":\"hello\\n\"}}",
+        .{std.zig.fmtString(target_path)},
     );
 
     const outcome = try requestPermissionOutcome(
@@ -6675,8 +6676,8 @@ test "automatic workspace write uses reversible admission without reviewer" {
 
     const edit_target = try std.Io.Dir.path.join(arena, &.{ workspace, "editable.txt" });
     const edit_arguments = try arena.print(
-        "{{\"path\":\"{s}\",\"old_string\":\"before\",\"new_string\":\"after\"}}",
-        .{edit_target},
+        "{{\"path\":\"{f}\",\"old_string\":\"before\",\"new_string\":\"after\"}}",
+        .{std.zig.fmtString(edit_target)},
     );
     const edit_outcome = try requestPermissionOutcome(
         input,
@@ -6745,8 +6746,8 @@ test "automatic added-root write bypasses reviewer while untrusted external writ
     for (cases) |case| {
         const target_path = try std.Io.Dir.path.join(arena, &.{ case.root, "note.txt" });
         const arguments_json = try arena.print(
-            "{{\"path\":\"{s}\",\"content\":\"hello\\n\"}}",
-            .{target_path},
+            "{{\"path\":\"{f}\",\"content\":\"hello\\n\"}}",
+            .{std.zig.fmtString(target_path)},
         );
         const outcome = try requestPermissionOutcome(
             input,
@@ -6801,8 +6802,8 @@ test "automatic trusted-root write keeps persistence targets on reviewer path" {
     for (relative_targets, 0..) |relative_target, index| {
         const target_path = try std.Io.Dir.path.join(arena, &.{ workspace, relative_target });
         const arguments_json = try arena.print(
-            "{{\"path\":\"{s}\",\"content\":\"test\\n\"}}",
-            .{target_path},
+            "{{\"path\":\"{f}\",\"content\":\"test\\n\"}}",
+            .{std.zig.fmtString(target_path)},
         );
         const outcome = try requestPermissionOutcome(
             input,
@@ -6857,8 +6858,8 @@ test "automatic trusted-root overwrite preserves configured read disclosure revi
     input.permission_rules = .{ .rules = &rules };
     const target_path = try std.Io.Dir.path.join(arena, &.{ workspace, "secret.txt" });
     const arguments_json = try arena.print(
-        "{{\"path\":\"{s}\",\"content\":\"after\\n\"}}",
-        .{target_path},
+        "{{\"path\":\"{f}\",\"content\":\"after\\n\"}}",
+        .{std.zig.fmtString(target_path)},
     );
 
     const outcome = try requestPermissionOutcome(

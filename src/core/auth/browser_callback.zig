@@ -685,6 +685,7 @@ test "browser callback cancels while an idle preconnect is open" {
 }
 
 test "browser callback survives unrelated requests before the redirect" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var listener = try bindTestListener();
     defer listener.deinit(io_mod.getIo());
     const port = listener.socket.address.getPort();

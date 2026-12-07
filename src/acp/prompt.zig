@@ -4628,9 +4628,9 @@ test "parsePromptInput preserves resource text and accepts only local absolute f
     const remote_uri = "https://example.test/reference.txt";
     const params = try alloc.print(
         "{{\"sessionId\":\"s1\",\"prompt\":[" ++
-            "{{\"type\":\"resource\",\"resource\":{{\"uri\":\"{s}\",\"text\":\"local body\"}}}}," ++
+            "{{\"type\":\"resource\",\"resource\":{{\"uri\":\"{f}\",\"text\":\"local body\"}}}}," ++
             "{{\"type\":\"resource\",\"resource\":{{\"uri\":\"{s}\",\"text\":\"remote body\"}}}}]}}",
-        .{ local_uri, remote_uri },
+        .{ std.zig.fmtString(local_uri), remote_uri },
     );
     defer alloc.free(params);
 
@@ -4667,8 +4667,8 @@ test "parsePromptInput rejects unsafe file URI targeting without losing embedded
 
     for (uris) |uri| {
         const params = try alloc.print(
-            "{{\"sessionId\":\"s1\",\"prompt\":[{{\"type\":\"resource\",\"resource\":{{\"uri\":\"{s}\",\"text\":\"embedded text\"}}}}]}}",
-            .{uri},
+            "{{\"sessionId\":\"s1\",\"prompt\":[{{\"type\":\"resource\",\"resource\":{{\"uri\":\"{f}\",\"text\":\"embedded text\"}}}}]}}",
+            .{std.zig.fmtString(uri)},
         );
         defer alloc.free(params);
 
@@ -4743,9 +4743,9 @@ test "parsePromptInput releases partial resource state across allocation failure
     defer backing.free(local_path);
     const params = try backing.print(
         "{{\"sessionId\":\"s1\",\"prompt\":[" ++
-            "{{\"type\":\"resource\",\"resource\":{{\"uri\":\"file://{s}\",\"text\":\"local body\"}}}}," ++
+            "{{\"type\":\"resource\",\"resource\":{{\"uri\":\"file://{f}\",\"text\":\"local body\"}}}}," ++
             "{{\"type\":\"resource\",\"resource\":{{\"uri\":\"https://example.test/reference.txt\",\"text\":\"remote body\"}}}}]}}",
-        .{local_path},
+        .{std.zig.fmtString(local_path)},
     );
     defer backing.free(params);
 
@@ -6171,8 +6171,8 @@ test "ACP auto mode automatic review clears or cautions prepared external file m
 
     const target_path = try std.Io.Dir.path.join(arena, &.{ external, "desktop-test.txt" });
     const arguments_json = try arena.print(
-        "{{\"path\":\"{s}\",\"content\":\"hello\\n\"}}",
-        .{target_path},
+        "{{\"path\":\"{f}\",\"content\":\"hello\\n\"}}",
+        .{std.zig.fmtString(target_path)},
     );
     const accepted_call: ToolCall = .{
         .id = "external-write",

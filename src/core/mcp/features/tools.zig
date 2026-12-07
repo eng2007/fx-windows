@@ -768,11 +768,11 @@ test "a text item may be as large as the whole result, and other fields keep the
     defer alloc.free(text);
     var outcome = try parseCallOutcome(alloc, text, .modern, null, limits.max_content_text_bytes, limits);
     outcome.deinit(alloc);
-    const resource = try alloc.print("{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"content\":[{{\"type\":\"resource\",\"resource\":{{\"uri\":\"file:///big.txt\",\"text\":\"{s}\"}}}}]}}}}", .{big});
+    const resource = try alloc.print("{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"content\":[{{\"type\":\"resource\",\"resource\":{{\"uri\":\"file:///big.txt\",\"text\":\"{f}\"}}}}]}}}}", .{std.zig.fmtString(big)});
     defer alloc.free(resource);
     outcome = try parseCallOutcome(alloc, resource, .modern, null, limits.max_content_text_bytes, limits);
     outcome.deinit(alloc);
-    const link = try alloc.print("{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"content\":[{{\"type\":\"resource_link\",\"uri\":\"{s}\",\"name\":\"n\"}}]}}}}", .{big});
+    const link = try alloc.print("{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"content\":[{{\"type\":\"resource_link\",\"uri\":\"{f}\",\"name\":\"n\"}}]}}}}", .{std.zig.fmtString(big)});
     defer alloc.free(link);
     try std.testing.expectError(error.InvalidContent, parseCallOutcome(alloc, link, .modern, null, limits.max_content_text_bytes, limits));
     const huge = try alloc.alloc(u8, limits.max_content_text_bytes + 1);

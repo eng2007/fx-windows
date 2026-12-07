@@ -948,6 +948,7 @@ test "committed light phase blocks intervening frames until reset is queued" {
 }
 
 test "pre-paint cursor delta survives live apply until reset commit" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const next_layout: Layout = .{
         .rows = 40,

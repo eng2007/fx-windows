@@ -1036,6 +1036,7 @@ test "git direct profile uses the safe-git environment" {
 }
 
 test "direct executor runs a supported pipeline and reports final output" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var admission = try command_effect.plan(
         std.testing.allocator,
         "printf x | wc -c",

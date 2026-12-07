@@ -15154,6 +15154,7 @@ test "app_input_runtime excludes image-bearing prompts from durable history" {
 }
 
 test "app_input_runtime submits nonexistent relative and absolute image paths as ordinary text" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

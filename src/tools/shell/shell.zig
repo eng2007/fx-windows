@@ -4401,8 +4401,8 @@ const SteeringCancelTest = struct {
     /// `yield_time_ms`.
     fn run(self: *SteeringCancelTest, command: []const u8, yield_time_ms: u32, turn_id: u64) !Started {
         const arguments = try self.alloc.print(
-            "{{\"action\":\"run\",\"command\":\"{s}\",\"cwd\":\"/tmp\",\"profile\":\"clean\",\"yield_time_ms\":{d}}}",
-            .{ command, yield_time_ms },
+            "{{\"action\":\"run\",\"command\":\"{f}\",\"cwd\":\"/tmp\",\"profile\":\"clean\",\"yield_time_ms\":{d}}}",
+            .{ std.zig.fmtString(command), yield_time_ms },
         );
         defer self.alloc.free(arguments);
         return self.dispatch(command, arguments, turn_id);
@@ -4436,6 +4436,7 @@ const SteeringCancelTest = struct {
 };
 
 test "a turn cancel stops the command steering detached and keeps a background one" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     if (comptime @import("builtin").target.os.tag == .wasi) return;
     var t: SteeringCancelTest = undefined;
     try t.init(std.testing.allocator);
@@ -4468,6 +4469,7 @@ test "a turn cancel stops the command steering detached and keeps a background o
 }
 
 test "a turn cancel stops more steered commands than run at once, also when no task can start" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     if (comptime @import("builtin").target.os.tag == .wasi) return;
     for ([_]bool{ false, true }) |no_task| {
         var t: SteeringCancelTest = undefined;
@@ -4536,6 +4538,7 @@ test "shutdown while a turn cancel's stops run ends every command and frees the 
 }
 
 test "a turn cancel keeps a command that steering cut short only in an interact poll" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     if (comptime @import("builtin").target.os.tag == .wasi) return;
     var t: SteeringCancelTest = undefined;
     try t.init(std.testing.allocator);

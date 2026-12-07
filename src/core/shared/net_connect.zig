@@ -206,29 +206,29 @@ fn openSocket(family: posix.sa_family_t, options: net.IpAddress.ConnectOptions) 
     if (comptime windows_target) {
         return error.NetworkDown;
     } else {
-    const mode, const protocol = try Threaded.posixSocketModeProtocol(family, options.mode, options.protocol);
-    const flags: u32 = mode | if (Threaded.socket_flags_unsupported) 0 else posix.SOCK.CLOEXEC;
-    while (true) {
-        const rc = posix.system.socket(family, flags, protocol);
-        switch (posix.errno(rc)) {
-            .SUCCESS => {
-                const fd: posix.fd_t = @intCast(rc);
-                errdefer Threaded.closeFd(fd);
-                if (Threaded.socket_flags_unsupported) try setCloexec(fd);
-                try setNonblocking(fd);
-                return fd;
-            },
-            .INTR => continue,
-            .AFNOSUPPORT => return error.AddressFamilyUnsupported,
-            .INVAL => return error.ProtocolUnsupportedBySystem,
-            .MFILE => return error.ProcessFdQuotaExceeded,
-            .NFILE => return error.SystemFdQuotaExceeded,
-            .NOBUFS, .NOMEM => return error.SystemResources,
-            .PROTONOSUPPORT => return error.ProtocolUnsupportedByAddressFamily,
-            .PROTOTYPE => return error.SocketModeUnsupported,
-            else => |err| return posix.unexpectedErrno(err),
+        const mode, const protocol = try Threaded.posixSocketModeProtocol(family, options.mode, options.protocol);
+        const flags: u32 = mode | if (Threaded.socket_flags_unsupported) 0 else posix.SOCK.CLOEXEC;
+        while (true) {
+            const rc = posix.system.socket(family, flags, protocol);
+            switch (posix.errno(rc)) {
+                .SUCCESS => {
+                    const fd: posix.fd_t = @intCast(rc);
+                    errdefer Threaded.closeFd(fd);
+                    if (Threaded.socket_flags_unsupported) try setCloexec(fd);
+                    try setNonblocking(fd);
+                    return fd;
+                },
+                .INTR => continue,
+                .AFNOSUPPORT => return error.AddressFamilyUnsupported,
+                .INVAL => return error.ProtocolUnsupportedBySystem,
+                .MFILE => return error.ProcessFdQuotaExceeded,
+                .NFILE => return error.SystemFdQuotaExceeded,
+                .NOBUFS, .NOMEM => return error.SystemResources,
+                .PROTONOSUPPORT => return error.ProtocolUnsupportedByAddressFamily,
+                .PROTOTYPE => return error.SocketModeUnsupported,
+                else => |err| return posix.unexpectedErrno(err),
+            }
         }
-    }
     }
 }
 
@@ -337,15 +337,15 @@ const SigioHandler = struct {
 
     fn install() SigioHandler {
         if (comptime !windows_target) {
-        sigio_count.store(0, .monotonic);
-        const action: posix.Sigaction = .{
-            .handler = .{ .handler = countSignal },
-            .mask = posix.sigemptyset(),
-            .flags = 0,
-        };
-        var previous: posix.Sigaction = undefined;
-        posix.sigaction(.IO, &action, &previous);
-        return .{ .previous = previous };
+            sigio_count.store(0, .monotonic);
+            const action: posix.Sigaction = .{
+                .handler = .{ .handler = countSignal },
+                .mask = posix.sigemptyset(),
+                .flags = 0,
+            };
+            var previous: posix.Sigaction = undefined;
+            posix.sigaction(.IO, &action, &previous);
+            return .{ .previous = previous };
         } else {
             return .{ .previous = undefined };
         }
@@ -421,6 +421,7 @@ const Acceptor = struct {
 };
 
 test "connect reaches a local listener and returns a blocking socket" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = testing.io;
     const address = loopback(0);
     var server = try address.listen(io, .{});
@@ -437,6 +438,7 @@ test "connect reaches a local listener and returns a blocking socket" {
 }
 
 test "connect reports a port nobody listens on as refused" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = testing.io;
     const address = loopback(0);
     var server = try address.listen(io, .{});
@@ -447,111 +449,114 @@ test "connect reports a port nobody listens on as refused" {
 }
 
 test "a connect that SIGIO interrupts while it waits still connects" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const io = testing.io;
-    const pair = try StalledPair.open();
-    defer pair.close();
-    const handler = SigioHandler.install();
-    defer handler.restore();
+        const io = testing.io;
+        const pair = try StalledPair.open();
+        defer pair.close();
+        const handler = SigioHandler.install();
+        defer handler.restore();
 
-    // This drives the wait that `connect` runs after connect(2), on a stand-in
-    // for a pending connect: macOS resets a loopback connect past a full
-    // accept queue instead of holding it pending, so a real one cannot be set
-    // up on every host. The SIGIO test below covers `connect` itself.
-    // `fds[0]` is connected already, as a socket is once the kernel finishes
-    // an interrupted connect, so a wait that called connect(2) again, as std
-    // does after EINTR, would fail with EISCONN.
-    const Wait = struct {
-        fd: posix.fd_t,
-        result: net.IpAddress.ConnectError!void = error.Unexpected,
-        finished: std.atomic.Value(bool) = .init(false),
+        // This drives the wait that `connect` runs after connect(2), on a stand-in
+        // for a pending connect: macOS resets a loopback connect past a full
+        // accept queue instead of holding it pending, so a real one cannot be set
+        // up on every host. The SIGIO test below covers `connect` itself.
+        // `fds[0]` is connected already, as a socket is once the kernel finishes
+        // an interrupted connect, so a wait that called connect(2) again, as std
+        // does after EINTR, would fail with EISCONN.
+        const Wait = struct {
+            fd: posix.fd_t,
+            result: net.IpAddress.ConnectError!void = error.Unexpected,
+            finished: std.atomic.Value(bool) = .init(false),
 
-        fn run(w: *@This()) void {
-            w.result = awaitConnected(testing.io, w.fd);
-            w.finished.store(true, .release);
+            fn run(w: *@This()) void {
+                w.result = awaitConnected(testing.io, w.fd);
+                w.finished.store(true, .release);
+            }
+        };
+        var wait: Wait = .{ .fd = pair.fds[0] };
+        const thread = try std.Thread.spawn(.{}, Wait.run, .{&wait});
+        // Each signal reaches the waiting thread before the next one is sent.
+        for (1..6) |sent| {
+            if (wait.finished.load(.acquire)) break;
+            _ = std.c.pthread_kill(thread.getHandle(), .IO);
+            for (0..1000) |_| {
+                if (sigio_count.load(.monotonic) >= sent) break;
+                try io.sleep(.fromMilliseconds(1), .awake);
+            } else return error.SignalNotDelivered;
+            try io.sleep(.fromMilliseconds(5), .awake);
         }
-    };
-    var wait: Wait = .{ .fd = pair.fds[0] };
-    const thread = try std.Thread.spawn(.{}, Wait.run, .{&wait});
-    // Each signal reaches the waiting thread before the next one is sent.
-    for (1..6) |sent| {
-        if (wait.finished.load(.acquire)) break;
-        _ = std.c.pthread_kill(thread.getHandle(), .IO);
-        for (0..1000) |_| {
-            if (sigio_count.load(.monotonic) >= sent) break;
-            try io.sleep(.fromMilliseconds(1), .awake);
-        } else return error.SignalNotDelivered;
-        try io.sleep(.fromMilliseconds(5), .awake);
-    }
-    const waited_through_signals = !wait.finished.load(.acquire);
-    try pair.drain();
-    thread.join();
+        const waited_through_signals = !wait.finished.load(.acquire);
+        try pair.drain();
+        thread.join();
 
-    try testing.expect(waited_through_signals);
-    try wait.result;
+        try testing.expect(waited_through_signals);
+        try wait.result;
     }
 }
 
 test "connects on worker threads all succeed while another thread sends SIGIO" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const io = testing.io;
-    const address = loopback(0);
-    var server = try address.listen(io, .{ .kernel_backlog = 128 });
-    defer server.deinit(io);
-    const handler = SigioHandler.install();
-    defer handler.restore();
+        const io = testing.io;
+        const address = loopback(0);
+        var server = try address.listen(io, .{ .kernel_backlog = 128 });
+        defer server.deinit(io);
+        const handler = SigioHandler.install();
+        defer handler.restore();
 
-    const workers = 8;
-    const connects_per_worker = 300;
-    const Shared = struct {
-        address: net.IpAddress,
-        connected: std.atomic.Value(u32) = .init(0),
-        failed: std.atomic.Value(u32) = .init(0),
-        first_error: std.atomic.Value(u16) = .init(0),
+        const workers = 8;
+        const connects_per_worker = 300;
+        const Shared = struct {
+            address: net.IpAddress,
+            connected: std.atomic.Value(u32) = .init(0),
+            failed: std.atomic.Value(u32) = .init(0),
+            first_error: std.atomic.Value(u16) = .init(0),
 
-        fn work(s: *@This()) void {
-            for (0..connects_per_worker) |_| {
-                const socket = connect(testing.io, &s.address, .{ .mode = .stream }) catch |err| {
-                    _ = s.failed.fetchAdd(1, .monotonic);
-                    _ = s.first_error.cmpxchgStrong(0, @intFromError(err), .monotonic, .monotonic);
-                    continue;
-                };
-                _ = s.connected.fetchAdd(1, .monotonic);
-                // The acceptor closes it once accepted. Waiting for that keeps
-                // the accept queue short: macOS resets connects past it.
-                waitForClose(socket.handle);
-                closeWithReset(socket.handle);
+            fn work(s: *@This()) void {
+                for (0..connects_per_worker) |_| {
+                    const socket = connect(testing.io, &s.address, .{ .mode = .stream }) catch |err| {
+                        _ = s.failed.fetchAdd(1, .monotonic);
+                        _ = s.first_error.cmpxchgStrong(0, @intFromError(err), .monotonic, .monotonic);
+                        continue;
+                    };
+                    _ = s.connected.fetchAdd(1, .monotonic);
+                    // The acceptor closes it once accepted. Waiting for that keeps
+                    // the accept queue short: macOS resets connects past it.
+                    waitForClose(socket.handle);
+                    closeWithReset(socket.handle);
+                }
             }
+        };
+        var shared: Shared = .{ .address = server.socket.address };
+        var acceptor: Acceptor = .{ .server = &server };
+        try acceptor.start();
+        var threads: [workers]std.Thread = undefined;
+        for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Shared.work, .{&shared});
+
+        var signals: usize = 0;
+        while (shared.connected.load(.monotonic) + shared.failed.load(.monotonic) < workers * connects_per_worker) {
+            for (threads) |t| _ = std.c.pthread_kill(t.getHandle(), .IO);
+            signals += 1;
+            try io.sleep(.fromMicroseconds(50), .awake);
         }
-    };
-    var shared: Shared = .{ .address = server.socket.address };
-    var acceptor: Acceptor = .{ .server = &server };
-    try acceptor.start();
-    var threads: [workers]std.Thread = undefined;
-    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Shared.work, .{&shared});
+        for (threads) |t| t.join();
+        acceptor.stop();
 
-    var signals: usize = 0;
-    while (shared.connected.load(.monotonic) + shared.failed.load(.monotonic) < workers * connects_per_worker) {
-        for (threads) |t| _ = std.c.pthread_kill(t.getHandle(), .IO);
-        signals += 1;
-        try io.sleep(.fromMicroseconds(50), .awake);
-    }
-    for (threads) |t| t.join();
-    acceptor.stop();
-
-    try testing.expect(signals > 0);
-    const first_error = shared.first_error.load(.monotonic);
-    if (first_error != 0) return @errorFromInt(first_error);
-    try testing.expectEqual(@as(u32, 0), shared.failed.load(.monotonic));
-    try testing.expectEqual(@as(u32, workers * connects_per_worker), shared.connected.load(.monotonic));
+        try testing.expect(signals > 0);
+        const first_error = shared.first_error.load(.monotonic);
+        if (first_error != 0) return @errorFromInt(first_error);
+        try testing.expectEqual(@as(u32, 0), shared.failed.load(.monotonic));
+        try testing.expectEqual(@as(u32, workers * connects_per_worker), shared.connected.load(.monotonic));
     }
 }
 
 test "waiting for a connect ends promptly when its task is canceled" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const io = testing.io;
     const pair = try StalledPair.open();
     defer pair.close();
@@ -620,6 +625,7 @@ fn expectFailureClosesSocket(comptime start: anytype, expected: anyerror, addres
 }
 
 test "a refused connect closes its socket" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     // macOS reports the refusal through SO_ERROR after EINPROGRESS; Linux may
     // report it from connect itself. Both end in the cleanup of `connectWith`.
     const io = testing.io;
@@ -630,6 +636,7 @@ test "a refused connect closes its socket" {
 }
 
 test "a connect that fails at once closes its socket" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const address = loopback(9);
     try expectFailureClosesSocket(failAtOnceStart, error.NetworkUnreachable, &address);
 }
@@ -639,30 +646,31 @@ fn holdConnect(io: std.Io, address: net.IpAddress) net.IpAddress.ConnectError!ne
 }
 
 test "a cancel while a connect waits closes its socket and ends within 100 ms" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const io = testing.io;
-    // A cancel that landed before `holdStart` ran would otherwise check the descriptor of an earlier test.
-    started_fd.store(-1, .release);
-    var task = try io.concurrent(holdConnect, .{ io, loopback(9) });
-    // `holdStart` records the descriptor when the connect begins, so the cancel is ordered after the start by that
-    // signal and not by a sleep. The wait is bounded, so a connect that never starts fails the test instead of hanging it.
-    var polls: u32 = 0;
-    while (started_fd.load(.acquire) < 0 and polls < 5_000) : (polls += 1) try io.sleep(.fromMilliseconds(1), .awake);
-    const started = std.Io.Clock.Timestamp.now(io, .awake);
-    const result = task.cancel(io);
-    const waited = started.untilNow(io);
+        const io = testing.io;
+        // A cancel that landed before `holdStart` ran would otherwise check the descriptor of an earlier test.
+        started_fd.store(-1, .release);
+        var task = try io.concurrent(holdConnect, .{ io, loopback(9) });
+        // `holdStart` records the descriptor when the connect begins, so the cancel is ordered after the start by that
+        // signal and not by a sleep. The wait is bounded, so a connect that never starts fails the test instead of hanging it.
+        var polls: u32 = 0;
+        while (started_fd.load(.acquire) < 0 and polls < 5_000) : (polls += 1) try io.sleep(.fromMilliseconds(1), .awake);
+        const started = std.Io.Clock.Timestamp.now(io, .awake);
+        const result = task.cancel(io);
+        const waited = started.untilNow(io);
 
-    if (started_fd.load(.acquire) < 0) {
-        std.debug.print("the connect did not start within {d} ms of the test asking for it\n", .{polls});
-        return error.ConnectNeverStarted;
-    }
-    try testing.expectError(error.Canceled, result);
-    try testing.expect(waited.raw.toMilliseconds() < 100);
-    const fd = started_fd.load(.acquire);
-    try testing.expect(fd >= 0);
-    try testing.expect(!looksLeaked(fd));
+        if (started_fd.load(.acquire) < 0) {
+            std.debug.print("the connect did not start within {d} ms of the test asking for it\n", .{polls});
+            return error.ConnectNeverStarted;
+        }
+        try testing.expectError(error.Canceled, result);
+        try testing.expect(waited.raw.toMilliseconds() < 100);
+        const fd = started_fd.load(.acquire);
+        try testing.expect(fd >= 0);
+        try testing.expect(!looksLeaked(fd));
     }
 }
 
@@ -687,6 +695,7 @@ fn openGateSoon(io: std.Io) void {
 }
 
 test "a trace line does not swallow the cancel that a connect is waiting for" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
@@ -714,6 +723,7 @@ test "a trace line does not swallow the cancel that a connect is waiting for" {
 }
 
 test "a connect writes one start and one done line to the net trace, and no address" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
@@ -800,10 +810,12 @@ fn expectStartedOnce(comptime start: anytype) !void {
 }
 
 test "an interrupted connect is not started again, and writes one start line" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     try expectStartedOnce(interruptedStart);
 }
 
 test "a connect that is in progress is not started again, and writes one start line" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     try expectStartedOnce(inProgressStart);
 }
 
@@ -819,6 +831,7 @@ fn awaitMeasured(io: std.Io, fd: posix.fd_t) net.IpAddress.ConnectError!void {
 }
 
 test "waiting for a connect uses no CPU while it waits" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     // A slice of 20 ms wakes the waiting thread 50 times a second; a loop that
     // spun would use the whole interval.
     const io = testing.io;

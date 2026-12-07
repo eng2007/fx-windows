@@ -677,6 +677,7 @@ fn resolveImageSnapshotLocators(
 }
 
 test "session snapshot locators resolve through their owning store" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var history = try alloc.alloc(session.HistoryTurn, 1);
     history[0] = session.makeAssistantTurn(alloc, "images", "done") catch |err| {

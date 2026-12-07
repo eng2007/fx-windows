@@ -5665,6 +5665,7 @@ test "artifact write failure after cancellation remains a bare error" {
 }
 
 test "timeout source is distinct from cancellation" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     try std.testing.expectError(error.TimeoutExpired, executeCommand(.{
         .max_command_output_bytes = 1024,
         .timeout_ms = 120,

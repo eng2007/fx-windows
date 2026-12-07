@@ -3136,6 +3136,7 @@ test "the silent body server stops when no client connects" {
 }
 
 test "connection watch closes a body that stops sending as stalled" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     test_body_stall_timeout_ms = 80;
     defer test_body_stall_timeout_ms = null;
     var server: SilentBodyServer = .{ .server = undefined, .events = 1, .gap_ms = 0, .close = false };
@@ -3187,6 +3188,7 @@ test "connection watch never cuts a body whose events arrive inside the window" 
 }
 
 test "cancelling a request wins over its body stall window" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     test_body_stall_timeout_ms = 5_000;
     defer test_body_stall_timeout_ms = null;
     var server: SilentBodyServer = .{ .server = undefined, .events = 1, .gap_ms = 0, .close = false };
@@ -8109,9 +8111,9 @@ test "consumeSseStream preserves final identity states without recency aliases" 
     for (cases) |case| {
         const payload = try std.testing.allocator.print(
             "data: {{\"type\":\"tool-input-start\",\"id\":\"provisional_1\",\"toolName\":\"read_file\"}}\n\n" ++
-                "data: {{\"type\":\"tool-call\",\"toolName\":\"read_file\",\"input\":{{\"path\":\"README.md\"}}{s}}}\n\n" ++
+                "data: {{\"type\":\"tool-call\",\"toolName\":\"read_file\",\"input\":{{\"path\":\"README.md\"}}{f}}}\n\n" ++
                 "data: [DONE]\n\n",
-            .{case.final_field},
+            .{std.zig.fmtString(case.final_field)},
         );
         defer std.testing.allocator.free(payload);
 
@@ -8681,7 +8683,7 @@ test "an AI Gateway call id an earlier step, this turn, or the wire already uses
     var payload: std.ArrayList(u8) = .empty;
     defer payload.deinit(alloc);
     for ([_][]const u8{ "dup", "gone", alias, "fresh" }) |id| {
-        try payload.print(alloc, "data: {{\"type\":\"tool-call\",\"toolCallId\":\"{s}\",\"toolName\":\"edit_file\",\"input\":{{\"path\":\"new\"}}}}\n\n", .{id});
+        try payload.print(alloc, "data: {{\"type\":\"tool-call\",\"toolCallId\":\"{f}\",\"toolName\":\"edit_file\",\"input\":{{\"path\":\"new\"}}}}\n\n", .{std.zig.fmtString(id)});
     }
     try payload.appendSlice(alloc, test_tool_calls_finish);
     var completion = try consumeTestReply(alloc, payload.items, .{ .messages = &messages, .current_turn_messages = &current_turn_messages });

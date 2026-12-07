@@ -182,7 +182,7 @@ fn readFiles(alloc: Allocator, runtime: *TranscriptRuntime, metrics: *types.Metr
     for (names) |name| {
         const label = try alloc.print("Read {s}", .{name});
         defer alloc.free(label);
-        const arguments_json = try alloc.print("{{\"path\":\"{s}\"}}", .{name});
+        const arguments_json = try alloc.print("{{\"path\":\"{f}\"}}", .{std.zig.fmtString(name)});
         defer alloc.free(arguments_json);
         const entry_id = try runtime.writeCompletedToolStatusReturningEntryId(alloc, metrics, .completed, label, true);
         try runtime.attachHistoricalToolDetail(alloc, entry_id, .{

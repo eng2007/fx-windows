@@ -2706,8 +2706,8 @@ test "a tool's notice follows the rules its step delivered, and the next turn ex
         defer arena_state.deinit();
         const arena = arena_state.allocator();
         const calls = [_]ToolCall{
-            toolCall("call_first", "read_file", try arena.print("{{\"path\":\"{s}\"}}", .{case.first_path})),
-            toolCall("call_second", "read_file", try arena.print("{{\"path\":\"{s}\"}}", .{case.second_path})),
+            toolCall("call_first", "read_file", try arena.print("{{\"path\":\"{f}\"}}", .{std.zig.fmtString(case.first_path)})),
+            toolCall("call_second", "read_file", try arena.print("{{\"path\":\"{f}\"}}", .{std.zig.fmtString(case.second_path)})),
         };
         const completions = [_]FakeCompletion{ .{ .tool_calls = &calls }, .{ .content = "Done" } };
         const notice = "notice from a tool";
@@ -5890,7 +5890,7 @@ test "processQueuedPrompt once permission binds external mutation grants before 
 
     const link_path = try std.Io.Dir.path.join(arena, &.{ workspace, "link" });
     const requested = try std.Io.Dir.path.join(arena, &.{ link_path, "created.txt" });
-    const args = try arena.print("{{\"path\":\"{s}\",\"content\":\"x\"}}", .{requested});
+    const args = try arena.print("{{\"path\":\"{f}\",\"content\":\"x\"}}", .{std.zig.fmtString(requested)});
     const calls = [_]ToolCall{toolCall("call_1", "write_file", args)};
     const completions = [_]FakeCompletion{
         .{ .tool_calls = &calls },
@@ -5956,7 +5956,7 @@ test "processQueuedPrompt always permission retains external mutation session gr
 
     const link_path = try std.Io.Dir.path.join(arena, &.{ workspace, "link" });
     const requested = try std.Io.Dir.path.join(arena, &.{ link_path, "created.txt" });
-    const args = try arena.print("{{\"path\":\"{s}\",\"content\":\"x\"}}", .{requested});
+    const args = try arena.print("{{\"path\":\"{f}\",\"content\":\"x\"}}", .{std.zig.fmtString(requested)});
     const calls = [_]ToolCall{toolCall("call_1", "write_file", args)};
     const completions = [_]FakeCompletion{
         .{ .tool_calls = &calls },

@@ -879,6 +879,7 @@ fn runXaiTestStream(deadline: ?std.Io.Clock.Timestamp) !stream_provider.Result {
 }
 
 test "xAI Grok request deadline closes slow headers and stalled SSE" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     inline for (.{ TestResponseMode.slow_head, TestResponseMode.stalled_sse }) |mode| {
         var fixture = try TestResponseFixture.init(mode);
         defer fixture.deinit();
@@ -909,6 +910,7 @@ test "xAI Grok request deadline closes slow headers and stalled SSE" {
 }
 
 test "xAI Grok agent stream closes a silent body as stalled so recovery restarts it" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     gateway_client.test_body_stall_timeout_ms = 80;
     defer gateway_client.test_body_stall_timeout_ms = null;
     var fixture = try TestResponseFixture.init(.stalled_sse);

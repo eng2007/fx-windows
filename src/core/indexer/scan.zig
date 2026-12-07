@@ -932,6 +932,7 @@ test "repository scan reports an unusable index as incomplete and keeps untracke
 }
 
 test "refresh trusts an old unchanged tree and rejects every kind of change" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

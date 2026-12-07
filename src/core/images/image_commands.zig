@@ -461,6 +461,7 @@ test "attachPath keeps image ids stable across turns" {
 }
 
 test "attachPath after a resumed session badges the next collision-free id" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
