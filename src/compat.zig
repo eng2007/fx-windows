@@ -434,7 +434,11 @@ pub fn tcsetattr(fd: fd_t, action: TcAction, termios_state: Termios) !void {
         }
         return;
     } else {
-        try std.posix.tcsetattr(fd, action, termios_state);
+        const posix_action: std.posix.TCSA = switch (action) {
+            .NOW => .NOW,
+            .FLUSH => .FLUSH,
+        };
+        try std.posix.tcsetattr(fd, posix_action, termios_state);
     }
 }
 
@@ -495,7 +499,7 @@ pub fn queryLayout(fd: fd_t, _: u32) !Layout {
         };
     } else {
         var ws: std.posix.winsize = std.mem.zeroes(std.posix.winsize);
-        const rc = std.c.ioctl(fd, std.T.TIOCGWINSZ, &ws);
+        const rc = std.c.ioctl(fd, std.c.T.IOCGWINSZ, &ws);
         if (rc < 0) return error.NotATerminal;
         return .{
             .rows = ws.row,
@@ -980,7 +984,7 @@ pub fn pollFds(fds: []SocketPollFd, timeout_ms: i32) !usize {
         for (fds, 0..) |f, i| {
             pfds[i] = .{ .fd = f.fd, .events = f.events, .revents = 0 };
         }
-        const rc = std.posix.poll(&pfds, @intCast(fds.len), timeout_ms) catch |err| switch (err) {
+        const rc = std.posix.poll(pfds[0..fds.len], timeout_ms) catch |err| switch (err) {
             error.NetworkDown => return error.NetworkDown,
             error.SystemResources => return error.SystemResources,
             error.Unexpected => return error.Unexpected,

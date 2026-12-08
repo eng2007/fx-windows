@@ -241,8 +241,10 @@ pub const Store = struct {
         }
         const stat = try self.durable_home.?.dir.stat(io_mod.getIo());
         if (stat.kind != .directory) return error.DurablePathUnsafe;
-        if (comptime !compat.is_windows and compat.dirPermissionsToMode(stat.permissions) & 0o777 != 0o700) {
-            return error.PrivateStatePermissionsUnsupported;
+        if (comptime !compat.is_windows) {
+            if (compat.dirPermissionsToMode(stat.permissions) & 0o777 != 0o700) {
+                return error.PrivateStatePermissionsUnsupported;
+            }
         }
     }
 
@@ -299,8 +301,10 @@ pub const Store = struct {
             }
         }
         const verified = if (writable) try file.stat(zio) else initial;
-        if (comptime !compat.is_windows and compat.filePermissionsToMode(verified.permissions) & 0o777 != 0o600) {
-            return error.PrivateStatePermissionsUnsupported;
+        if (comptime !compat.is_windows) {
+            if (compat.filePermissionsToMode(verified.permissions) & 0o777 != 0o600) {
+                return error.PrivateStatePermissionsUnsupported;
+            }
         }
         if (created) {
             if (self.fail_history_parent_sync) {

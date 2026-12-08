@@ -686,15 +686,17 @@ fn advanceForegroundTargetTermination(
         .none => {},
         .begin_graceful => {
             termination_started_ms.* = now_ms;
-            const count = descendants.signalOutsideProcessGroup(
-                std.posix.SIG.TERM,
-                compat.getpid(),
-            );
-            debug_trace.logf(
-                "core",
-                "captured command termination reached tracked descendants count={d}",
-                .{count},
-            );
+            if (comptime builtin.target.os.tag != .windows) {
+                const count = descendants.signalOutsideProcessGroup(
+                    std.posix.SIG.TERM,
+                    std.c.getpid(),
+                );
+                debug_trace.logf(
+                    "core",
+                    "captured command termination reached tracked descendants count={d}",
+                    .{count},
+                );
+            }
         },
         .force => {
             if (termination_started_ms.* == null) termination_started_ms.* = now_ms;
