@@ -6,7 +6,7 @@ const builtin = @import("builtin");
 /// `fromMode`, so the value is unused there.
 pub fn fromMode(mode: u32) std.Io.File.Permissions {
     if (comptime builtin.os.tag == .windows) {
-        return @enumFromInt(0);
+        return @fromBackingInt(@intCast(0));
     } else {
         return std.Io.File.Permissions.fromMode(mode);
     }

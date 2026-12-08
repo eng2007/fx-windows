@@ -267,18 +267,18 @@ test "publish reports a gh that a signal ended as a failure" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const stdout = try std.testing.allocator.dupe(u8, "https://github.com/o/r/pull/1\n");
-    const stderr = try std.testing.allocator.dupe(u8, "");
+        const stdout = try std.testing.allocator.dupe(u8, "https://github.com/o/r/pull/1\n");
+        const stderr = try std.testing.allocator.dupe(u8, "");
 
-    const result = try publishResultFromProcess(std.testing.allocator, .{
-        .term = .{ .signal = .KILL },
-        .stdout = stdout,
-        .stderr = stderr,
-    });
-    defer result.deinit(std.testing.allocator);
+        const result = try publishResultFromProcess(std.testing.allocator, .{
+            .term = .{ .signal = .KILL },
+            .stdout = stdout,
+            .stderr = stderr,
+        });
+        defer result.deinit(std.testing.allocator);
 
-    try std.testing.expect(!result.ok);
-    try std.testing.expectEqualStrings("gh command failed", result.text);
+        try std.testing.expect(!result.ok);
+        try std.testing.expectEqualStrings("gh command failed", result.text);
     }
 }
 

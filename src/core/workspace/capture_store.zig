@@ -4870,22 +4870,22 @@ test "capture store: a user's index that is a pipe is rebuilt from HEAD, never o
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    if (!builtin.link_libc) return error.SkipZigTest;
-    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena_state.deinit();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const repos = try TestRepos.init(arena_state.allocator(), tmp.dir);
-    defer repos.deinit();
-    try repos.makeShapes("repo");
-    const repo = try repos.repository("repo");
-    const index = try std.Io.Dir.path.join(repos.arena, &.{ repo.git_dir, "index" });
-    try replaceWithFifo(repos, index);
-    const outcome, const took_ms = try captureBesideFifo(repos, repo, index);
-    // The user's git blocks on the pipe until the deadline stops it; fx
-    // itself never opened it.
-    try testing.expect(took_ms < fifo_guard_ms);
-    try testing.expectEqual(@as(?IndexStart, .rebuilt), outcome.index);
+        if (!builtin.link_libc) return error.SkipZigTest;
+        var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena_state.deinit();
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const repos = try TestRepos.init(arena_state.allocator(), tmp.dir);
+        defer repos.deinit();
+        try repos.makeShapes("repo");
+        const repo = try repos.repository("repo");
+        const index = try std.Io.Dir.path.join(repos.arena, &.{ repo.git_dir, "index" });
+        try replaceWithFifo(repos, index);
+        const outcome, const took_ms = try captureBesideFifo(repos, repo, index);
+        // The user's git blocks on the pipe until the deadline stops it; fx
+        // itself never opened it.
+        try testing.expect(took_ms < fifo_guard_ms);
+        try testing.expectEqual(@as(?IndexStart, .rebuilt), outcome.index);
     }
 }
 
@@ -4893,22 +4893,22 @@ test "capture store: a linked worktree's gitdir record that is a pipe is never o
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    if (!builtin.link_libc) return error.SkipZigTest;
-    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena_state.deinit();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const repos = try TestRepos.init(arena_state.allocator(), tmp.dir);
-    defer repos.deinit();
-    try repos.makeShapes("repo");
-    _ = try repos.gitIn("repo", &.{ "worktree", "add", "-q", "-b", "wt", try repos.path("linked") });
-    const linked = try repos.repository("linked");
-    const gitdir = try std.Io.Dir.path.join(repos.arena, &.{ linked.git_dir, "gitdir" });
-    try replaceWithFifo(repos, gitdir);
-    const outcome, const took_ms = try captureBesideFifo(repos, linked, gitdir);
-    try testing.expect(took_ms < fifo_guard_ms);
-    try expectNotStored(outcome);
-    try testing.expectEqual(policy.Reason.foreign_git_dir, outcome.reason.?);
+        if (!builtin.link_libc) return error.SkipZigTest;
+        var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena_state.deinit();
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const repos = try TestRepos.init(arena_state.allocator(), tmp.dir);
+        defer repos.deinit();
+        try repos.makeShapes("repo");
+        _ = try repos.gitIn("repo", &.{ "worktree", "add", "-q", "-b", "wt", try repos.path("linked") });
+        const linked = try repos.repository("linked");
+        const gitdir = try std.Io.Dir.path.join(repos.arena, &.{ linked.git_dir, "gitdir" });
+        try replaceWithFifo(repos, gitdir);
+        const outcome, const took_ms = try captureBesideFifo(repos, linked, gitdir);
+        try testing.expect(took_ms < fifo_guard_ms);
+        try expectNotStored(outcome);
+        try testing.expectEqual(policy.Reason.foreign_git_dir, outcome.reason.?);
     }
 }
 

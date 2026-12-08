@@ -1471,7 +1471,8 @@ test "credential source presence reads metadata without parsing session secrets"
             host.SecretStorePresence.present,
             sourcePresence(host.unavailable_secret_store, case.source),
         );
-        try compat.setFilePermissions(file, 
+        try compat.setFilePermissions(
+            file,
             io_mod.getIo(),
             compat.filePermissionsFromMode(0o644),
         );
@@ -1578,7 +1579,8 @@ const FxLoginRefreshProbe = struct {
                 if (self.auth_path_to_make_read_only) |auth_path| {
                     var file = try std.Io.Dir.openFileAbsolute(io_mod.getIo(), auth_path, .{ .mode = .read_write });
                     defer file.close(io_mod.getIo());
-                    try compat.setFilePermissions(file, 
+                    try compat.setFilePermissions(
+                        file,
                         io_mod.getIo(),
                         compat.filePermissionsFromMode(0o400),
                     );

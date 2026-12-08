@@ -536,17 +536,17 @@ test "folders are 0700 and files are 0600" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    var tmp = testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    const s: Storage = .{ .io = testing.io };
-    const root = testRoot(&tmp);
-    const sub = try s.ensureDir(root, "session");
-    defer s.closeDir(sub);
-    const file = try s.createFile(sub, "log.jsonl");
-    s.closeFile(file);
-    try testing.expectEqual(@as(std.posix.mode_t, folder_mode), (try s.stat(root, "session")).mode);
-    try testing.expectEqual(@as(std.posix.mode_t, file_mode), (try s.stat(sub, "log.jsonl")).mode);
-    try testing.expectEqual(Kind.directory, (try s.stat(root, "session")).kind);
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        const s: Storage = .{ .io = testing.io };
+        const root = testRoot(&tmp);
+        const sub = try s.ensureDir(root, "session");
+        defer s.closeDir(sub);
+        const file = try s.createFile(sub, "log.jsonl");
+        s.closeFile(file);
+        try testing.expectEqual(@as(std.posix.mode_t, folder_mode), (try s.stat(root, "session")).mode);
+        try testing.expectEqual(@as(std.posix.mode_t, file_mode), (try s.stat(sub, "log.jsonl")).mode);
+        try testing.expectEqual(Kind.directory, (try s.stat(root, "session")).kind);
     }
 }
 
@@ -554,21 +554,21 @@ test "a read-only file is written through its own handle and opens read-only onl
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    var tmp = testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    const s: Storage = .{ .io = testing.io };
-    const root = testRoot(&tmp);
-    const file = try s.createReadOnlyFile(root, "blob");
-    try s.writeAt(file, "body", 0);
-    try s.sync(file);
-    s.closeFile(file);
-    try testing.expectEqual(@as(std.posix.mode_t, blob_mode), (try s.stat(root, "blob")).mode);
-    try testing.expectError(error.Refused, s.openFile(root, "blob", .read_write));
-    const again = try s.openFile(root, "blob", .read_only);
-    defer s.closeFile(again);
-    var buffer: [4]u8 = undefined;
-    try testing.expectEqual(@as(usize, 4), try s.readAt(again, &buffer, 0));
-    try testing.expectEqualStrings("body", &buffer);
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        const s: Storage = .{ .io = testing.io };
+        const root = testRoot(&tmp);
+        const file = try s.createReadOnlyFile(root, "blob");
+        try s.writeAt(file, "body", 0);
+        try s.sync(file);
+        s.closeFile(file);
+        try testing.expectEqual(@as(std.posix.mode_t, blob_mode), (try s.stat(root, "blob")).mode);
+        try testing.expectError(error.Refused, s.openFile(root, "blob", .read_write));
+        const again = try s.openFile(root, "blob", .read_only);
+        defer s.closeFile(again);
+        var buffer: [4]u8 = undefined;
+        try testing.expectEqual(@as(usize, 4), try s.readAt(again, &buffer, 0));
+        try testing.expectEqualStrings("body", &buffer);
     }
 }
 
@@ -576,32 +576,32 @@ test "openRoot creates the root 0700 and refuses a symlinked root" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    var tmp = testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    const io = testing.io;
-    const s: Storage = .{ .io = io };
-    const base = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
-    defer testing.allocator.free(base);
-    // Like `~/.fx/sessions/v2` where neither parent exists yet: all three
-    // folders are created private.
-    const root_path = try std.Io.Dir.path.join(testing.allocator, &.{ base, "a", "sessions", "v2" });
-    defer testing.allocator.free(root_path);
-    const root = try s.openRoot(root_path);
-    s.closeDir(root);
-    const top: Dir = .{ .handle = tmp.dir };
-    try testing.expectEqual(@as(std.posix.mode_t, folder_mode), (try s.stat(top, "a")).mode);
-    var a = try tmp.dir.openDir(io, "a", .{});
-    defer a.close(io);
-    try testing.expectEqual(@as(std.posix.mode_t, folder_mode), (try s.stat(.{ .handle = a }, "sessions")).mode);
-    var parent = try a.openDir(io, "sessions", .{});
-    defer parent.close(io);
-    try testing.expectEqual(@as(std.posix.mode_t, folder_mode), (try s.stat(.{ .handle = parent }, "v2")).mode);
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        const io = testing.io;
+        const s: Storage = .{ .io = io };
+        const base = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+        defer testing.allocator.free(base);
+        // Like `~/.fx/sessions/v2` where neither parent exists yet: all three
+        // folders are created private.
+        const root_path = try std.Io.Dir.path.join(testing.allocator, &.{ base, "a", "sessions", "v2" });
+        defer testing.allocator.free(root_path);
+        const root = try s.openRoot(root_path);
+        s.closeDir(root);
+        const top: Dir = .{ .handle = tmp.dir };
+        try testing.expectEqual(@as(std.posix.mode_t, folder_mode), (try s.stat(top, "a")).mode);
+        var a = try tmp.dir.openDir(io, "a", .{});
+        defer a.close(io);
+        try testing.expectEqual(@as(std.posix.mode_t, folder_mode), (try s.stat(.{ .handle = a }, "sessions")).mode);
+        var parent = try a.openDir(io, "sessions", .{});
+        defer parent.close(io);
+        try testing.expectEqual(@as(std.posix.mode_t, folder_mode), (try s.stat(.{ .handle = parent }, "v2")).mode);
 
-    try tmp.dir.createDir(io, "real", .default_dir);
-    try tmp.dir.symLink(io, "real", "linked", .{ .is_directory = true });
-    const linked_path = try std.Io.Dir.path.join(testing.allocator, &.{ base, "linked" });
-    defer testing.allocator.free(linked_path);
-    try testing.expectError(error.Refused, s.openRoot(linked_path));
+        try tmp.dir.createDir(io, "real", .default_dir);
+        try tmp.dir.symLink(io, "real", "linked", .{ .is_directory = true });
+        const linked_path = try std.Io.Dir.path.join(testing.allocator, &.{ base, "linked" });
+        defer testing.allocator.free(linked_path);
+        try testing.expectError(error.Refused, s.openRoot(linked_path));
     }
 }
 
@@ -609,25 +609,25 @@ test "symlinks under the root are refused" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    var tmp = testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    const io = testing.io;
-    const s: Storage = .{ .io = io };
-    const root = testRoot(&tmp);
-    try tmp.dir.createDir(io, "elsewhere", .default_dir);
-    try tmp.dir.writeFile(io, .{ .sub_path = "secret", .data = "keep" });
-    try tmp.dir.symLink(io, "elsewhere", "dir_link", .{ .is_directory = true });
-    try tmp.dir.symLink(io, "secret", "file_link", .{});
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        const io = testing.io;
+        const s: Storage = .{ .io = io };
+        const root = testRoot(&tmp);
+        try tmp.dir.createDir(io, "elsewhere", .default_dir);
+        try tmp.dir.writeFile(io, .{ .sub_path = "secret", .data = "keep" });
+        try tmp.dir.symLink(io, "elsewhere", "dir_link", .{ .is_directory = true });
+        try tmp.dir.symLink(io, "secret", "file_link", .{});
 
-    try testing.expectError(error.Refused, s.openDir(root, "dir_link"));
-    try testing.expectError(error.Refused, s.openFile(root, "file_link", .read_write));
-    // Exclusive create never writes through a symlink.
-    try testing.expectError(error.AlreadyExists, s.createFile(root, "file_link"));
-    const kept = try tmp.dir.readFileAlloc(io, "secret", testing.allocator, .limited(16));
-    defer testing.allocator.free(kept);
-    try testing.expectEqualStrings("keep", kept);
-    // A folder where a file is expected is refused too.
-    try testing.expectError(error.Refused, s.openFile(root, "elsewhere", .read_only));
+        try testing.expectError(error.Refused, s.openDir(root, "dir_link"));
+        try testing.expectError(error.Refused, s.openFile(root, "file_link", .read_write));
+        // Exclusive create never writes through a symlink.
+        try testing.expectError(error.AlreadyExists, s.createFile(root, "file_link"));
+        const kept = try tmp.dir.readFileAlloc(io, "secret", testing.allocator, .limited(16));
+        defer testing.allocator.free(kept);
+        try testing.expectEqualStrings("keep", kept);
+        // A folder where a file is expected is refused too.
+        try testing.expectError(error.Refused, s.openFile(root, "elsewhere", .read_only));
     }
 }
 

@@ -3055,50 +3055,50 @@ const session_tests = struct {
     }
 
     test "a failed write or sync reports its OS cause, and every later call reports it too (D40)" {
-    if (comptime @import("builtin").os.tag == .windows) {
-        return error.SkipZigTest;
-    } else {
-        if (!hooks) return error.SkipZigTest;
-        var t: TestEnv = undefined;
-        t.init(.{});
-        defer t.deinit();
+        if (comptime @import("builtin").os.tag == .windows) {
+            return error.SkipZigTest;
+        } else {
+            if (!hooks) return error.SkipZigTest;
+            var t: TestEnv = undefined;
+            t.init(.{});
+            defer t.deinit();
 
-        // A full disk on a log write (D29).
-        const s = try newRoot(&t);
-        _ = try s.append(&.{ .turn_started, item, .turn_committed });
-        const id = try gpa.dupe(u8, s.id());
-        defer gpa.free(id);
-        t.fault.fail_error = error.NoSpace;
-        t.fault.next_write = .{ .keep = 0, .then = .fail };
-        try testing.expectError(error.NoSpaceLeft, s.append(&.{.turn_started}));
-        // Durability is unknown after a failed write, so nothing more is
-        // written; later calls still name the cause (D40).
-        try testing.expectError(error.NoSpaceLeft, s.append(&.{.turn_started}));
-        try testing.expectError(error.NoSpaceLeft, s.putBlob("after the full disk"));
-        try closeAndDestroy(s);
-        try expectKinds(&t, id, &.{ .session_created, .turn_started, .item, .turn_committed });
+            // A full disk on a log write (D29).
+            const s = try newRoot(&t);
+            _ = try s.append(&.{ .turn_started, item, .turn_committed });
+            const id = try gpa.dupe(u8, s.id());
+            defer gpa.free(id);
+            t.fault.fail_error = error.NoSpace;
+            t.fault.next_write = .{ .keep = 0, .then = .fail };
+            try testing.expectError(error.NoSpaceLeft, s.append(&.{.turn_started}));
+            // Durability is unknown after a failed write, so nothing more is
+            // written; later calls still name the cause (D40).
+            try testing.expectError(error.NoSpaceLeft, s.append(&.{.turn_started}));
+            try testing.expectError(error.NoSpaceLeft, s.putBlob("after the full disk"));
+            try closeAndDestroy(s);
+            try expectKinds(&t, id, &.{ .session_created, .turn_started, .item, .turn_committed });
 
-        // A read-only file system on the sync that ends a turn.
-        const r = try resumeRoot(&t, id);
-        _ = try r.append(&.{ .turn_started, item });
-        t.fault.fail_error = error.ReadOnly;
-        t.fault.fail_next_sync = true;
-        try testing.expectError(error.ReadOnlyFileSystem, r.append(&.{.turn_committed}));
-        try testing.expectError(error.ReadOnlyFileSystem, r.append(&.{.turn_started}));
-        try closeAndDestroy(r);
-        // The close does not sync again: the failed sync's bytes stay unknown.
-        try testing.expectEqual(@as(usize, 1), t.fault.closed_unsynced);
-        t.fault.closed_unsynced = 0;
+            // A read-only file system on the sync that ends a turn.
+            const r = try resumeRoot(&t, id);
+            _ = try r.append(&.{ .turn_started, item });
+            t.fault.fail_error = error.ReadOnly;
+            t.fault.fail_next_sync = true;
+            try testing.expectError(error.ReadOnlyFileSystem, r.append(&.{.turn_committed}));
+            try testing.expectError(error.ReadOnlyFileSystem, r.append(&.{.turn_started}));
+            try closeAndDestroy(r);
+            // The close does not sync again: the failed sync's bytes stay unknown.
+            try testing.expectEqual(@as(usize, 1), t.fault.closed_unsynced);
+            t.fault.closed_unsynced = 0;
 
-        // A permission denial on the first turn, before the session exists.
-        const n = try newRoot(&t);
-        t.fault.fail_error = error.Refused;
-        t.fault.next_write = .{ .keep = 0, .then = .fail };
-        try testing.expectError(error.AccessDenied, n.append(&.{ .turn_started, item }));
-        try testing.expectError(error.AccessDenied, n.append(&.{.turn_started}));
-        try closeAndDestroy(n);
+            // A permission denial on the first turn, before the session exists.
+            const n = try newRoot(&t);
+            t.fault.fail_error = error.Refused;
+            t.fault.next_write = .{ .keep = 0, .then = .fail };
+            try testing.expectError(error.AccessDenied, n.append(&.{ .turn_started, item }));
+            try testing.expectError(error.AccessDenied, n.append(&.{.turn_started}));
+            try closeAndDestroy(n);
         }
-}
+    }
 
     // ---------------------------------------------------------------------------
     // Blobs, fork, children, delete (plan checkpoint 4)
@@ -4217,12 +4217,12 @@ const session_model_tests = struct {
     }
 
     test "Lifecycle trace: planted bug, rename before the log sync" {
-    if (comptime @import("builtin").os.tag == .windows) {
-        return error.SkipZigTest;
-    } else {
-        try runLifecycleTrace("planted-rename_before_fsync", .rename_before_fsync, false);
+        if (comptime @import("builtin").os.tag == .windows) {
+            return error.SkipZigTest;
+        } else {
+            try runLifecycleTrace("planted-rename_before_fsync", .rename_before_fsync, false);
         }
-}
+    }
 
     // ---------------------------------------------------------------------------
     // ResumeSnapshot
@@ -4564,12 +4564,12 @@ const session_model_tests = struct {
     }
 
     test "WriterLock trace: planted bug, resume skips the flock" {
-    if (comptime @import("builtin").os.tag == .windows) {
-        return error.SkipZigTest;
-    } else {
-        try runLockTrace("planted-skip_flock", .skip_flock);
+        if (comptime @import("builtin").os.tag == .windows) {
+            return error.SkipZigTest;
+        } else {
+            try runLockTrace("planted-skip_flock", .skip_flock);
         }
-}
+    }
 
     // ---------------------------------------------------------------------------
     // Fork

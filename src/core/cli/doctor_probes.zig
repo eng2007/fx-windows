@@ -208,33 +208,33 @@ pub const ProcessProbe = struct {
             self.done.store(true, .release);
             return;
         } else {
-        // Before the first child exists, so a signal never ends doctor while
-        // a child it started is left running.
-        installStopHandler();
-        debug_trace.logf("doctor", "starting check {s}", .{self.name});
-        const io = io_mod.getIo();
-        self.started_at = io_mod.milliTimestamp();
-        self.child = std.process.spawn(io, .{
-            .argv = self.argv,
-            .environ_map = environ_map,
-            .stdin = .ignore,
-            .stdout = if (self.status != null) .pipe else .ignore,
-            .stderr = .ignore,
-            .pgid = if (comptime builtin.os.tag == .windows) null else 0,
-        }) catch |err| {
-            self.spawn_error = err;
-            self.done.store(true, .release);
-            return;
-        };
-        self.pid = self.child.id;
-        waiters.concurrent(io, waitForExit, .{self}) catch |err| {
-            // Nothing would read or reap it, so it stops now.
-            debug_trace.logf("doctor", "check {s} has no task to wait for it err={s}; killing it with what it started", .{ self.name, @errorName(err) });
-            stopTrees(&.{self});
-            self.child.kill(io);
-            self.spawn_error = err;
-            self.done.store(true, .release);
-        };
+            // Before the first child exists, so a signal never ends doctor while
+            // a child it started is left running.
+            installStopHandler();
+            debug_trace.logf("doctor", "starting check {s}", .{self.name});
+            const io = io_mod.getIo();
+            self.started_at = io_mod.milliTimestamp();
+            self.child = std.process.spawn(io, .{
+                .argv = self.argv,
+                .environ_map = environ_map,
+                .stdin = .ignore,
+                .stdout = if (self.status != null) .pipe else .ignore,
+                .stderr = .ignore,
+                .pgid = if (comptime builtin.os.tag == .windows) null else 0,
+            }) catch |err| {
+                self.spawn_error = err;
+                self.done.store(true, .release);
+                return;
+            };
+            self.pid = self.child.id;
+            waiters.concurrent(io, waitForExit, .{self}) catch |err| {
+                // Nothing would read or reap it, so it stops now.
+                debug_trace.logf("doctor", "check {s} has no task to wait for it err={s}; killing it with what it started", .{ self.name, @errorName(err) });
+                stopTrees(&.{self});
+                self.child.kill(io);
+                self.spawn_error = err;
+                self.done.store(true, .release);
+            };
         }
     }
 
@@ -1394,43 +1394,43 @@ test "a queued check needs a share of the limit left to start, and one too late 
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    try std.testing.expectEqual(@as(i64, 1_000), checkShareMs(5_000));
-    try std.testing.expectEqual(@as(i64, 300), checkShareMs(1_200));
-    try std.testing.expectEqual(@as(i64, 0), checkShareMs(1));
-    const alloc = std.heap.c_allocator;
-    var waiters: std.Io.Group = .init;
-    var processes: std.ArrayList(*ProcessProbe) = .empty;
-    for ([_][]const u8{ "first", "second" }) |name| try processes.append(alloc, try ProcessProbe.create(alloc, name, &.{ "/bin/sh", "-c", "sleep 30" }, null));
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try startTraceForTest(alloc, tmp);
-    defer debug_trace.resetForTest();
-    // The deadline is still ahead, but the last moment to start has passed.
-    const now = io_mod.milliTimestamp();
-    var servers: ServerChecks = .{ .probes = processes.items, .cap = 4, .last_start = now - 1 };
-    servers.startMore(&waiters, now + 60_000);
-    try std.testing.expectEqual(processes.items.len, servers.next);
-    for (processes.items) |p| {
-        try std.testing.expect(p.not_started and p.start_cutoff and p.done.load(.acquire));
-        try std.testing.expectEqual(@as(std.posix.pid_t, 0), p.pid);
-    }
-    // With nothing left to wait for, the wait ends at once.
-    try std.testing.expect(wait(now + 60_000, null, processes.items, &waiters, &servers) == null);
-    try std.testing.expect(io_mod.milliTimestamp() - now < 1_000);
-    const trace = try readTraceForTest(alloc, tmp);
-    var checks: std.ArrayList(Check) = .empty;
-    defer freeChecks(std.testing.allocator, &checks);
-    var results: std.ArrayList(ServerResult) = .empty;
-    defer results.deinit(std.testing.allocator);
-    try serverChildChecks(&checks, &results, std.testing.allocator, processes.items, 60_000);
-    for (processes.items, checks.items) |p, check| {
-        const line = try alloc.print("check {s} was never started, since too little of doctor's limit was left to start it; dropping it", .{p.name});
-        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, trace, line));
-        const detail = try alloc.print("{s} was not checked: too little of doctor's 60 s limit was left to start it", .{p.name});
-        try std.testing.expectEqualStrings(detail, check.detail);
-        const fix = try alloc.print("fx mcp show {s}", .{p.name});
-        try std.testing.expectEqualStrings(fix, check.fix.?);
-    }
+        try std.testing.expectEqual(@as(i64, 1_000), checkShareMs(5_000));
+        try std.testing.expectEqual(@as(i64, 300), checkShareMs(1_200));
+        try std.testing.expectEqual(@as(i64, 0), checkShareMs(1));
+        const alloc = std.heap.c_allocator;
+        var waiters: std.Io.Group = .init;
+        var processes: std.ArrayList(*ProcessProbe) = .empty;
+        for ([_][]const u8{ "first", "second" }) |name| try processes.append(alloc, try ProcessProbe.create(alloc, name, &.{ "/bin/sh", "-c", "sleep 30" }, null));
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try startTraceForTest(alloc, tmp);
+        defer debug_trace.resetForTest();
+        // The deadline is still ahead, but the last moment to start has passed.
+        const now = io_mod.milliTimestamp();
+        var servers: ServerChecks = .{ .probes = processes.items, .cap = 4, .last_start = now - 1 };
+        servers.startMore(&waiters, now + 60_000);
+        try std.testing.expectEqual(processes.items.len, servers.next);
+        for (processes.items) |p| {
+            try std.testing.expect(p.not_started and p.start_cutoff and p.done.load(.acquire));
+            try std.testing.expectEqual(@as(std.posix.pid_t, 0), p.pid);
+        }
+        // With nothing left to wait for, the wait ends at once.
+        try std.testing.expect(wait(now + 60_000, null, processes.items, &waiters, &servers) == null);
+        try std.testing.expect(io_mod.milliTimestamp() - now < 1_000);
+        const trace = try readTraceForTest(alloc, tmp);
+        var checks: std.ArrayList(Check) = .empty;
+        defer freeChecks(std.testing.allocator, &checks);
+        var results: std.ArrayList(ServerResult) = .empty;
+        defer results.deinit(std.testing.allocator);
+        try serverChildChecks(&checks, &results, std.testing.allocator, processes.items, 60_000);
+        for (processes.items, checks.items) |p, check| {
+            const line = try alloc.print("check {s} was never started, since too little of doctor's limit was left to start it; dropping it", .{p.name});
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, trace, line));
+            const detail = try alloc.print("{s} was not checked: too little of doctor's 60 s limit was left to start it", .{p.name});
+            try std.testing.expectEqualStrings(detail, check.detail);
+            const fix = try alloc.print("fx mcp show {s}", .{p.name});
+            try std.testing.expectEqualStrings(fix, check.fix.?);
+        }
     }
 }
 

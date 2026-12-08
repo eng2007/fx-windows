@@ -1452,70 +1452,70 @@ test "in-process registry starts writes to and stops a real terminal" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    var fixture: LiveTerminalFixture = undefined;
-    try fixture.init();
-    defer fixture.deinit();
-    const alloc = std.testing.allocator;
+        var fixture: LiveTerminalFixture = undefined;
+        try fixture.init();
+        defer fixture.deinit();
+        const alloc = std.testing.allocator;
 
-    const session_id = try fixture.start(
-        "printf 'READY\\n'; IFS= read -r line; printf 'GOT:%s\\n' \"$line\"",
-    );
-    defer alloc.free(session_id);
-    try std.testing.expect(fixture.runtime.backend != null);
+        const session_id = try fixture.start(
+            "printf 'READY\\n'; IFS= read -r line; printf 'GOT:%s\\n' \"$line\"",
+        );
+        defer alloc.free(session_id);
+        try std.testing.expect(fixture.runtime.backend != null);
 
-    try fixture.write(session_id, .acquire, null);
-    try fixture.write(session_id, .use, .{ .text = "hello\n" });
-    try fixture.write(session_id, .release, null);
-    try std.testing.expectEqual(
-        contracts.ReturnOutcome{ .exited = 0 },
-        try fixture.waitForExit(session_id),
-    );
+        try fixture.write(session_id, .acquire, null);
+        try fixture.write(session_id, .use, .{ .text = "hello\n" });
+        try fixture.write(session_id, .release, null);
+        try std.testing.expectEqual(
+            contracts.ReturnOutcome{ .exited = 0 },
+            try fixture.waitForExit(session_id),
+        );
 
-    var read = try fixture.run(.{ .read = .{
-        .session_id = session_id,
-        .cursor = .{ .segment = 1, .offset = 0 },
-        .authority = fixture.claim(),
-    } });
-    defer read.deinit(alloc);
-    const output = switch (read.view()) {
-        .success => |success| switch (success) {
-            .read => |value| value.output,
-            else => return error.TestUnexpectedResult,
-        },
-        .failure => return error.TestUnexpectedResult,
-    };
-    try std.testing.expect(std.mem.find(u8, output, "GOT:hello") != null);
+        var read = try fixture.run(.{ .read = .{
+            .session_id = session_id,
+            .cursor = .{ .segment = 1, .offset = 0 },
+            .authority = fixture.claim(),
+        } });
+        defer read.deinit(alloc);
+        const output = switch (read.view()) {
+            .success => |success| switch (success) {
+                .read => |value| value.output,
+                else => return error.TestUnexpectedResult,
+            },
+            .failure => return error.TestUnexpectedResult,
+        };
+        try std.testing.expect(std.mem.find(u8, output, "GOT:hello") != null);
 
-    // A second terminal is stopped by signal and close, as shell.stop does.
-    // The marker proves the command is running, so the signal cannot land
-    // inside the launcher's startup handshake.
-    const sleeper = try fixture.start("printf 'SLEEP%s\\n' ING; sleep 30");
-    defer alloc.free(sleeper);
-    try fixture.waitForMatch(sleeper, "SLEEPING");
-    const pid = try fixture.shellPid(sleeper);
-    var signaled = try fixture.run(.{ .signal = .{
-        .session_id = sleeper,
-        .signal = .kill,
-        .authority = fixture.claim(),
-    } });
-    defer signaled.deinit(alloc);
-    try std.testing.expect(signaled.view() == .success);
-    try std.testing.expectEqual(
-        contracts.ReturnOutcome{ .signal = @intCast(@backingInt(std.c.SIG.KILL)) },
-        try fixture.waitForExit(sleeper),
-    );
-    var closed = try fixture.run(.{ .close = .{
-        .session_id = sleeper,
-        .policy = .force,
-        .authority = fixture.claim(),
-    } });
-    defer closed.deinit(alloc);
-    try std.testing.expect(closed.view() == .success);
-    try std.testing.expect(processGoneWithin(pid, 2_000));
-    try std.testing.expectEqual(
-        contracts.Lifecycle.closed,
-        try fixture.recordedLifecycle(sleeper),
-    );
+        // A second terminal is stopped by signal and close, as shell.stop does.
+        // The marker proves the command is running, so the signal cannot land
+        // inside the launcher's startup handshake.
+        const sleeper = try fixture.start("printf 'SLEEP%s\\n' ING; sleep 30");
+        defer alloc.free(sleeper);
+        try fixture.waitForMatch(sleeper, "SLEEPING");
+        const pid = try fixture.shellPid(sleeper);
+        var signaled = try fixture.run(.{ .signal = .{
+            .session_id = sleeper,
+            .signal = .kill,
+            .authority = fixture.claim(),
+        } });
+        defer signaled.deinit(alloc);
+        try std.testing.expect(signaled.view() == .success);
+        try std.testing.expectEqual(
+            contracts.ReturnOutcome{ .signal = @intCast(@backingInt(std.c.SIG.KILL)) },
+            try fixture.waitForExit(sleeper),
+        );
+        var closed = try fixture.run(.{ .close = .{
+            .session_id = sleeper,
+            .policy = .force,
+            .authority = fixture.claim(),
+        } });
+        defer closed.deinit(alloc);
+        try std.testing.expect(closed.view() == .success);
+        try std.testing.expect(processGoneWithin(pid, 2_000));
+        try std.testing.expectEqual(
+            contracts.Lifecycle.closed,
+            try fixture.recordedLifecycle(sleeper),
+        );
     }
 }
 

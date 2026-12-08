@@ -479,45 +479,45 @@ test "Darwin explicit inherited descriptor avoids low user descriptors" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const io = try darwin_io();
-    for ([_]std.posix.fd_t{
-        0,
-        3,
-        preferred_inherited_fd_target,
-        preferred_inherited_fd_target + 1,
-        255,
-    }) |source_fd| {
-        const selected_fd = inherited_fd_target(source_fd);
-        try std.testing.expect(selected_fd >= preferred_inherited_fd_target);
-        try std.testing.expect(selected_fd != source_fd);
-    }
-    const pipe = try create_pipe(false);
-    defer close_pipe(pipe);
-    const target_fd = inherited_fd_target(pipe[1]);
-    try std.testing.expect(pipe[1] != target_fd);
-    try std.testing.expect(target_fd >= preferred_inherited_fd_target);
-    var source_buffer: [32]u8 = undefined;
-    const source = try std.mem.print(&source_buffer, "{d}", .{pipe[1]});
-    var target_buffer: [32]u8 = undefined;
-    const target = try std.mem.print(
-        &target_buffer,
-        "{d}",
-        .{target_fd},
-    );
-    var child = try spawn_inheriting_fd(io, .{
-        .argv = &.{
-            "/bin/sh",
-            "-c",
-            "test -e /dev/fd/$2 && ! test -e /dev/fd/$1",
-            "sh",
-            source,
-            target,
-        },
-        .stdin = .ignore,
-        .stdout = .ignore,
-        .stderr = .ignore,
-    }, pipe[1]);
-    try wait_exited(&child, io, 0);
+        const io = try darwin_io();
+        for ([_]std.posix.fd_t{
+            0,
+            3,
+            preferred_inherited_fd_target,
+            preferred_inherited_fd_target + 1,
+            255,
+        }) |source_fd| {
+            const selected_fd = inherited_fd_target(source_fd);
+            try std.testing.expect(selected_fd >= preferred_inherited_fd_target);
+            try std.testing.expect(selected_fd != source_fd);
+        }
+        const pipe = try create_pipe(false);
+        defer close_pipe(pipe);
+        const target_fd = inherited_fd_target(pipe[1]);
+        try std.testing.expect(pipe[1] != target_fd);
+        try std.testing.expect(target_fd >= preferred_inherited_fd_target);
+        var source_buffer: [32]u8 = undefined;
+        const source = try std.mem.print(&source_buffer, "{d}", .{pipe[1]});
+        var target_buffer: [32]u8 = undefined;
+        const target = try std.mem.print(
+            &target_buffer,
+            "{d}",
+            .{target_fd},
+        );
+        var child = try spawn_inheriting_fd(io, .{
+            .argv = &.{
+                "/bin/sh",
+                "-c",
+                "test -e /dev/fd/$2 && ! test -e /dev/fd/$1",
+                "sh",
+                source,
+                target,
+            },
+            .stdin = .ignore,
+            .stdout = .ignore,
+            .stderr = .ignore,
+        }, pipe[1]);
+        try wait_exited(&child, io, 0);
     }
 }
 
@@ -525,37 +525,37 @@ test "Darwin inherited descriptor survives Bash script execution" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const io = try darwin_io();
-    const pipe = try create_pipe(false);
-    defer close_pipe(pipe);
-    const target_fd = inherited_fd_target(pipe[1]);
-    try std.testing.expect(pipe[1] != target_fd);
+        const io = try darwin_io();
+        const pipe = try create_pipe(false);
+        defer close_pipe(pipe);
+        const target_fd = inherited_fd_target(pipe[1]);
+        try std.testing.expect(pipe[1] != target_fd);
 
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    {
-        var script = try tmp.dir.createFile(io, "inherit-fd.sh", .{});
-        defer script.close(io);
-        try script.writeStreamingAll(
-            io,
-            "#!/bin/bash\n" ++
-                "/bin/sh -c 'test -p /dev/fd/$1' sh \"$1\"\n",
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        {
+            var script = try tmp.dir.createFile(io, "inherit-fd.sh", .{});
+            defer script.close(io);
+            try script.writeStreamingAll(
+                io,
+                "#!/bin/bash\n" ++
+                    "/bin/sh -c 'test -p /dev/fd/$1' sh \"$1\"\n",
+            );
+        }
+        var fd_buffer: [32]u8 = undefined;
+        const fd_text = try std.mem.print(
+            &fd_buffer,
+            "{d}",
+            .{target_fd},
         );
-    }
-    var fd_buffer: [32]u8 = undefined;
-    const fd_text = try std.mem.print(
-        &fd_buffer,
-        "{d}",
-        .{target_fd},
-    );
-    var child = try spawn_inheriting_fd(io, .{
-        .argv = &.{ "/bin/bash", "inherit-fd.sh", fd_text },
-        .cwd = .{ .dir = tmp.dir },
-        .stdin = .ignore,
-        .stdout = .ignore,
-        .stderr = .ignore,
-    }, pipe[1]);
-    try wait_exited(&child, io, 0);
+        var child = try spawn_inheriting_fd(io, .{
+            .argv = &.{ "/bin/bash", "inherit-fd.sh", fd_text },
+            .cwd = .{ .dir = tmp.dir },
+            .stdin = .ignore,
+            .stdout = .ignore,
+            .stderr = .ignore,
+        }, pipe[1]);
+        try wait_exited(&child, io, 0);
     }
 }
 
@@ -697,45 +697,45 @@ test "Darwin spawn creates and joins a pipeline process group" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const io = try darwin_io();
-    const alloc = std.testing.allocator;
-    var producer = try std.process.spawn(io, .{
-        .argv = &.{ "/bin/sh", "-c", "printf alpha; sleep 30" },
-        .stdin = .ignore,
-        .stdout = .pipe,
-        .stderr = .ignore,
-        .pgid = if (builtin.os.tag == .windows) null else 0,
-    });
-    defer if (producer.id != null) producer.kill(io);
+        const io = try darwin_io();
+        const alloc = std.testing.allocator;
+        var producer = try std.process.spawn(io, .{
+            .argv = &.{ "/bin/sh", "-c", "printf alpha; sleep 30" },
+            .stdin = .ignore,
+            .stdout = .pipe,
+            .stderr = .ignore,
+            .pgid = if (builtin.os.tag == .windows) null else 0,
+        });
+        defer if (producer.id != null) producer.kill(io);
 
-    const group_id = producer.id.?;
-    var consumer = try std.process.spawn(io, .{
-        .argv = &.{ "/usr/bin/tr", "a-z", "A-Z" },
-        .stdin = .pipe,
-        .stdout = .pipe,
-        .stderr = .ignore,
-        .pgid = group_id,
-    });
-    defer if (consumer.id != null) consumer.kill(io);
+        const group_id = producer.id.?;
+        var consumer = try std.process.spawn(io, .{
+            .argv = &.{ "/usr/bin/tr", "a-z", "A-Z" },
+            .stdin = .pipe,
+            .stdout = .pipe,
+            .stderr = .ignore,
+            .pgid = group_id,
+        });
+        defer if (consumer.id != null) consumer.kill(io);
 
-    try std.testing.expectEqual(group_id, getpgid(producer.id.?));
-    try std.testing.expectEqual(group_id, getpgid(consumer.id.?));
+        try std.testing.expectEqual(group_id, getpgid(producer.id.?));
+        try std.testing.expectEqual(group_id, getpgid(consumer.id.?));
 
-    var producer_buffer: [16]u8 = undefined;
-    var producer_reader = producer.stdout.?.reader(io, &producer_buffer);
-    var input: [5]u8 = undefined;
-    try producer_reader.interface.readSliceAll(&input);
-    producer.stdout.?.close(io);
-    producer.stdout = null;
-    try consumer.stdin.?.writeStreamingAll(io, &input);
-    consumer.stdin.?.close(io);
-    consumer.stdin = null;
+        var producer_buffer: [16]u8 = undefined;
+        var producer_reader = producer.stdout.?.reader(io, &producer_buffer);
+        var input: [5]u8 = undefined;
+        try producer_reader.interface.readSliceAll(&input);
+        producer.stdout.?.close(io);
+        producer.stdout = null;
+        try consumer.stdin.?.writeStreamingAll(io, &input);
+        consumer.stdin.?.close(io);
+        consumer.stdin = null;
 
-    const output = try read_pipe_alloc(alloc, io, &consumer.stdout.?);
-    defer alloc.free(output);
-    try wait_exited(&consumer, io, 0);
-    try std.testing.expectEqualStrings("ALPHA", output);
-    producer.kill(io);
+        const output = try read_pipe_alloc(alloc, io, &consumer.stdout.?);
+        defer alloc.free(output);
+        try wait_exited(&consumer, io, 0);
+        try std.testing.expectEqualStrings("ALPHA", output);
+        producer.kill(io);
     }
 }
 

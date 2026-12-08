@@ -3166,26 +3166,26 @@ test "app agent runtime turn workspace prefers the host workspace root" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const alloc = std.testing.allocator;
-    var app = RefreshContextApp{
-        .alloc = alloc,
-        .workspace_root = "/",
-        .context_enabled = true,
-        .context_registry = fresh_context_registry,
-        .main_agent = .{ .context_snapshot = .{} },
-    };
-    defer app.deinit();
+        const alloc = std.testing.allocator;
+        var app = RefreshContextApp{
+            .alloc = alloc,
+            .workspace_root = "/",
+            .context_enabled = true,
+            .context_registry = fresh_context_registry,
+            .main_agent = .{ .context_snapshot = .{} },
+        };
+        defer app.deinit();
 
-    const local = Runtime(RefreshContextApp).turnWorkspace(&app);
-    try std.testing.expectEqualStrings("/", local.root);
-    try std.testing.expect(local.access_scope == null);
+        const local = Runtime(RefreshContextApp).turnWorkspace(&app);
+        try std.testing.expectEqualStrings("/", local.root);
+        try std.testing.expect(local.access_scope == null);
 
-    app.host_info = try js_host_workspace.Adapter(TestHostWorkspace).loadInfo(alloc);
-    const hosted = Runtime(RefreshContextApp).turnWorkspace(&app);
-    try std.testing.expectEqualStrings("/workspace", hosted.root);
-    const scope = hosted.access_scope orelse return error.TestExpectedEqual;
-    try std.testing.expectEqualStrings("/workspace", scope.primary_directory);
-    try std.testing.expectEqual(@as(usize, 0), scope.additional_directories.len);
+        app.host_info = try js_host_workspace.Adapter(TestHostWorkspace).loadInfo(alloc);
+        const hosted = Runtime(RefreshContextApp).turnWorkspace(&app);
+        try std.testing.expectEqualStrings("/workspace", hosted.root);
+        const scope = hosted.access_scope orelse return error.TestExpectedEqual;
+        try std.testing.expectEqualStrings("/workspace", scope.primary_directory);
+        try std.testing.expectEqual(@as(usize, 0), scope.additional_directories.len);
     }
 }
 
@@ -3193,23 +3193,23 @@ test "app agent runtime gathers project context from the host workspace root" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const alloc = std.testing.allocator;
-    refresh_gather_calls = 0;
-    var app = RefreshContextApp{
-        .alloc = alloc,
-        .workspace_root = "/",
-        .context_enabled = true,
-        .context_registry = fresh_context_registry,
-        .host_info = try js_host_workspace.Adapter(TestHostWorkspace).loadInfo(alloc),
-        .main_agent = .{ .context_snapshot = .{} },
-    };
-    defer app.deinit();
+        const alloc = std.testing.allocator;
+        refresh_gather_calls = 0;
+        var app = RefreshContextApp{
+            .alloc = alloc,
+            .workspace_root = "/",
+            .context_enabled = true,
+            .context_registry = fresh_context_registry,
+            .host_info = try js_host_workspace.Adapter(TestHostWorkspace).loadInfo(alloc),
+            .main_agent = .{ .context_snapshot = .{} },
+        };
+        defer app.deinit();
 
-    try Runtime(RefreshContextApp).refreshProjectContext(&app, (&app).agent());
+        try Runtime(RefreshContextApp).refreshProjectContext(&app, (&app).agent());
 
-    try std.testing.expectEqual(@as(usize, 1), refresh_gather_calls);
-    const contribution = app.agent().context_snapshot.contribution orelse return error.TestExpectedEqual;
-    try std.testing.expectEqualStrings("fresh:/workspace", contribution.content);
+        try std.testing.expectEqual(@as(usize, 1), refresh_gather_calls);
+        const contribution = app.agent().context_snapshot.contribution orelse return error.TestExpectedEqual;
+        try std.testing.expectEqualStrings("fresh:/workspace", contribution.content);
     }
 }
 

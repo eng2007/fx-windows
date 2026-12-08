@@ -340,28 +340,28 @@ test "waiting for herdr's reply ends at its line, at a close, or at the deadline
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    if (comptime host_target.is_wasm) return;
-    var handles: [2]std.posix.fd_t = undefined;
-    if (std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &handles) != 0) return error.SocketPairFailed;
-    defer _ = std.c.close(handles[0]);
-    const peer: std.Io.File = .{ .handle = handles[1], .flags = .{ .nonblocking = false } };
+        if (comptime host_target.is_wasm) return;
+        var handles: [2]std.posix.fd_t = undefined;
+        if (std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &handles) != 0) return error.SocketPairFailed;
+        defer _ = std.c.close(handles[0]);
+        const peer: std.Io.File = .{ .handle = handles[1], .flags = .{ .nonblocking = false } };
 
-    // A reply that has arrived ends the wait at once.
-    try peer.writeStreamingAll(io_mod.getIo(), "{\"id\":\"1\",\"result\":{}}\n");
-    var started = io_mod.milliTimestamp();
-    drainResponse(handles[0]);
-    try std.testing.expect(io_mod.milliTimestamp() - started < response_wait_ms);
+        // A reply that has arrived ends the wait at once.
+        try peer.writeStreamingAll(io_mod.getIo(), "{\"id\":\"1\",\"result\":{}}\n");
+        var started = io_mod.milliTimestamp();
+        drainResponse(handles[0]);
+        try std.testing.expect(io_mod.milliTimestamp() - started < response_wait_ms);
 
-    // A herdr that never answers costs the deadline, and returns.
-    started = io_mod.milliTimestamp();
-    drainResponse(handles[0]);
-    try std.testing.expect(io_mod.milliTimestamp() - started >= response_wait_ms - 10);
+        // A herdr that never answers costs the deadline, and returns.
+        started = io_mod.milliTimestamp();
+        drainResponse(handles[0]);
+        try std.testing.expect(io_mod.milliTimestamp() - started >= response_wait_ms - 10);
 
-    // A herdr that hangs up ends it too.
-    _ = std.c.close(handles[1]);
-    started = io_mod.milliTimestamp();
-    drainResponse(handles[0]);
-    try std.testing.expect(io_mod.milliTimestamp() - started < response_wait_ms);
+        // A herdr that hangs up ends it too.
+        _ = std.c.close(handles[1]);
+        started = io_mod.milliTimestamp();
+        drainResponse(handles[0]);
+        try std.testing.expect(io_mod.milliTimestamp() - started < response_wait_ms);
     }
 }
 

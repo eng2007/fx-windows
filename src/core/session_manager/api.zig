@@ -1033,26 +1033,26 @@ const api_tests = struct {
     }
 
     test "a read-only session folder fails with AccessDenied, not Io (D29)" {
-    if (comptime @import("builtin").os.tag == .windows) {
-        return error.SkipZigTest;
-    } else {
-        var f: Fixture = undefined;
-        try f.init();
-        defer f.deinit();
-        const s = try f.manager.openNew(.{ .workspace = "/w", .host = .app });
-        _ = try s.append(&.{ .turn_started, piece, .turn_committed });
-        const id = try gpa.dupe(u8, s.id());
-        defer gpa.free(id);
-        s.release();
-        var root = try f.dir();
-        defer root.close(io);
-        var folder = try root.openDir(io, id, .{});
-        defer folder.close(io);
-        try permissions_compat.setDirEntryPermissions(folder, io, "log.jsonl", permissions_compat.fromMode(0o400), .{});
-        defer permissions_compat.setDirEntryPermissions(folder, io, "log.jsonl", permissions_compat.fromMode(0o600), .{}) catch {};
-        try testing.expectError(error.AccessDenied, f.manager.openResume(.{ .target = .{ .id = id }, .workspace = "/w", .host = .app }));
+        if (comptime @import("builtin").os.tag == .windows) {
+            return error.SkipZigTest;
+        } else {
+            var f: Fixture = undefined;
+            try f.init();
+            defer f.deinit();
+            const s = try f.manager.openNew(.{ .workspace = "/w", .host = .app });
+            _ = try s.append(&.{ .turn_started, piece, .turn_committed });
+            const id = try gpa.dupe(u8, s.id());
+            defer gpa.free(id);
+            s.release();
+            var root = try f.dir();
+            defer root.close(io);
+            var folder = try root.openDir(io, id, .{});
+            defer folder.close(io);
+            try permissions_compat.setDirEntryPermissions(folder, io, "log.jsonl", permissions_compat.fromMode(0o400), .{});
+            defer permissions_compat.setDirEntryPermissions(folder, io, "log.jsonl", permissions_compat.fromMode(0o600), .{}) catch {};
+            try testing.expectError(error.AccessDenied, f.manager.openResume(.{ .target = .{ .id = id }, .workspace = "/w", .host = .app }));
         }
-}
+    }
 
     test "a session's whole life through the API" {
         var f: Fixture = undefined;
@@ -1993,59 +1993,59 @@ const api_tests = struct {
     }
 
     test "a lost or damaged blob damages its session: verify counts it and a recover fork stops before it (D39)" {
-    if (comptime @import("builtin").os.tag == .windows) {
-        return error.SkipZigTest;
-    } else {
-        for ([_]bool{ false, true }) |overwrite| {
-            var f: Fixture = undefined;
-            try f.init();
-            defer f.deinit();
-            const m = f.manager;
-            const s = try m.openNew(.{ .workspace = "/w", .host = .app });
-            // Turn 1 names no blob, turn 2 names one, turn 3 names none.
-            _ = try s.append(&.{ .turn_started, piece, .turn_committed });
-            _ = try s.append(&.{.turn_started});
-            const hash = try s.putBlob("the body of a long answer");
-            const refs = [_][]const u8{&hash};
-            _ = try s.append(&.{ .{ .item = .{ .type = "assistant", .data = "{}", .blobs = &refs } }, .turn_committed });
-            _ = try s.append(&.{ .turn_started, piece, .turn_committed });
-            const id = try gpa.dupe(u8, s.id());
-            defer gpa.free(id);
-            s.release();
-            try testing.expectEqual(@as(u64, 0), (try m.verify(id)).bad_blobs);
+        if (comptime @import("builtin").os.tag == .windows) {
+            return error.SkipZigTest;
+        } else {
+            for ([_]bool{ false, true }) |overwrite| {
+                var f: Fixture = undefined;
+                try f.init();
+                defer f.deinit();
+                const m = f.manager;
+                const s = try m.openNew(.{ .workspace = "/w", .host = .app });
+                // Turn 1 names no blob, turn 2 names one, turn 3 names none.
+                _ = try s.append(&.{ .turn_started, piece, .turn_committed });
+                _ = try s.append(&.{.turn_started});
+                const hash = try s.putBlob("the body of a long answer");
+                const refs = [_][]const u8{&hash};
+                _ = try s.append(&.{ .{ .item = .{ .type = "assistant", .data = "{}", .blobs = &refs } }, .turn_committed });
+                _ = try s.append(&.{ .turn_started, piece, .turn_committed });
+                const id = try gpa.dupe(u8, s.id());
+                defer gpa.free(id);
+                s.release();
+                try testing.expectEqual(@as(u64, 0), (try m.verify(id)).bad_blobs);
 
-            var root = try f.dir();
-            defer root.close(io);
-            const path = try gpa.print("{s}/blobs/{s}", .{ id, &hash });
-            defer gpa.free(path);
-            if (overwrite) {
-                // A blob is read-only (D49), so damage replaces the file, as
-                // an editor that renames over it would.
-                try testing.expectError(error.AccessDenied, root.writeFile(io, .{ .sub_path = path, .data = "x" }));
-                try root.deleteFile(io, path);
-                try root.writeFile(io, .{ .sub_path = path, .data = "the body of a long ANSWER" });
-            } else {
-                try root.deleteFile(io, path);
+                var root = try f.dir();
+                defer root.close(io);
+                const path = try gpa.print("{s}/blobs/{s}", .{ id, &hash });
+                defer gpa.free(path);
+                if (overwrite) {
+                    // A blob is read-only (D49), so damage replaces the file, as
+                    // an editor that renames over it would.
+                    try testing.expectError(error.AccessDenied, root.writeFile(io, .{ .sub_path = path, .data = "x" }));
+                    try root.deleteFile(io, path);
+                    try root.writeFile(io, .{ .sub_path = path, .data = "the body of a long ANSWER" });
+                } else {
+                    try root.deleteFile(io, path);
+                }
+
+                // The log is intact; the blob it names is not.
+                const verified = try m.verify(id);
+                try testing.expectEqual(@as(u64, 1), verified.bad_blobs);
+                try testing.expectEqual(@as(?u64, null), verified.damaged_at);
+                try testing.expectError(if (overwrite) error.Corrupt else error.NotFound, m.getBlob(gpa, id, &hash));
+
+                // Recover copies turn 1 only; a fork past turn 1 is refused.
+                const copy = try m.openFork(.{ .source = id, .at = .last_good, .workspace = "/w", .host = .app });
+                var st = try copy.state(gpa);
+                defer st.deinit(gpa);
+                try testing.expectEqual(@as(u64, 1), st.last_turn);
+                copy.release();
+                try testing.expectError(error.InvalidForkPoint, m.openFork(.{ .source = id, .at = .{ .turn = 3 }, .workspace = "/w", .host = .app }));
+                const early = try m.openFork(.{ .source = id, .at = .{ .turn = 1 }, .workspace = "/w", .host = .app });
+                early.release();
             }
-
-            // The log is intact; the blob it names is not.
-            const verified = try m.verify(id);
-            try testing.expectEqual(@as(u64, 1), verified.bad_blobs);
-            try testing.expectEqual(@as(?u64, null), verified.damaged_at);
-            try testing.expectError(if (overwrite) error.Corrupt else error.NotFound, m.getBlob(gpa, id, &hash));
-
-            // Recover copies turn 1 only; a fork past turn 1 is refused.
-            const copy = try m.openFork(.{ .source = id, .at = .last_good, .workspace = "/w", .host = .app });
-            var st = try copy.state(gpa);
-            defer st.deinit(gpa);
-            try testing.expectEqual(@as(u64, 1), st.last_turn);
-            copy.release();
-            try testing.expectError(error.InvalidForkPoint, m.openFork(.{ .source = id, .at = .{ .turn = 3 }, .workspace = "/w", .host = .app }));
-            const early = try m.openFork(.{ .source = id, .at = .{ .turn = 1 }, .workspace = "/w", .host = .app });
-            early.release();
         }
-        }
-}
+    }
 
     test "a setting lists blobs outside a turn under the item's rule, and fork, verify and recover follow it (D47)" {
         var f: Fixture = undefined;
@@ -2211,106 +2211,106 @@ const api_tests = struct {
     }
 
     test "a blob is read-only and its path opens to its bytes, in the session and in a fork (D49)" {
-    if (comptime @import("builtin").os.tag == .windows) {
-        return error.SkipZigTest;
-    } else {
-        var f: Fixture = undefined;
-        try f.init();
-        defer f.deinit();
-        const m = f.manager;
-        const s = try m.openNew(.{ .workspace = "/w", .host = .app });
-        _ = try s.append(&.{.turn_started});
-        const hash = try s.putBlob("%PDF-1.7 a download");
-        const refs = [_][]const u8{&hash};
-        _ = try s.append(&.{ .{ .item = .{ .type = "tool", .data = "{}", .blobs = &refs } }, .turn_committed });
-        const id = try gpa.dupe(u8, s.id());
-        defer gpa.free(id);
-        s.release();
+        if (comptime @import("builtin").os.tag == .windows) {
+            return error.SkipZigTest;
+        } else {
+            var f: Fixture = undefined;
+            try f.init();
+            defer f.deinit();
+            const m = f.manager;
+            const s = try m.openNew(.{ .workspace = "/w", .host = .app });
+            _ = try s.append(&.{.turn_started});
+            const hash = try s.putBlob("%PDF-1.7 a download");
+            const refs = [_][]const u8{&hash};
+            _ = try s.append(&.{ .{ .item = .{ .type = "tool", .data = "{}", .blobs = &refs } }, .turn_committed });
+            const id = try gpa.dupe(u8, s.id());
+            defer gpa.free(id);
+            s.release();
 
-        const path = try m.blobPath(gpa, id, &hash);
-        defer gpa.free(path);
-        try testing.expect(std.mem.endsWith(u8, path, &hash));
-        var file = try std.Io.Dir.openFileAbsolute(io, path, .{});
-        var buffer: [64]u8 = undefined;
-        const len = try file.readPositional(io, &.{&buffer}, 0);
-        const st = try file.stat(io);
-        file.close(io);
-        try testing.expectEqualStrings("%PDF-1.7 a download", buffer[0..len]);
-        try testing.expectEqual(@as(std.posix.mode_t, storage.blob_mode), permissions_compat.toMode(st.permissions) & 0o777);
-        try testing.expectError(error.AccessDenied, std.Io.Dir.openFileAbsolute(io, path, .{ .mode = .read_write }));
+            const path = try m.blobPath(gpa, id, &hash);
+            defer gpa.free(path);
+            try testing.expect(std.mem.endsWith(u8, path, &hash));
+            var file = try std.Io.Dir.openFileAbsolute(io, path, .{});
+            var buffer: [64]u8 = undefined;
+            const len = try file.readPositional(io, &.{&buffer}, 0);
+            const st = try file.stat(io);
+            file.close(io);
+            try testing.expectEqualStrings("%PDF-1.7 a download", buffer[0..len]);
+            try testing.expectEqual(@as(std.posix.mode_t, storage.blob_mode), permissions_compat.toMode(st.permissions) & 0o777);
+            try testing.expectError(error.AccessDenied, std.Io.Dir.openFileAbsolute(io, path, .{ .mode = .read_write }));
 
-        // A fork's hard link is the same read-only file under the fork's folder.
-        const fork = try m.openFork(.{ .source = id, .at = .{ .turn = 1 }, .workspace = "/w", .host = .app });
-        const fork_id = try gpa.dupe(u8, fork.id());
-        defer gpa.free(fork_id);
-        fork.release();
-        const fork_path = try m.blobPath(gpa, fork_id, &hash);
-        defer gpa.free(fork_path);
-        try testing.expect(std.mem.find(u8, fork_path, fork_id) != null);
-        const fork_st = try std.Io.Dir.cwd().statFile(io, fork_path, .{});
-        try testing.expectEqual(@as(std.posix.mode_t, storage.blob_mode), permissions_compat.toMode(fork_st.permissions) & 0o777);
+            // A fork's hard link is the same read-only file under the fork's folder.
+            const fork = try m.openFork(.{ .source = id, .at = .{ .turn = 1 }, .workspace = "/w", .host = .app });
+            const fork_id = try gpa.dupe(u8, fork.id());
+            defer gpa.free(fork_id);
+            fork.release();
+            const fork_path = try m.blobPath(gpa, fork_id, &hash);
+            defer gpa.free(fork_path);
+            try testing.expect(std.mem.find(u8, fork_path, fork_id) != null);
+            const fork_st = try std.Io.Dir.cwd().statFile(io, fork_path, .{});
+            try testing.expectEqual(@as(std.posix.mode_t, storage.blob_mode), permissions_compat.toMode(fork_st.permissions) & 0o777);
 
-        // Only a well-formed hash this session holds has a path.
-        try testing.expectError(error.NotFound, m.blobPath(gpa, id, &@as([64]u8, @splat('b'))));
-        try testing.expectError(error.InvalidArgument, m.blobPath(gpa, id, "../x"));
-        try testing.expectError(error.NotFound, m.blobPath(gpa, "nosuchsession", &hash));
+            // Only a well-formed hash this session holds has a path.
+            try testing.expectError(error.NotFound, m.blobPath(gpa, id, &@as([64]u8, @splat('b'))));
+            try testing.expectError(error.InvalidArgument, m.blobPath(gpa, id, "../x"));
+            try testing.expectError(error.NotFound, m.blobPath(gpa, "nosuchsession", &hash));
         }
-}
+    }
 
     test "a file's bytes become the same blob as the bytes themselves, copied in chunks (D44)" {
-    if (comptime @import("builtin").os.tag == .windows) {
-        return error.SkipZigTest;
-    } else {
-        var f: Fixture = undefined;
-        try f.init();
-        defer f.deinit();
-        const m = f.manager;
-        const s = try m.openNew(.{ .workspace = "/w", .host = .app });
-        defer s.release();
-        var spool_dir = testing.tmpDir(.{});
-        defer spool_dir.cleanup();
-        // Larger than one copy chunk, and not a multiple of it.
-        const body = try gpa.alloc(u8, 600 * 1024 + 7);
-        defer gpa.free(body);
-        for (body, 0..) |*byte, i| byte.* = @truncate(i *% 31);
-        try spool_dir.dir.writeFile(io, .{ .sub_path = "spool", .data = body });
-        var spool = try spool_dir.dir.openFile(io, "spool", .{});
-        defer spool.close(io);
+        if (comptime @import("builtin").os.tag == .windows) {
+            return error.SkipZigTest;
+        } else {
+            var f: Fixture = undefined;
+            try f.init();
+            defer f.deinit();
+            const m = f.manager;
+            const s = try m.openNew(.{ .workspace = "/w", .host = .app });
+            defer s.release();
+            var spool_dir = testing.tmpDir(.{});
+            defer spool_dir.cleanup();
+            // Larger than one copy chunk, and not a multiple of it.
+            const body = try gpa.alloc(u8, 600 * 1024 + 7);
+            defer gpa.free(body);
+            for (body, 0..) |*byte, i| byte.* = @truncate(i *% 31);
+            try spool_dir.dir.writeFile(io, .{ .sub_path = "spool", .data = body });
+            var spool = try spool_dir.dir.openFile(io, "spool", .{});
+            defer spool.close(io);
 
-        // A held session has no folder for a blob.
-        try testing.expectError(error.InvalidTransition, s.putBlobFile(spool, body.len));
-        _ = try s.append(&.{.turn_started});
-        const from_file = try s.putBlobFile(spool, body.len);
-        try testing.expectEqualStrings(&schema.blobHash(body), &from_file);
-        try testing.expectEqualStrings(&from_file, &(try s.putBlob(body)));
-        const prefix = try s.putBlobFile(spool, 10);
-        try testing.expectEqualStrings(&schema.blobHash(body[0..10]), &prefix);
-        // A file shorter than claimed stores nothing.
-        try testing.expectError(error.Io, s.putBlobFile(spool, body.len + 1));
-        try testing.expectError(error.TooLarge, s.putBlobFile(spool, max_blob_bytes + 1));
+            // A held session has no folder for a blob.
+            try testing.expectError(error.InvalidTransition, s.putBlobFile(spool, body.len));
+            _ = try s.append(&.{.turn_started});
+            const from_file = try s.putBlobFile(spool, body.len);
+            try testing.expectEqualStrings(&schema.blobHash(body), &from_file);
+            try testing.expectEqualStrings(&from_file, &(try s.putBlob(body)));
+            const prefix = try s.putBlobFile(spool, 10);
+            try testing.expectEqualStrings(&schema.blobHash(body[0..10]), &prefix);
+            // A file shorter than claimed stores nothing.
+            try testing.expectError(error.Io, s.putBlobFile(spool, body.len + 1));
+            try testing.expectError(error.TooLarge, s.putBlobFile(spool, max_blob_bytes + 1));
 
-        const refs = [_][]const u8{ &from_file, &prefix };
-        _ = try s.append(&.{ .{ .item = .{ .type = "tool", .data = "{}", .blobs = &refs } }, .turn_committed });
-        const stored = try m.getBlob(gpa, s.id(), &from_file);
-        defer gpa.free(stored);
-        try testing.expectEqualSlices(u8, body, stored);
-        var root = try f.dir();
-        defer root.close(io);
-        const blobs_path = try gpa.print("{s}/blobs", .{s.id()});
-        defer gpa.free(blobs_path);
-        var blobs = try root.openDir(io, blobs_path, .{ .iterate = true });
-        defer blobs.close(io);
-        var names = blobs.iterate();
-        var count: usize = 0;
-        while (try names.next(io)) |entry| {
-            try testing.expect(schema.validBlobHash(entry.name));
-            const st = try blobs.statFile(io, entry.name, .{});
-            try testing.expectEqual(@as(std.posix.mode_t, storage.blob_mode), permissions_compat.toMode(st.permissions) & 0o777);
-            count += 1;
+            const refs = [_][]const u8{ &from_file, &prefix };
+            _ = try s.append(&.{ .{ .item = .{ .type = "tool", .data = "{}", .blobs = &refs } }, .turn_committed });
+            const stored = try m.getBlob(gpa, s.id(), &from_file);
+            defer gpa.free(stored);
+            try testing.expectEqualSlices(u8, body, stored);
+            var root = try f.dir();
+            defer root.close(io);
+            const blobs_path = try gpa.print("{s}/blobs", .{s.id()});
+            defer gpa.free(blobs_path);
+            var blobs = try root.openDir(io, blobs_path, .{ .iterate = true });
+            defer blobs.close(io);
+            var names = blobs.iterate();
+            var count: usize = 0;
+            while (try names.next(io)) |entry| {
+                try testing.expect(schema.validBlobHash(entry.name));
+                const st = try blobs.statFile(io, entry.name, .{});
+                try testing.expectEqual(@as(std.posix.mode_t, storage.blob_mode), permissions_compat.toMode(st.permissions) & 0o777);
+                count += 1;
+            }
+            try testing.expectEqual(@as(usize, 2), count);
         }
-        try testing.expectEqual(@as(usize, 2), count);
-        }
-}
+    }
 
     test "an ACP client's prompt and tool identities are settings that resume keeps (D46)" {
         var f: Fixture = undefined;

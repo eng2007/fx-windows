@@ -6370,70 +6370,70 @@ test "owner reconcile ends only terminals whose owner process is gone" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const alloc = std.testing.allocator;
-    var fixture = try TestStoreFixture.init(alloc, test_options());
-    defer fixture.deinit();
-    fixture.profile.process_provider = .{
-        .capture_token_fn = testCaptureToken,
-        .match_token_fn = match_only_running_pid,
-        .signal_process_fn = testSignalProcess,
-    };
-    const token = try process_identity.ProcessInstanceToken.parse(
-        "macos:00000000000000000000000000000000:1:2",
-    );
-    var running_buffer: [max_owner_identity_bytes]u8 = undefined;
-    const running_owner = try formatOwnerIdentity(&running_buffer, text_utils.repeat("a", 32), 4242, token);
-    var gone_buffer: [max_owner_identity_bytes]u8 = undefined;
-    const gone_owner = try formatOwnerIdentity(&gone_buffer, text_utils.repeat("b", 32), 4243, token);
-    // The retired daemon wrote a bare instance id, so its records are judged
-    // by their terminal process.
-    const legacy_owner = "0123456789abcdef0123456789abcdef";
+        const alloc = std.testing.allocator;
+        var fixture = try TestStoreFixture.init(alloc, test_options());
+        defer fixture.deinit();
+        fixture.profile.process_provider = .{
+            .capture_token_fn = testCaptureToken,
+            .match_token_fn = match_only_running_pid,
+            .signal_process_fn = testSignalProcess,
+        };
+        const token = try process_identity.ProcessInstanceToken.parse(
+            "macos:00000000000000000000000000000000:1:2",
+        );
+        var running_buffer: [max_owner_identity_bytes]u8 = undefined;
+        const running_owner = try formatOwnerIdentity(&running_buffer, text_utils.repeat("a", 32), 4242, token);
+        var gone_buffer: [max_owner_identity_bytes]u8 = undefined;
+        const gone_owner = try formatOwnerIdentity(&gone_buffer, text_utils.repeat("b", 32), 4243, token);
+        // The retired daemon wrote a bare instance id, so its records are judged
+        // by their terminal process.
+        const legacy_owner = "0123456789abcdef0123456789abcdef";
 
-    try create_owned_live_terminal(&fixture, "terminal-owner-running", running_owner, test_persistence(), "5000");
-    try create_owned_live_terminal(&fixture, "terminal-owner-gone", gone_owner, test_persistence(), "5001");
-    try create_owned_live_terminal(&fixture, "terminal-legacy-live", legacy_owner, test_persistence(), "4242");
-    try create_owned_live_terminal(&fixture, "terminal-legacy-gone", legacy_owner, test_persistence(), "5002");
-    try fixture.create_owner("terminal-other-owner");
-    var other_persistence = test_persistence();
-    other_persistence.grant.principal.durable_session_id = "terminal-other-owner";
-    try create_owned_live_terminal(&fixture, "terminal-other-gone", gone_owner, other_persistence, "5003");
-    try fixture.reopen();
+        try create_owned_live_terminal(&fixture, "terminal-owner-running", running_owner, test_persistence(), "5000");
+        try create_owned_live_terminal(&fixture, "terminal-owner-gone", gone_owner, test_persistence(), "5001");
+        try create_owned_live_terminal(&fixture, "terminal-legacy-live", legacy_owner, test_persistence(), "4242");
+        try create_owned_live_terminal(&fixture, "terminal-legacy-gone", legacy_owner, test_persistence(), "5002");
+        try fixture.create_owner("terminal-other-owner");
+        var other_persistence = test_persistence();
+        other_persistence.grant.principal.durable_session_id = "terminal-other-owner";
+        try create_owned_live_terminal(&fixture, "terminal-other-gone", gone_owner, other_persistence, "5003");
+        try fixture.reopen();
 
-    var owner = try fixture.owner_capability("terminal-store-owner", .writable);
-    defer owner.deinit();
-    var claim = try loadOrCreateOwnerCatalogClaim(alloc, &owner, .{
-        .profile_user = "profile-user",
-        .durable_session_id = "terminal-store-owner",
-        .workspace_root = "/workspace",
-        .transport_role = .interactive,
-        .actor = .agent,
-    });
-    defer claim.deinit();
+        var owner = try fixture.owner_capability("terminal-store-owner", .writable);
+        defer owner.deinit();
+        var claim = try loadOrCreateOwnerCatalogClaim(alloc, &owner, .{
+            .profile_user = "profile-user",
+            .durable_session_id = "terminal-store-owner",
+            .workspace_root = "/workspace",
+            .transport_role = .interactive,
+            .actor = .agent,
+        });
+        defer claim.deinit();
 
-    var recovered = try fixture.profile.reconcileOwner(claim.view(), 3);
-    defer recovered.deinit();
-    try std.testing.expectEqual(@as(usize, 2), recovered.sessions.items.len);
-    try std.testing.expect(recovered_session_index(recovered.sessions.items, "terminal-owner-gone") != null);
-    try std.testing.expect(recovered_session_index(recovered.sessions.items, "terminal-legacy-gone") != null);
+        var recovered = try fixture.profile.reconcileOwner(claim.view(), 3);
+        defer recovered.deinit();
+        try std.testing.expectEqual(@as(usize, 2), recovered.sessions.items.len);
+        try std.testing.expect(recovered_session_index(recovered.sessions.items, "terminal-owner-gone") != null);
+        try std.testing.expect(recovered_session_index(recovered.sessions.items, "terminal-legacy-gone") != null);
 
-    const owner_id = "terminal-store-owner";
-    try std.testing.expectEqual(contracts.Lifecycle.lost, try recorded_lifecycle(&fixture, owner_id, "terminal-owner-gone"));
-    try std.testing.expectEqual(contracts.Lifecycle.lost, try recorded_lifecycle(&fixture, owner_id, "terminal-legacy-gone"));
-    // A running owner's terminals are never ended, whatever process runs them.
-    try std.testing.expectEqual(contracts.Lifecycle.running, try recorded_lifecycle(&fixture, owner_id, "terminal-owner-running"));
-    try std.testing.expectEqual(contracts.Lifecycle.running, try recorded_lifecycle(&fixture, owner_id, "terminal-legacy-live"));
-    // Another owner session is never scanned, even with a gone owner.
-    try std.testing.expectEqual(
-        contracts.Lifecycle.running,
-        try recorded_lifecycle(&fixture, "terminal-other-owner", "terminal-other-gone"),
-    );
+        const owner_id = "terminal-store-owner";
+        try std.testing.expectEqual(contracts.Lifecycle.lost, try recorded_lifecycle(&fixture, owner_id, "terminal-owner-gone"));
+        try std.testing.expectEqual(contracts.Lifecycle.lost, try recorded_lifecycle(&fixture, owner_id, "terminal-legacy-gone"));
+        // A running owner's terminals are never ended, whatever process runs them.
+        try std.testing.expectEqual(contracts.Lifecycle.running, try recorded_lifecycle(&fixture, owner_id, "terminal-owner-running"));
+        try std.testing.expectEqual(contracts.Lifecycle.running, try recorded_lifecycle(&fixture, owner_id, "terminal-legacy-live"));
+        // Another owner session is never scanned, even with a gone owner.
+        try std.testing.expectEqual(
+            contracts.Lifecycle.running,
+            try recorded_lifecycle(&fixture, "terminal-other-owner", "terminal-other-gone"),
+        );
 
-    var forged = claim.view();
-    forged.proof.bytes[0] ^= 1;
-    try std.testing.expectError(
-        error.InvalidHolderProof,
-        fixture.profile.reconcileOwner(forged, 4),
-    );
+        var forged = claim.view();
+        forged.proof.bytes[0] ^= 1;
+        try std.testing.expectError(
+            error.InvalidHolderProof,
+            fixture.profile.reconcileOwner(forged, 4),
+        );
     }
 }
 
@@ -6441,25 +6441,25 @@ test "owner identities round trip and reject malformed text" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const token = try process_identity.ProcessInstanceToken.parse(
-        "linux:00112233445566778899aabbccddeeff:12345",
-    );
-    var buffer: [max_owner_identity_bytes]u8 = undefined;
-    const text = try formatOwnerIdentity(&buffer, text_utils.repeat("c", 32), 77, token);
-    try std.testing.expectEqualStrings(
-        "fx-process-v1/" ++ text_utils.repeat("c", 32) ++ "/77/linux:00112233445566778899aabbccddeeff:12345",
-        text,
-    );
-    const parsed = parse_owner_identity(text).?;
-    try std.testing.expectEqualStrings("77", parsed.pid);
-    try std.testing.expect(parsed.token.eql(token));
-    try std.testing.expectError(
-        error.InvalidOwnerIdentity,
-        formatOwnerIdentity(&buffer, "short", 77, token),
-    );
-    try std.testing.expect(parse_owner_identity("0123456789abcdef0123456789abcdef") == null);
-    try std.testing.expect(parse_owner_identity("fx-process-v1/" ++ text_utils.repeat("c", 32) ++ "/x/linux:00112233445566778899aabbccddeeff:1") == null);
-    try std.testing.expect(parse_owner_identity("fx-process-v1/" ++ text_utils.repeat("c", 32) ++ "/77/not-a-token") == null);
+        const token = try process_identity.ProcessInstanceToken.parse(
+            "linux:00112233445566778899aabbccddeeff:12345",
+        );
+        var buffer: [max_owner_identity_bytes]u8 = undefined;
+        const text = try formatOwnerIdentity(&buffer, text_utils.repeat("c", 32), 77, token);
+        try std.testing.expectEqualStrings(
+            "fx-process-v1/" ++ text_utils.repeat("c", 32) ++ "/77/linux:00112233445566778899aabbccddeeff:12345",
+            text,
+        );
+        const parsed = parse_owner_identity(text).?;
+        try std.testing.expectEqualStrings("77", parsed.pid);
+        try std.testing.expect(parsed.token.eql(token));
+        try std.testing.expectError(
+            error.InvalidOwnerIdentity,
+            formatOwnerIdentity(&buffer, "short", 77, token),
+        );
+        try std.testing.expect(parse_owner_identity("0123456789abcdef0123456789abcdef") == null);
+        try std.testing.expect(parse_owner_identity("fx-process-v1/" ++ text_utils.repeat("c", 32) ++ "/x/linux:00112233445566778899aabbccddeeff:1") == null);
+        try std.testing.expect(parse_owner_identity("fx-process-v1/" ++ text_utils.repeat("c", 32) ++ "/77/not-a-token") == null);
     }
 }
 

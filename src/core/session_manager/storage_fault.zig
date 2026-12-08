@@ -452,19 +452,19 @@ test "a failed sync is reported and changes nothing on disk" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    var tmp = testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    var fault = Fault.init(testing.allocator, testing.io, 3);
-    defer fault.deinit();
-    const s: storage.Storage = .{ .io = testing.io, .fault = &fault };
-    const root: storage.Dir = .{ .handle = tmp.dir };
-    const file = try s.createFile(root, "log");
-    defer s.closeFile(file);
-    try s.writeAt(file, "abc\n", 0);
-    fault.fail_next_sync = true;
-    try testing.expectError(error.Io, s.sync(file));
-    try s.sync(file);
-    try testing.expectEqual(@as(u64, 4), fault.files.items[0].synced);
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        var fault = Fault.init(testing.allocator, testing.io, 3);
+        defer fault.deinit();
+        const s: storage.Storage = .{ .io = testing.io, .fault = &fault };
+        const root: storage.Dir = .{ .handle = tmp.dir };
+        const file = try s.createFile(root, "log");
+        defer s.closeFile(file);
+        try s.writeAt(file, "abc\n", 0);
+        fault.fail_next_sync = true;
+        try testing.expectError(error.Io, s.sync(file));
+        try s.sync(file);
+        try testing.expectEqual(@as(u64, 4), fault.files.items[0].synced);
     }
 }
 
@@ -500,20 +500,20 @@ test "a written file closed without a sync is counted" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    var tmp = testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    var fault = Fault.init(testing.allocator, testing.io, 4);
-    defer fault.deinit();
-    const s: storage.Storage = .{ .io = testing.io, .fault = &fault };
-    const root: storage.Dir = .{ .handle = tmp.dir };
-    const synced = try s.createFile(root, "a");
-    try s.writeAt(synced, "x", 0);
-    try s.sync(synced);
-    s.closeFile(synced);
-    const unsynced = try s.createFile(root, "b");
-    try s.writeAt(unsynced, "y", 0);
-    s.closeFile(unsynced);
-    try testing.expectEqual(@as(usize, 1), fault.closed_unsynced);
+        var tmp = testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        var fault = Fault.init(testing.allocator, testing.io, 4);
+        defer fault.deinit();
+        const s: storage.Storage = .{ .io = testing.io, .fault = &fault };
+        const root: storage.Dir = .{ .handle = tmp.dir };
+        const synced = try s.createFile(root, "a");
+        try s.writeAt(synced, "x", 0);
+        try s.sync(synced);
+        s.closeFile(synced);
+        const unsynced = try s.createFile(root, "b");
+        try s.writeAt(unsynced, "y", 0);
+        s.closeFile(unsynced);
+        try testing.expectEqual(@as(usize, 1), fault.closed_unsynced);
     }
 }
 
