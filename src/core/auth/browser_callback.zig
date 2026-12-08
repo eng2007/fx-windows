@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const compat = @import("../../compat.zig");
 
 const debug_trace = @import("../shared/debug_trace.zig");
@@ -173,6 +174,18 @@ fn listenerReady(
     cancel_flag: Cancellation,
 ) !bool {
     if (cancel_flag.cancelled()) return error.Cancelled;
+    // Windows sockets are AFD endpoints, so Winsock poll cannot serve the
+    // listener; ask AFD instead, waiting in the caller's poll interval.
+    if (comptime builtin.os.tag == .windows) {
+        const started = io_mod.milliTimestamp();
+        while (true) {
+            const pending = try compat.socketAcceptPending(listener.socket.handle);
+            if (cancel_flag.cancelled()) return error.Cancelled;
+            if (pending) return true;
+            if (io_mod.milliTimestamp() - started >= poll_ms) return false;
+            try io_mod.getIo().sleep(.fromMilliseconds(5), .awake);
+        }
+    }
     var fds = [_]compat.SocketPollFd{.{
         .fd = listener.socket.handle,
         .events = compat.POLL_IN,
@@ -199,6 +212,14 @@ fn requestReadable(
             0
         else
             @intCast(@min(remaining_ms, poll_ms));
+        if (comptime builtin.os.tag == .windows) {
+            const pending = try compat.socketReceivePending(socket);
+            if (cancel_flag.cancelled()) return error.Cancelled;
+            if (pending) return true;
+            if (remaining_ms <= 0) return false;
+            try io_mod.getIo().sleep(.fromMilliseconds(@min(wait_ms, 5)), .awake);
+            continue;
+        }
         var fds = [_]compat.SocketPollFd{.{
             .fd = socket,
             .events = compat.POLL_IN,
@@ -620,7 +641,6 @@ const HeldPreconnectProbe = struct {
 };
 
 test "browser callback outruns an idle preconnect held open" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var listener = try bindTestListener();
     defer listener.deinit(io_mod.getIo());
 
@@ -650,7 +670,6 @@ test "browser callback outruns an idle preconnect held open" {
 }
 
 test "browser callback cancels while an idle preconnect is open" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var listener = try bindTestListener();
     defer listener.deinit(io_mod.getIo());
 
@@ -687,7 +706,6 @@ test "browser callback cancels while an idle preconnect is open" {
 }
 
 test "browser callback survives unrelated requests before the redirect" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var listener = try bindTestListener();
     defer listener.deinit(io_mod.getIo());
     const port = listener.socket.address.getPort();
@@ -745,12 +763,10 @@ fn expectResetPreconnectSurvives(hold_ms: u64) !void {
 }
 
 test "browser callback survives a reset preconnect before the redirect" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     try expectResetPreconnectSurvives(100);
 }
 
 test "browser callback survives a reset queued before accept" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     try expectResetPreconnectSurvives(0);
 }
 
@@ -806,7 +822,6 @@ const CorsCallbackProbe = struct {
 };
 
 test "browser callback permits the xAI CORS private-network preflight" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var listener = try bindTestListener();
     defer listener.deinit(io_mod.getIo());
 

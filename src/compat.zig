@@ -1073,6 +1073,57 @@ const afd_poll_accept: u32 = 0x0080;
 /// timeout answers at once, so this only bounds a request that never lands.
 const afd_poll_wait_ms: win.DWORD = 1_000;
 
+/// `AFD_POLL_RECEIVE`: bytes are waiting on a connected socket.
+const afd_poll_receive: u32 = 0x0001;
+/// `AFD_POLL_DISCONNECT` and `AFD_POLL_ABORT`: the peer is gone, so a read
+/// returns end of stream instead of blocking.
+const afd_poll_disconnect: u32 = 0x0008;
+const afd_poll_abort: u32 = 0x0010;
+
+/// Whether a connected socket that `std` created has bytes waiting, or its
+/// peer went away. Same reason as `socketAcceptPending`: the handle is an AFD
+/// endpoint, so `socketPoll` cannot serve it.
+pub fn socketReceivePending(fd: fd_t) !bool {
+    if (comptime is_windows) {
+        const windows = std.os.windows;
+        const event = win.CreateEventW(null, .FALSE, .FALSE, null) orelse return error.Unexpected;
+        defer _ = win.CloseHandle(event);
+        var info: AfdPollInfo = .{
+            .Timeout = 0,
+            .NumberOfHandles = 1,
+            .Exclusive = 0,
+            .Handles = .{.{
+                .Handle = fd,
+                .PollEvents = afd_poll_receive | afd_poll_disconnect | afd_poll_abort,
+                .Status = .SUCCESS,
+            }},
+        };
+        var iosb: windows.IO_STATUS_BLOCK = undefined;
+        switch (windows.ntdll.NtDeviceIoControlFile(
+            fd,
+            event,
+            null,
+            null,
+            &iosb,
+            windows.IOCTL.AFD.POLL,
+            &info,
+            @sizeOf(AfdPollInfo),
+            &info,
+            @sizeOf(AfdPollInfo),
+        )) {
+            .SUCCESS => {},
+            .PENDING => if (win.WaitForSingleObject(event, afd_poll_wait_ms) != win.WAIT_OBJECT_0) return error.Unexpected,
+            else => return error.Unexpected,
+        }
+        return info.NumberOfHandles != 0 and
+            (info.Handles[0].PollEvents &
+                (afd_poll_receive | afd_poll_disconnect | afd_poll_abort)) != 0;
+    } else {
+        var fds = [_]SocketPollFd{.{ .fd = fd, .events = POLL_IN, .revents = 0 }};
+        return try socketPoll(&fds, 0) != 0;
+    }
+}
+
 /// Whether a connection is waiting on a listening socket that `std` created.
 /// `std` opens Windows sockets as AFD endpoints, which are not Winsock
 /// SOCKETs: `socketPoll` answers `WSAENOTSOCK` for them and Winsock's `accept`
