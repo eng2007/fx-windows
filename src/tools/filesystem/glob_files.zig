@@ -875,7 +875,7 @@ test "glob_files distinguishes candidate cap from output cap" {
 }
 
 test "glob_files allows external absolute path search roots" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     // Keep the external root out of std.testing.tmpDir(), whose generated path
     // may contain ignored component names and invalidate this absolute-path case.
@@ -975,7 +975,7 @@ fn runGitForTest(alloc: Allocator, cwd: []const u8, args: []const []const u8) !v
 
 /// A match as the model reads it: / separators on every platform.
 fn displayMatch(match: []const u8, buffer: []u8) []const u8 {
-    if (comptime builtin.os.tag != .windows) return match;
+    if (comptime builtin.target.os.tag != .windows) return match;
     const len = @min(match.len, buffer.len);
     @memcpy(buffer[0..len], match[0..len]);
     std.mem.replaceScalar(u8, buffer[0..len], '\\', '/');

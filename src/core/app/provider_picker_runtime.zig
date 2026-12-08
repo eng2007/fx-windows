@@ -840,7 +840,7 @@ test "method column marks the credential the active provider is using" {
 }
 
 test "a single-method provider exposes its method in the catalog" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var app = ColumnTestApp.init(alloc);
     defer app.deinit();

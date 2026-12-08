@@ -59,7 +59,7 @@ fn onSignal(_: std.posix.SIG) callconv(.c) void {
 }
 
 fn installSignals() void {
-    if (comptime builtin.os.tag != .windows) {
+    if (comptime builtin.target.os.tag != .windows) {
         const action: std.posix.Sigaction = .{
             .handler = .{ .handler = onSignal },
             .mask = std.posix.sigemptyset(),
@@ -73,7 +73,7 @@ fn installSignals() void {
 /// The process entry. It detaches from the session that started it, never
 /// pins a repository's directory, and serves until it is stopped.
 pub fn run(alloc: Allocator, fx_home: []const u8, client_version: []const u8) !void {
-    if (comptime builtin.os.tag != .windows) {
+    if (comptime builtin.target.os.tag != .windows) {
         _ = std.c.setsid();
         // The owner must not hold a repo's directory after its last session ends.
         _ = std.c.chdir("/");
@@ -1615,7 +1615,7 @@ fn registerFor(c: *TestClient, server: []const u8) !void {
 }
 
 test "cancelling a connection's reader ends it without closing the socket" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     // The owner relies on this: a reader blocked in a socket read ends when
     // its task is cancelled, so a socket is never closed under the read.
     const io = testing.io;
@@ -2262,7 +2262,7 @@ test "a second owner on one fx home returns at once with the lock busy" {
 }
 
 test "stopping the owner with a connected client returns within 2 s, and the client sees the connection end" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const alloc = testing.allocator;
@@ -2364,7 +2364,7 @@ test "a call's end that cannot be built is replaced by one that ends the call" {
 }
 
 test "a failing server's status reaches a client before the phase frame that ends its wait" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const home = try shortHome(alloc);
     defer removeHome(alloc, home);

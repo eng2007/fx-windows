@@ -942,7 +942,7 @@ test "Linux proc helpers treat missing process data as vanished" {
 }
 
 test "process-group exclusion preserves the captured command grace" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         try std.testing.expect(shouldSignalProcess(41, null));
@@ -968,7 +968,7 @@ test "stale process identities cannot become traversal roots" {
 }
 
 test "child admission binds the observed process to its expected parent" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const snapshot = ProcessSnapshot{
@@ -996,7 +996,7 @@ test "macOS lineage identity matches only the same unique process" {
 }
 
 test "checked signal delivery distinguishes vanished stale and failed targets" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const FakeEffects = struct {
@@ -1053,7 +1053,7 @@ test "checked signal delivery distinguishes vanished stale and failed targets" {
 }
 
 test "checked signal delivery keeps vanished stale and excluded targets complete" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const FakeEffects = struct {
@@ -1097,7 +1097,7 @@ test "checked signal delivery keeps vanished stale and excluded targets complete
 }
 
 test "natural completion detaches only processes that left the command session" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const command_session: std.posix.pid_t = 500;
@@ -1121,7 +1121,7 @@ test "natural completion detaches only processes that left the command session" 
 }
 
 test "natural completion stops attached processes and keeps detached daemons" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const FakeEffects = struct {
@@ -1206,7 +1206,7 @@ test "natural completion stops attached processes and keeps detached daemons" {
 }
 
 test "a kill stops every tracked process before killing any" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const FakeEffects = struct {
@@ -1302,7 +1302,7 @@ test "a stopped child, an exited child, and a gone pid count as stopped, and a r
 }
 
 test "a kill resumes the processes it stopped but did not kill" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const FakeEffects = struct {
@@ -1402,7 +1402,7 @@ test "a kill resumes the processes it stopped but did not kill" {
 }
 
 test "natural completion keeps an unreadable process attached and reports it" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const FakeEffects = struct {
@@ -1767,7 +1767,7 @@ test "tracked identity distinguishes process instances" {
 }
 
 test "zombie snapshots are terminal process state" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const live = ProcessSnapshot{

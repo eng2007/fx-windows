@@ -4183,7 +4183,7 @@ test "running shell snapshot leaves continuation intent to the caller" {
 }
 
 test "registered shell empty observation waits through one managed execution" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime @import("builtin").target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = managed_execution.Runtime.init(alloc);
@@ -4440,7 +4440,7 @@ const SteeringCancelTest = struct {
 };
 
 test "a turn cancel stops the command steering detached and keeps a background one" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime @import("builtin").target.os.tag == .wasi) return;
     var t: SteeringCancelTest = undefined;
     try t.init(std.testing.allocator);
@@ -4473,7 +4473,7 @@ test "a turn cancel stops the command steering detached and keeps a background o
 }
 
 test "a turn cancel stops more steered commands than run at once, also when no task can start" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime @import("builtin").target.os.tag == .wasi) return;
     for ([_]bool{ false, true }) |no_task| {
         var t: SteeringCancelTest = undefined;
@@ -4512,7 +4512,7 @@ test "a turn cancel stops more steered commands than run at once, also when no t
 }
 
 test "shutdown while a turn cancel's stops run ends every command and frees the stops" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime @import("builtin").target.os.tag == .wasi) return;
     // An agent or instance close lets the stops finish; process exit cuts
     // them short and ends the commands itself.
@@ -4543,7 +4543,7 @@ test "shutdown while a turn cancel's stops run ends every command and frees the 
 }
 
 test "a turn cancel keeps a command that steering cut short only in an interact poll" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime @import("builtin").target.os.tag == .wasi) return;
     var t: SteeringCancelTest = undefined;
     try t.init(std.testing.allocator);

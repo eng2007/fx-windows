@@ -1435,7 +1435,7 @@ test "stored key existence never loads secret bytes" {
 }
 
 test "credential source presence reads metadata without parsing session secrets" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1988,7 +1988,7 @@ test "a malformed successful fx login refresh retires the session" {
 }
 
 test "an fx login refresh retires the consumed token when durable replacement fails" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var fixture = try ExpiredFxLoginFixture.install(alloc);
     defer fixture.deinit();

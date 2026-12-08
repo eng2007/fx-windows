@@ -353,7 +353,7 @@ pub const Storage = struct {
         try s.mutate();
         assertComponent(old_name);
         assertComponent(new_name);
-        if (comptime builtin.os.tag == .windows) {
+        if (comptime builtin.target.os.tag == .windows) {
             // Windows hard links need full paths and std offers no wrapper, so
             // the blob is copied. A fork's bytes stay intact; they are just
             // not shared with the source session.
@@ -483,7 +483,7 @@ fn assertComponent(name: []const u8) void {
 /// no-op.
 fn syncHandle(file: Io.File, io: Io) Error!void {
     file.sync(io) catch |err| {
-        if (comptime builtin.os.tag == .windows) {
+        if (comptime builtin.target.os.tag == .windows) {
             if (err == error.AccessDenied) return;
         }
         return translate(err);
@@ -533,7 +533,7 @@ test "an I/O failure keeps its OS cause, and only unknown ones become Io (D29)" 
 }
 
 test "folders are 0700 and files are 0600" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         var tmp = testing.tmpDir(.{ .iterate = true });
@@ -551,7 +551,7 @@ test "folders are 0700 and files are 0600" {
 }
 
 test "a read-only file is written through its own handle and opens read-only only" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         var tmp = testing.tmpDir(.{ .iterate = true });
@@ -573,7 +573,7 @@ test "a read-only file is written through its own handle and opens read-only onl
 }
 
 test "openRoot creates the root 0700 and refuses a symlinked root" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         var tmp = testing.tmpDir(.{ .iterate = true });
@@ -606,7 +606,7 @@ test "openRoot creates the root 0700 and refuses a symlinked root" {
 }
 
 test "symlinks under the root are refused" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         var tmp = testing.tmpDir(.{ .iterate = true });

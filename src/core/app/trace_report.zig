@@ -868,7 +868,7 @@ fn countOpenFileDescriptors() ?usize {
 }
 
 fn processMemorySnapshot(alloc: std.mem.Allocator, pid: u64) ![]u8 {
-    if (comptime @import("builtin").os.tag == .windows) return error.ProcessStatsUnavailable;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.ProcessStatsUnavailable;
     const pid_text = try alloc.print("{d}", .{pid});
     defer alloc.free(pid_text);
     const result = try std.process.run(alloc, io_mod.getIo(), .{
@@ -3372,7 +3372,7 @@ test "trace last crash record names the time of the crash it includes" {
 }
 
 test "trace last crash read refuses a FIFO and reads a regular file" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const fifo_c = struct {
         extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
     };
@@ -3585,7 +3585,7 @@ test "trace last crash read reports a file over the cap as too_large" {
 }
 
 test "trace log read refuses a FIFO at its path and writes no trace log" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const fifo_c = struct {
         extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
     };
@@ -5912,7 +5912,7 @@ test "trace problems list a failure the window no longer holds" {
 }
 
 test "trace shell record says how commands start and what startup files redefine" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var ready = traceTestShellView("ready");
     // An alias's first word can hold a secret, so `alias_of` is masked.
     const secret_target = "AI_GATEWAY_API_KEY=abcdefghijklmnop";

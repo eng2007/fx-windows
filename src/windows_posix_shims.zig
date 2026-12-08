@@ -55,7 +55,7 @@ fn tcsetattr(_: c_int, _: c_int, _: ?*const anyopaque) callconv(.c) c_int {
 pub fn install() void {}
 
 comptime {
-    if (builtin.os.tag == .windows) {
+    if (builtin.target.os.tag == .windows) {
         @export(&kill, .{ .name = "kill" });
         @export(&pipe, .{ .name = "pipe" });
         @export(&mkfifo, .{ .name = "mkfifo" });

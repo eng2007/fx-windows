@@ -2570,7 +2570,7 @@ test "prepare emits explicit empty and no-change notices" {
 }
 
 test "prepare terminal-encodes hostile path and preview content" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -3489,7 +3489,7 @@ test "apply rejects a target pathname replaced during final preimage validation"
 }
 
 test "apply rejects a parent moved during final preimage validation" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try tmp.dir.createDir(std.testing.io, "parent", .default_dir);
@@ -3546,7 +3546,7 @@ test "apply rejects a parent moved during final preimage validation" {
 }
 
 test "apply commits through a parent moved after final validation" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try tmp.dir.createDir(std.testing.io, "parent", .default_dir);
@@ -3657,7 +3657,7 @@ test "apply observes cancellation between bounded stage writes" {
 }
 
 test "apply rejects replacement of transaction-created parent directories" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     inline for ([_]CreatedParentReplacement{ .shallow, .deep }) |replacement| {
         var tmp = std.testing.tmpDir(.{ .iterate = true });
         defer tmp.cleanup();

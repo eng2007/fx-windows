@@ -4610,7 +4610,7 @@ test "parent web_fetch tool-call metric omits URL and fetched result content" {
 }
 
 test "a call reads the startup files only when admission resolves it to a user-profile run" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const builtin_tools = @import("../../builtins/tools.zig");
     var rt = TestRuntime{ .tool_registry = builtin_tools.registry };
     defer rt.deinit(std.testing.allocator);
@@ -4963,7 +4963,7 @@ test "local file mutations bypass review while external mutations use exact revi
 }
 
 test "main file mutation producer rejects wildcard-bearing grant roots before prompt publication" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5462,7 +5462,7 @@ test "file mutation lifecycle decodes each call at most once" {
 }
 
 test "file mutation preflight separates edit approval from equality disclosure" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5680,7 +5680,7 @@ test "web_fetch exact session grant authorizes only matching canonical domain" {
 }
 
 test "request tool permission honors configured deny and allow rules" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5821,7 +5821,7 @@ test "executeToolCall carries authoritative read coverage metadata" {
 }
 
 test "executeToolCall traces non-text grep skips in normal runtime" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5890,7 +5890,7 @@ test "executeToolCall searches large files in normal runtime" {
 }
 
 test "executeToolCall returns failure status for missing grep path" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5914,7 +5914,7 @@ test "executeToolCall returns failure status for missing grep path" {
 }
 
 test "executeToolCall returns friendly failure for missing read_file path" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -7782,7 +7782,7 @@ test "toolbox skill open preserves resource and discovery notices separately" {
 }
 
 test "toolbox open loads the exact advertised duplicate and rejects ambiguous or untrusted locations" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

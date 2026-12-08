@@ -3502,7 +3502,7 @@ test "session_commands model picker emits one combined preference transaction" {
 }
 
 test "session_commands user save notice uses one post-commit load after legacy cleanup" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
@@ -3536,7 +3536,7 @@ test "session_commands user save notice uses one post-commit load after legacy c
 }
 
 test "session_commands durable user save survives post-commit resolver failure" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 

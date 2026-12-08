@@ -54,7 +54,7 @@ fn isLoopbackE2eUpgradeBase(url: []const u8) bool {
 }
 
 pub const platform = platformFromTarget() orelse
-    (if (builtin.os.tag == .windows) "windows" else @compileError("unsupported platform for auto-upgrade (requires macOS or Linux, x86_64 or aarch64)"));
+    (if (builtin.target.os.tag == .windows) "windows" else @compileError("unsupported platform for auto-upgrade (requires macOS or Linux, x86_64 or aarch64)"));
 
 fn platformFromTarget() ?[]const u8 {
     const os: ?[]const u8 = switch (builtin.target.os.tag) {
@@ -503,7 +503,7 @@ fn readAbsoluteFile(alloc: Allocator, path: []const u8) ![]u8 {
 }
 
 test "platform string is valid" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     try std.testing.expect(platform.len > 0);
     try std.testing.expect(std.mem.find(u8, platform, "-") != null);
 }

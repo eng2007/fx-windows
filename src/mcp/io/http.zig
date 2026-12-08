@@ -1204,7 +1204,7 @@ fn answerKept(stream: Io.net.Stream, drop: Drop, requests: *std.atomic.Value(u32
             .reset => {
                 // Once the client has read the answer: a reset, not an end.
                 try Io.sleep(testing.io, .fromMilliseconds(50), .awake);
-                if (comptime @import("builtin").os.tag != .windows) {
+                if (comptime @import("builtin").target.os.tag != .windows) {
                     try std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&std.posix.linger{ .onoff = 1, .linger = 0 }));
                 }
                 return;
@@ -1308,7 +1308,7 @@ test "a request whose send fails goes out once more, on a new connection, and re
 }
 
 test "a kept connection is used again, unless the client sat idle past max_idle_ms" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     for ([_]u32{ 60_000, 0 }, [_]u32{ 1, 2 }) |max_idle_ms, connections| {
         var kept: Kept = undefined;
         try kept.start(.keep);

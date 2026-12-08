@@ -170,7 +170,7 @@ fn get(port: u16, target: []const u8, out: []u8) ![]const u8 {
 const authorize_s1 = "https://as.example/authorize?response_type=code&client_id=c&state=s1&code_challenge=x";
 
 test "the return of this sign-in is the callback address; other requests and returns get a 404 and the wait goes on" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var listener = try Listener.open(testing.io, null);
     defer listener.close(testing.io);
     try testing.expect(listener.port != 0);
@@ -205,7 +205,7 @@ test "the return of this sign-in is the callback address; other requests and ret
 }
 
 test "a return before the sign-in's state is known is a 404" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var listener = try Listener.open(testing.io, null);
     defer listener.close(testing.io);
     const Browser = struct {
@@ -234,7 +234,7 @@ test "a return before the sign-in's state is known is a 404" {
 }
 
 test "a silent connection, like a browser's spare one, doesn't hold up the return" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var listener = try Listener.open(testing.io, null);
     defer listener.close(testing.io);
     listener.expect(testing.io, authorize_s1);
@@ -270,7 +270,7 @@ test "a silent connection, like a browser's spare one, doesn't hold up the retur
 }
 
 test "a localhost listener, as for Slack's app, says localhost in the redirect and in the address it hands on" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var listener = try Listener.open(testing.io, null);
     defer listener.close(testing.io);
     listener.localhost = true;
@@ -301,7 +301,7 @@ test "a localhost listener, as for Slack's app, says localhost in the redirect a
 }
 
 test "a refused sign-in comes back to the failure page; someone else's refusal is a 404" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var listener = try Listener.open(testing.io, null);
     defer listener.close(testing.io);
     listener.expect(testing.io, authorize_s1);

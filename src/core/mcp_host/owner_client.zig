@@ -148,7 +148,7 @@ pub const Client = struct {
             .stdin = .ignore,
             .stdout = .ignore,
             .stderr = .ignore,
-            .pgid = if (comptime builtin.os.tag == .windows) null else 0,
+            .pgid = if (comptime builtin.target.os.tag == .windows) null else 0,
         }) catch |err| {
             debug_trace.logf("mcp-owner", "owner not started err={s}", .{@errorName(err)});
             return;
@@ -170,7 +170,7 @@ pub const Client = struct {
     /// and one already reaped, or that no longer waits for its parent, is
     /// dropped: either way nothing waits for it any more.
     fn reapSpawned(c: *Client) void {
-        if (comptime builtin.os.tag == .windows) {
+        if (comptime builtin.target.os.tag == .windows) {
             // Windows reaps children through their handles; nothing is waited
             // on here.
             c.spawned.clearRetainingCapacity();
@@ -500,7 +500,7 @@ fn silentPeer(io: std.Io, path: []const u8) void {
 fn wakeNothing(_: *anyopaque) void {}
 
 test "closing a client whose reader waits for a frame returns at once" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const home = try shortHome(alloc, "close");
     defer {
@@ -560,7 +560,7 @@ test "a welcome from another wire version is sharing unavailable" {
 }
 
 test "a session that stops taking frames caps its queue and stops sharing" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const home = try shortHome(alloc, "cap");
     defer {
@@ -647,7 +647,7 @@ test "a peer that never welcomes the client makes it give up by its deadline" {
 }
 
 test "an owner the session starts is reaped once it exits, so none stays a zombie" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const alloc = testing.allocator;

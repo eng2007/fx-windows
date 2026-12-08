@@ -6367,7 +6367,7 @@ fn recorded_lifecycle(
 }
 
 test "owner reconcile ends only terminals whose owner process is gone" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const alloc = std.testing.allocator;
@@ -6438,7 +6438,7 @@ test "owner reconcile ends only terminals whose owner process is gone" {
 }
 
 test "owner identities round trip and reject malformed text" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const token = try process_identity.ProcessInstanceToken.parse(

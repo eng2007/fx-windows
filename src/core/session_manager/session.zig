@@ -577,7 +577,7 @@ pub const Session = struct {
         s.writeLockPid(lock, currentPid());
         s.syncDir(dir) catch |io_err| return storage.ioFault(io_err);
         if (!rename_first) {
-            if (comptime builtin.os.tag == .windows) {
+            if (comptime builtin.target.os.tag == .windows) {
                 // Windows refuses to rename a directory while files inside it
                 // are open. Close the log and the lock, publish, then reopen
                 // both in the published folder and hold the lock again.
@@ -3055,7 +3055,7 @@ const session_tests = struct {
     }
 
     test "a failed write or sync reports its OS cause, and every later call reports it too (D40)" {
-        if (comptime @import("builtin").os.tag == .windows) {
+        if (comptime @import("builtin").target.os.tag == .windows) {
             return error.SkipZigTest;
         } else {
             if (!hooks) return error.SkipZigTest;
@@ -4217,7 +4217,7 @@ const session_model_tests = struct {
     }
 
     test "Lifecycle trace: planted bug, rename before the log sync" {
-        if (comptime @import("builtin").os.tag == .windows) {
+        if (comptime @import("builtin").target.os.tag == .windows) {
             return error.SkipZigTest;
         } else {
             try runLifecycleTrace("planted-rename_before_fsync", .rename_before_fsync, false);
@@ -4564,7 +4564,7 @@ const session_model_tests = struct {
     }
 
     test "WriterLock trace: planted bug, resume skips the flock" {
-        if (comptime @import("builtin").os.tag == .windows) {
+        if (comptime @import("builtin").target.os.tag == .windows) {
             return error.SkipZigTest;
         } else {
             try runLockTrace("planted-skip_flock", .skip_flock);

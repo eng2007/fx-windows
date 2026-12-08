@@ -5,7 +5,7 @@ const builtin = @import("builtin");
 /// access control lists rather than a mode, and its Permissions enum has no
 /// `fromMode`, so the value is unused there.
 pub fn fromMode(mode: u32) std.Io.File.Permissions {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         return @fromBackingInt(@intCast(0));
     } else {
         return std.Io.File.Permissions.fromMode(mode);
@@ -16,7 +16,7 @@ pub fn fromMode(mode: u32) std.Io.File.Permissions {
 /// private-file value the POSIX path would check for; the privacy checks that
 /// compare against it rely on the Windows ACL instead.
 pub fn toMode(permissions: std.Io.File.Permissions) u32 {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         return 0o600;
     } else {
         return @intCast(permissions.toMode());
@@ -25,7 +25,7 @@ pub fn toMode(permissions: std.Io.File.Permissions) u32 {
 
 /// The mode of a directory's Permissions. See `toMode`.
 pub fn dirToMode(permissions: std.Io.File.Permissions) u32 {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         return 0o700;
     } else {
         return @intCast(permissions.toMode());
@@ -34,7 +34,7 @@ pub fn dirToMode(permissions: std.Io.File.Permissions) u32 {
 
 /// Applies permissions to a directory entry. Windows has no POSIX mode bits
 /// and std's Dir.setFilePermissions panics there, so it is a no-op.
-pub const setDirEntryPermissions = if (builtin.os.tag == .windows) struct {
+pub const setDirEntryPermissions = if (builtin.target.os.tag == .windows) struct {
     pub fn apply(_: std.Io.Dir, _: std.Io, _: []const u8, _: std.Io.File.Permissions, _: std.Io.Dir.SetFilePermissionsOptions) !void {}
 }.apply else struct {
     pub fn apply(

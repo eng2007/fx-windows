@@ -1301,7 +1301,7 @@ test "prompt history recall restores compact paste backing" {
 }
 
 test "prompt history recall restores image snapshots with fresh ids and exact skills" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const original_bytes = "\x89PNG\r\n\x1a\nhistory";
     var tmp = std.testing.tmpDir(.{});
@@ -1664,7 +1664,7 @@ test "prompt history restores the saved draft after editing a recalled entry" {
 }
 
 test "prompt history restores the complete saved semantic draft" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const original_bytes = "\x89PNG\r\n\x1a\nsaved-draft";
     var tmp = std.testing.tmpDir(.{});
@@ -1856,7 +1856,7 @@ test "prompt history limit counts registered paste backing text" {
 }
 
 test "prompt history corrupt image rejection preserves the active draft" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const original_bytes = "\x89PNG\r\n\x1a\nhistory";
     var tmp = std.testing.tmpDir(.{});
@@ -4042,7 +4042,7 @@ fn readTraceFileForTest(alloc: Allocator, path: []const u8) ![]u8 {
 }
 
 test "line kill and repeated yank preserve images and exact skill provenance" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const original_bytes = "\x89PNG\r\n\x1a\noriginal";
     var tmp = std.testing.tmpDir(.{});
@@ -4768,7 +4768,7 @@ test "known-id pasted scans reject dense different-id prefixes" {
 }
 
 test "atomic line deletion trace logs dropped backing without sensitive contents" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

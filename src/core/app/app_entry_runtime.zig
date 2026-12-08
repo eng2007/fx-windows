@@ -1254,7 +1254,7 @@ test "app entry writes exact resume handoff after interactive teardown" {
 }
 
 test "app entry bounds graceful-exit SIGINT suppression to handoff lifetime" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const alloc = std.testing.allocator;

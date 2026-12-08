@@ -1318,7 +1318,7 @@ test "capture retention: check never maintains, and a cancelled maintenance reco
 }
 
 test "capture retention: a usage file with times out of range is no cache and nothing overflows" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

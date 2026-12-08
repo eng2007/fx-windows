@@ -82,7 +82,7 @@ pub fn build(b: *std.Build) void {
             // A sanitized build keeps its frame pointers and symbols, so race
             // reports show whole stacks and name the code.
             .omit_frame_pointer = !sanitize_thread,
-            .unwind_tables = if (builtin.os.tag == .windows) .sync else .none,
+            .unwind_tables = if (builtin.target.os.tag == .windows) .sync else .none,
             .error_tracing = false,
             .strip = optimize != .debug and !sanitize_thread,
             .sanitize_thread = sanitize_thread,
@@ -410,7 +410,7 @@ fn addWasmArtifact(
             .stack_check = false,
             .stack_protector = false,
             .omit_frame_pointer = true,
-            .unwind_tables = if (builtin.os.tag == .windows) .sync else .none,
+            .unwind_tables = if (builtin.target.os.tag == .windows) .sync else .none,
             .error_tracing = false,
             .strip = true,
         }),
@@ -463,7 +463,7 @@ fn addNapiArtifact(
             .stack_check = false,
             .stack_protector = false,
             .omit_frame_pointer = false,
-            .unwind_tables = if (builtin.os.tag == .windows) .sync else .none,
+            .unwind_tables = if (builtin.target.os.tag == .windows) .sync else .none,
             .error_tracing = false,
             .strip = true,
         }),

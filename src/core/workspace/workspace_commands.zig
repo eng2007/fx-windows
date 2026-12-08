@@ -556,7 +556,7 @@ test "shared workspace mutation classifies indeterminate durable state" {
 }
 
 test "workspace access reconciliation accepts only intended or previous saved state" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -636,7 +636,7 @@ test "workspace access reconciliation accepts only intended or previous saved st
 }
 
 test "workspace access reconciliation rejects a retargeted durable source" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

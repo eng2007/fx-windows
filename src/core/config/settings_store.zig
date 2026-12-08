@@ -3050,7 +3050,7 @@ test "oversized migration candidate fails before creating recovery snapshot" {
 }
 
 test "user permission mutation preserves local rules" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3091,7 +3091,7 @@ test "user permission mutation preserves local rules" {
 }
 
 test "permission mutation validates scope paths and isolates remove and reset" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3440,7 +3440,7 @@ test "startup scrollback false is a present user patch" {
 }
 
 test "startup scrollback user patch removes matching legacy workspace value" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3464,7 +3464,7 @@ test "startup scrollback user patch removes matching legacy workspace value" {
 }
 
 test "unrelated user patch preserves inert output level values" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3581,7 +3581,7 @@ test "symlinked durable home is rejected before reading settings" {
 }
 
 test "read only settings rejects group or world writable policy files" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3620,7 +3620,7 @@ test "read only settings rejects group or world writable policy files" {
 }
 
 test "tightening read-only open removes group and other write access and records it" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3663,7 +3663,7 @@ test "tightening read-only open removes group and other write access and records
 }
 
 test "read-only settings refuse a group or an other write bit alone, and tightening clears it" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     // The home and file modes, and the modes tightening leaves.
     const cases = [_]struct { home: std.posix.mode_t, file: std.posix.mode_t, tight_home: std.posix.mode_t, tight_file: std.posix.mode_t }{
@@ -4013,7 +4013,7 @@ test "workspace directory clear removes the final empty workspace" {
 }
 
 test "workspace directory mutations use workspace access path identity" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4104,7 +4104,7 @@ test "workspace directory mutations use workspace access path identity" {
 }
 
 test "workspace directory removal uses observed sources and preserves unseen concurrent sources" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4166,7 +4166,7 @@ test "workspace directory removal uses observed sources and preserves unseen con
 }
 
 test "workspace directory removal stabilizes observed survivor identity" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4384,7 +4384,7 @@ test "workspace directory add counts an unseen command line root once" {
 }
 
 test "workspace directory existing add stabilizes a retargeted observed source" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4442,7 +4442,7 @@ test "workspace directory existing add stabilizes a retargeted observed source" 
 }
 
 test "workspace directory capacity compaction uses observed source identities" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

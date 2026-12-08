@@ -437,7 +437,7 @@ test "web_fetch binary artifact write is byte exact" {
 }
 
 test "web_fetch on a v2 session keeps a download as a blob the model opens by path (D44, D49)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -606,7 +606,7 @@ test "web_fetch artifact store rejects a symlinked store directory" {
 }
 
 test "web_fetch artifact store creates private managed directories" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

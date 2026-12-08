@@ -2399,7 +2399,7 @@ fn workspaceOverrideObject(root: *std.json.Value, workspace_root: []const u8) !*
 }
 
 test "discoverPathsFromHome returns home-backed and workspace paths" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var paths = try discoverPathsFromHome(std.testing.allocator, "/Users/tester", "/tmp/workspace");
     defer paths.deinit(std.testing.allocator);
 
@@ -2439,7 +2439,7 @@ test "merged settings rejects symlinked durable root reload path" {
 }
 
 test "merged settings rejects writable user policy files" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
@@ -2470,7 +2470,7 @@ test "merged settings rejects writable user policy files" {
 }
 
 test "discoverPathsFromHome trims trailing workspace slashes" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var paths = try discoverPathsFromHome(std.testing.allocator, "/home/me", "/tmp/workspace///");
     defer paths.deinit(std.testing.allocator);
 
@@ -2483,7 +2483,7 @@ test "discoverPathsFromHome rejects empty workspace root" {
 }
 
 test "discoverPaths with absent HOME returns owned workspace paths only" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const home = try TestHome.install(std.testing.allocator, null);
     defer home.deinit();
 
@@ -3408,7 +3408,7 @@ test "parsePermissionAction accepts only exact case-insensitive labels" {
 }
 
 test "userSettingsPath follows absent and present HOME" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     {
         const home = try TestHome.install(std.testing.allocator, null);
         defer home.deinit();
@@ -3427,7 +3427,7 @@ test "userSettingsPath follows absent and present HOME" {
 }
 
 test "HOME test helper remains stable across absent A and B states" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     {
         const home = try TestHome.install(std.testing.allocator, null);
         defer home.deinit();
@@ -4563,7 +4563,7 @@ test "invalid user model emits typed diagnostic and project model is ignored" {
 }
 
 test "detailed settings remove loose write access, load, and note it once" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
@@ -4744,7 +4744,7 @@ test "additional directories load only from the current profile workspace" {
 }
 
 test "detailed settings retain raw additional directory sources beside canonical entries" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

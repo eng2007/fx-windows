@@ -241,7 +241,7 @@ test "stored key file round-trips byte-identically at mode 0600" {
 }
 
 test "stored key file refusal stays distinguishable from absence" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var fx_dir = io_mod.VerifiedDir{

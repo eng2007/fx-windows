@@ -70,7 +70,7 @@ var record_buf: [record_buf_bytes]u8 = undefined;
 /// no record.
 pub fn prepare(home: []const u8) void {
     path_len = 0;
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         // The crash record is written through POSIX descriptors, which Windows
         // does not provide; the default panic output stays unchanged.
         return;
@@ -186,7 +186,7 @@ var segfault_msg_buf: [segfault_msg_bytes]u8 = undefined;
 /// written to stderr.
 fn saveRecord(error_name: []const u8, msg: []const u8) void {
     if (path_len == 0) return;
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         // The crash record is written through POSIX descriptors, which Windows
         // does not provide; `prepare` leaves no path, so nothing is saved.
         return;
@@ -447,7 +447,7 @@ test "crash panic keeps a note instead of a message that is not UTF-8" {
 }
 
 test "crash panic writes the record when only the fx folder exists" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(std.testing.io, ".fx");
@@ -463,7 +463,7 @@ test "crash panic writes the record when only the fx folder exists" {
 }
 
 test "crash panic renames the temporary file over the crash file and leaves none" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(std.testing.io, ".fx/diagnostics");
@@ -480,7 +480,7 @@ test "crash panic renames the temporary file over the crash file and leaves none
 }
 
 test "crash panic keeps the last record when the temporary file cannot be written" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(std.testing.io, ".fx/diagnostics");
@@ -566,7 +566,7 @@ test "crash panic segfault message fits the longest name and two full addresses"
 }
 
 test "crash panic saves the record when a FIFO sits at the temporary path" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(std.testing.io, ".fx/diagnostics");
@@ -588,7 +588,7 @@ test "crash panic saves the record when a FIFO sits at the temporary path" {
 }
 
 test "crash panic saves a private file over a leftover file of another mode" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         var tmp = std.testing.tmpDir(.{});
@@ -618,7 +618,7 @@ test "crash panic saves a private file over a leftover file of another mode" {
 }
 
 test "crash panic creates the fx folder and the diagnostics folder when both are missing" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const home = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, ".");
@@ -638,7 +638,7 @@ test "crash panic creates the fx folder and the diagnostics folder when both are
 }
 
 test "crash panic prepare sets no path when the crash file path is too long" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         defer path_len = 0;
@@ -658,7 +658,7 @@ test "crash panic prepare sets no path when the crash file path is too long" {
 }
 
 test "crash panic writes the record to the prepared file" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(std.testing.io, ".fx/diagnostics");
@@ -680,7 +680,7 @@ test "crash panic writes the record to the prepared file" {
 }
 
 test "crash panic keeps a full report on disk once it is noted as saved" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     defer handling.store(false, .seq_cst);
     handling.store(false, .seq_cst);
     var tmp = std.testing.tmpDir(.{});
@@ -742,7 +742,7 @@ test "crash panic does not write through a link at the fx folder" {
 fn stderrWhile(tmp: *std.testing.TmpDir, name: []const u8, run: *const fn () void) ![]u8 {
     const out = try tmp.dir.createFile(std.testing.io, name, .{ .read = true });
     defer out.close(std.testing.io);
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         // Stderr redirection through dup(2) is POSIX; the Windows crash-record
         // tests are skipped, so nothing is captured here.
         run();
@@ -773,7 +773,7 @@ fn saveWithoutPath() void {
 }
 
 test "crash panic says on stderr when its save fails, and says nothing when a save is skipped" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     defer handling.store(false, .seq_cst);
     handling.store(false, .seq_cst);
     var tmp = std.testing.tmpDir(.{});

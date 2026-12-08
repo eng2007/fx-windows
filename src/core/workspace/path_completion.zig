@@ -331,7 +331,7 @@ test "path completion browses bare current and parent directories" {
 }
 
 test "path completion enumerates immediate entries with deterministic bounded order" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -530,7 +530,7 @@ test "path completion validates the current explicit candidate kind" {
 }
 
 test "path completion cancellable operation uses captured HOME and literal parent bytes" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

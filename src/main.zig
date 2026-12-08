@@ -10,7 +10,7 @@ const env_settings = @import("core/config/env_settings.zig");
 
 /// Opens the platform's null device for a test that only needs a write sink.
 fn openTestSink() !std.Io.File {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         return std.Io.Dir.openFileAbsolute(std.testing.io, "\\\\.\\NUL", .{ .mode = .write_only });
     }
     return std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
@@ -4045,7 +4045,7 @@ fn namesNonFolderRaw(path: []const u8) bool {
 }
 
 test "FX_HOME is refused only when it is a file or a path through one" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(io_mod.getIo(), .{ .sub_path = "file", .data = "" });
@@ -4159,7 +4159,7 @@ fn rawArgs(c_argc: c_int, c_argv: [*][*:0]c_char) []const [*:0]const u8 {
 }
 
 fn argsFromRaw(raw_args: []const [*:0]const u8) std.process.Args {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         // Windows process arguments are one UTF-16 command line. Rebuild it
         // from the CRT's argv with the quoting rules CommandLineToArgvW uses.
         const gpa = std.heap.page_allocator;
@@ -4167,7 +4167,7 @@ fn argsFromRaw(raw_args: []const [*:0]const u8) std.process.Args {
         for (raw_args, 0..) |arg, i| {
             if (i > 0) out.append(gpa, ' ') catch unreachable;
             const s = std.mem.span(arg);
-            const needs_quotes = std.mem.indexOfAny(u8, s, " \t\n\"") != null;
+            const needs_quotes = std.mem.findAny(u8, s, " \t\n\"") != null;
             if (needs_quotes) out.append(gpa, '"') catch unreachable;
             var backslashes: usize = 0;
             for (s) |c| {
@@ -4210,7 +4210,7 @@ fn processIoOptions(process_args: std.process.Args, env_block: std.process.Envir
 }
 
 fn environBlockFromRaw(raw_env: RawEnviron) std.process.Environ.Block {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         // Windows hands the process one UTF-16 environment block; std reads it
         // from the process itself instead of a byte slice.
         return .{ .use_global = true };
@@ -4501,7 +4501,7 @@ test "lightweight local commands do not request early threaded io" {
 }
 
 test "process io connects through a reachable address while fx tasks hold every async slot" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         // This test builds the process Io from processIoOptions instead of using
@@ -4791,7 +4791,7 @@ test "interactive startup does not begin with synthetic resize pending" {
 }
 
 test "session reset traces and clears active paste state" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4843,7 +4843,7 @@ test "session reset traces and clears active paste state" {
 }
 
 test "fresh session resize preflight keeps a pending draft until geometry settles" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var sink = try openTestSink();
     defer sink.close(io_mod.getIo());
@@ -5750,7 +5750,7 @@ test {
     _ = @import("core/tooling/tool_projection.zig");
     _ = @import("core/tooling/tool_dispatch.zig");
     _ = @import("core/tooling/tool_set.zig");
-    if (comptime @import("builtin").os.tag != .windows) {
+    if (comptime @import("builtin").target.os.tag != .windows) {
         // The JS host surface declares `extern "fx"` entry points that only a
         // libfx host provides; a Windows test build has no import library for
         // them, so those host-surface tests stay off Windows.
@@ -6598,7 +6598,7 @@ test "runs handed to hidden agents during a pending handoff stay held in their o
 }
 
 test "slot threads that cancel runs held by a pending handoff get them back" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var app = App{ .alloc = alloc };
     defer app.shell.deinit(alloc);
@@ -6678,7 +6678,7 @@ test "slot threads that cancel runs held by a pending handoff get them back" {
 }
 
 test "a hosted run whose stop came first is refused when the main loop would start it" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

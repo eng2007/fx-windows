@@ -36,7 +36,7 @@ const TranscriptBuffer = viewport_selection.TranscriptBuffer;
 const VisibleTranscriptLine = viewport_selection.VisibleTranscriptLine;
 /// Opens the platform's null device for a test that only needs a write sink.
 fn testSink() !std.Io.File {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         return std.Io.Dir.openFileAbsolute(io_mod.getIo(), "\\\\.\\NUL", .{ .mode = .write_only });
     }
     return std.Io.Dir.openFileAbsolute(io_mod.getIo(), "/dev/null", .{ .mode = .write_only });

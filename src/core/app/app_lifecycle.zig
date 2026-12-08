@@ -1294,7 +1294,7 @@ fn readLastShutdownReportAt(alloc: Allocator, path: []const u8) io_mod.FileRead 
 }
 
 test "last shutdown report read refuses a FIFO at once and reads a regular file" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const fifo_c = struct {
         extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
     };
@@ -2705,7 +2705,7 @@ test "loadStartupState applies core env overrides" {
 }
 
 test "ultrafast startup separates profile preferences from process overrides" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -2773,7 +2773,7 @@ test "host-managed startup skips every local credential source" {
 }
 
 test "loadStartupState defaults fast mode off and requires bound explicit preferences" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
@@ -2849,7 +2849,7 @@ test "loadStartupState defaults fast mode off and requires bound explicit prefer
 }
 
 test "loadStartupState resolves startup scrollback default and explicit false" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 

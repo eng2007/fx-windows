@@ -696,7 +696,7 @@ fn testRepo(arena: Allocator, tmp: *std.testing.TmpDir, repo_path: []const u8, b
 }
 
 test "config includes follow relative and home paths, skip missing files and stop at depth" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -719,7 +719,7 @@ test "config includes follow relative and home paths, skip missing files and sto
 }
 
 test "config includeIf evaluates gitdir, gitdir/i and onbranch, and never hasconfig" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -765,7 +765,7 @@ test "config includeIf evaluates gitdir, gitdir/i and onbranch, and never hascon
 }
 
 test "config gitdir patterns relative to the including file" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -780,7 +780,7 @@ test "config gitdir patterns relative to the including file" {
 }
 
 test "user config links are followed and repository config links are not" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

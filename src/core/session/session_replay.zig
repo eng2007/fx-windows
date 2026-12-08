@@ -451,7 +451,7 @@ fn replayPosition(
     var owned_bytes: ?[]u8 = null;
     defer if (owned_bytes) |bytes| alloc.free(bytes);
     var file_buffer: [8192]u8 = undefined;
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         const byte_count: usize = @intCast(expected_bytes);
         const bytes = try alloc.alloc(u8, byte_count);
         errdefer alloc.free(bytes);
@@ -568,7 +568,7 @@ fn replayRangeRaw(
     var owned_bytes: ?[]u8 = null;
     defer if (owned_bytes) |bytes| alloc.free(bytes);
     var file_buffer: [8192]u8 = undefined;
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         const byte_count: usize = @intCast(position.through_event_log_bytes);
         const bytes = try alloc.alloc(u8, byte_count);
         errdefer alloc.free(bytes);
@@ -707,7 +707,7 @@ test "recovery replay preserves reader failure identity" {
 }
 
 test "session replay parser honors exact copied boundary" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const generation: Identifier = @splat(0x10);
     const first_id: Identifier = @splat(0x20);

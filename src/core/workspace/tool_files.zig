@@ -191,7 +191,7 @@ test "hidden directory components exclude descendants but not hidden files" {
 }
 
 test "listing sees a file created a moment earlier and honors hidden and custom names" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);

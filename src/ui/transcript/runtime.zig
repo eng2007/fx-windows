@@ -5223,7 +5223,7 @@ pub const TranscriptRuntime = struct {
     staged_assistant_tail_id: u64 = 0,
     /// The unfinished assistant text and blocks, drawn after the committed rows.
     assistant_tail: std.ArrayList(render_engine.transcript_blocks.TranscriptEntry) = .empty,
-    stdout_file: std.Io.File = if (builtin.os.tag == .windows)
+    stdout_file: std.Io.File = if (builtin.target.os.tag == .windows)
         .{ .handle = std.os.windows.INVALID_HANDLE_VALUE, .flags = .{ .nonblocking = false } }
     else
         std.Io.File.stdout(),
@@ -5431,7 +5431,7 @@ pub const TranscriptRuntime = struct {
         };
         // The Windows field default cannot evaluate `std.Io.File.stdout()` at
         // comptime, so the real handle is resolved here, at runtime.
-        if (comptime builtin.os.tag == .windows and !builtin.is_test) {
+        if (comptime builtin.target.os.tag == .windows and !builtin.is_test) {
             result.stdout_file = compat.stdoutFile();
         }
         for (&result.notebook.compact_transcript_source_cache.entries) |*entry| {

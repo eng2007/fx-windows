@@ -6524,7 +6524,7 @@ test "the toolbox menu stays as first sent, and each change is noted once" {
 }
 
 test "the toolbox menu lists a skill copied into two folders once" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();

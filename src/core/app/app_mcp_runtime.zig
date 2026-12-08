@@ -1270,7 +1270,7 @@ fn writeTestFile(tmp: *std.testing.TmpDir, sub_path: []const u8, content: []cons
 }
 
 test "the config stamp follows the MCP config files and project choices, and nothing else" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

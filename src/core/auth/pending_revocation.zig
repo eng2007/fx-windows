@@ -980,7 +980,7 @@ test "keeping more sign-outs than the limit drops the oldest" {
 }
 
 test "an empty, cut off, other-version, oversized, or shared record is dropped and replaced" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const cases = [_]struct { bytes: []const u8, mode: u32 }{
         .{ .bytes = "", .mode = 0o600 },
         .{ .bytes = "{\"version\":1,\"entries\":[{\"saved_at_ms\":1,\"refr", .mode = 0o600 },
@@ -1116,7 +1116,7 @@ test "an MCP Keychain record has its own marker, apart from the fx login's" {
 }
 
 test "a sign-out a live fx is sending is left to it until its lease ends" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const place = testPlace(&tmp, .codex);
@@ -1171,7 +1171,7 @@ test "a sign-out whose sender exited but is not reaped yet is sent at once" {
 }
 
 test "a retry leases what it sends, so a retry at the same time skips it" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const place = testPlace(&tmp, .codex);
@@ -1302,7 +1302,7 @@ test "a record that cannot be written keeps nothing and leaves what is there" {
 }
 
 test "kept sign-outs match a plain list model over random keep, forget, and expire steps" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var prng: std.Random.DefaultPrng = .init(0x5157_2026);
     const random = prng.random();
     for (0..40) |_| {
@@ -1361,7 +1361,7 @@ test "kept sign-outs match a plain list model over random keep, forget, and expi
 }
 
 test "many keep and retry rounds on one record end with nothing kept" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const place = testPlace(&tmp, .codex);

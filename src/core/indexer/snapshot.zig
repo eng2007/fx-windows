@@ -15,12 +15,12 @@ const io_mod = @import("../shared/io.zig");
 /// and its Permissions enum has no `fromMode`, so the indexer stands in the
 /// private-file value the POSIX branch checks for.
 fn permissionsToMode(permissions: std.Io.File.Permissions) u32 {
-    if (comptime builtin.os.tag == .windows) return 0o600;
+    if (comptime builtin.target.os.tag == .windows) return 0o600;
     return @intCast(permissions.toMode());
 }
 
 fn permissionsFromMode(mode: u32) std.Io.File.Permissions {
-    if (comptime builtin.os.tag == .windows) return @fromBackingInt(@intCast(0));
+    if (comptime builtin.target.os.tag == .windows) return @fromBackingInt(@intCast(0));
     return std.Io.File.Permissions.fromMode(mode);
 }
 
@@ -132,7 +132,7 @@ pub fn save(alloc: Allocator, path: []const u8, trees: []const Tree) !void {
     defer dir.close(io);
     var verified: io_mod.VerifiedDir = .{ .dir = dir };
     try io_mod.durableReplaceVerified(alloc, &verified, std.Io.Dir.path.basename(path), out.written());
-    if (comptime builtin.os.tag != .windows) try dir.setPermissions(io, permissionsFromMode(0o700));
+    if (comptime builtin.target.os.tag != .windows) try dir.setPermissions(io, permissionsFromMode(0o700));
 }
 
 fn writeInt(writer: *std.Io.Writer, comptime T: type, value: T) !void {
@@ -312,7 +312,7 @@ fn testTree(root: []const u8, entries: []const tree_mod.Entry) Tree {
 }
 
 test "snapshot round trips, rejects tampering, other scopes and v1 files, and an empty save deletes it" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -367,7 +367,7 @@ test "snapshot round trips, rejects tampering, other scopes and v1 files, and an
 
     // A file others can read is not trusted.
     try save(alloc, path, &trees);
-    if (comptime builtin.os.tag != .windows) {
+    if (comptime builtin.target.os.tag != .windows) {
         try std.Io.Dir.cwd().setFilePermissions(std.testing.io, path, std.Io.File.Permissions.fromMode(0o644), .{});
     }
     try std.testing.expect((try load(alloc, path, &roots)) == null);

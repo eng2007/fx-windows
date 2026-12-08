@@ -174,7 +174,7 @@ test "non-Darwin process I/O keeps the original vtable" {
 }
 
 test "openDirAbsoluteNoFollow rejects unsafe path components" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -415,7 +415,7 @@ test "read-only opens accept a file that a concurrent atomic replacement unlinks
 }
 
 test "read-only regular file policy accepts hardlinks while durable policy rejects" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -656,7 +656,7 @@ pub fn readFileToEndZ(alloc: std.mem.Allocator, file: *std.Io.File, max_bytes: u
 /// Windows reads are answered by its own positioned read, because a handle
 /// shared with an overlapped request cannot serve `readPositionalAll`.
 pub fn readFilePositionalAll(file: *const std.Io.File, buffer: []u8, offset: u64) !usize {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         var read_offset = offset;
         var total: usize = 0;
         while (total < buffer.len) {
@@ -672,7 +672,7 @@ pub fn readFilePositionalAll(file: *const std.Io.File, buffer: []u8, offset: u64
 /// Writes `bytes` at `offset` without moving the file position. See
 /// `readFilePositionalAll` for the Windows handle rule.
 pub fn writeFilePositionalAll(file: *std.Io.File, bytes: []const u8, offset: u64) !void {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         var write_offset = offset;
         var written: usize = 0;
         while (written < bytes.len) {
@@ -1287,7 +1287,7 @@ fn tcsetattrErrno(fd: std.posix.fd_t, action: std.posix.TCSA, term: *const std.p
 }
 
 test "terminal attributes of a regular file report not a terminal" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var file = try tmp.dir.createFile(std.testing.io, "plain", .{});
@@ -1300,7 +1300,7 @@ test "terminal attributes of a regular file report not a terminal" {
 }
 
 test "terminal attributes of a closed descriptor are an error, not a panic" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         var tmp = std.testing.tmpDir(.{});
@@ -1621,7 +1621,7 @@ test "cloneEnvironMap owns an independent copy of map environment state" {
 }
 
 test "cloneEnvironMap copies installed block environment state" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const previous_map = global_environ;
@@ -1669,7 +1669,7 @@ test "cloneEnvironMap copies installed raw environment state" {
 }
 
 test "libc environment lookups follow a host that grows the environment" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime !builtin.link_libc) return error.SkipZigTest;
     const libc = struct {
         extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
@@ -1783,7 +1783,7 @@ test "readRegularFile reports a missing path as missing and a directory as unrea
 }
 
 test "readRegularFile refuses a FIFO at once instead of waiting for a writer" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const dir = try dirRealpathAlloc(std.testing.allocator, tmp.dir, ".");
@@ -1863,7 +1863,7 @@ test "writeFileAtomic replaces file content and leaves no temp file behind" {
 }
 
 test "writeFileAtomic preserves existing file permissions" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1949,7 +1949,7 @@ test "dirRealpathAlloc resolves tmp file" {
 }
 
 test "realpathAlloc on nonexistent path returns FileNotFound" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1962,7 +1962,7 @@ test "realpathAlloc on nonexistent path returns FileNotFound" {
 }
 
 test "realpathAlloc distinguishes non-directory and symlink-loop paths" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -2170,7 +2170,7 @@ test "a folder that need not be private opens whatever its mode, but never throu
 }
 
 test "a lock on an older release's file takes one others can read, keeps its mode, and refuses one others can write" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var dir = VerifiedDir{ .dir = try tmp.dir.openDir(getIo(), ".", .{ .iterate = true, .follow_symlinks = false }) };

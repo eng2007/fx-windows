@@ -4090,7 +4090,7 @@ fn initCoordinatorProjectionTestApp(
 }
 
 test "file picker real frame receipt promotes only visible rows and preserves prepared identity" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var sink = try std.Io.Dir.openFileAbsolute(std.testing.io, "/dev/null", .{ .mode = .write_only });
     defer sink.close(std.testing.io);

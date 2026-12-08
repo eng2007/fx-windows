@@ -1963,7 +1963,7 @@ fn state_for_worker_error(err: anyerror) contract.State {
 }
 
 test "worker errors do not turn ambiguous cancellation into success" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     try std.testing.expectEqual(
         contract.State.lost,
         state_for_worker_error(error.Cancelled),
@@ -1984,7 +1984,7 @@ fn stop_wait_expired(started_ms: i64, now_ms: i64, settle_timeout_ms: i64) bool 
 }
 
 test "stop wait expires only at its deterministic bound" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     try std.testing.expect(!stop_wait_expired(1_000, 999, 100));
     try std.testing.expect(!stop_wait_expired(1_000, 1_099, 100));
     try std.testing.expect(stop_wait_expired(1_000, 1_100, 100));
@@ -2013,7 +2013,7 @@ fn testAuthority(input: StartCapturedInput) command_admission.CommandExecutionAu
 }
 
 test "captured managed execution yields one handle and delivers ordered output once" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = testing_allocator.no_resize;
     var runtime = Runtime.init(alloc);
@@ -2064,7 +2064,7 @@ test "captured managed execution yields one handle and delivers ordered output o
 }
 
 test "process-exit termination joins a command a cancelled foreground wait is already joining" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime builtin.target.os.tag == .wasi or builtin.target.os.tag == .windows) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
@@ -2121,7 +2121,7 @@ test "process-exit termination joins a command a cancelled foreground wait is al
 }
 
 test "captured stop returns lost when its worker cannot settle" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
@@ -2221,7 +2221,7 @@ test "captured stop returns lost when its worker cannot settle" {
 }
 
 test "generated captured execution identities do not depend on provider call ids" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
@@ -2258,7 +2258,7 @@ test "generated captured execution identities do not depend on provider call ids
 }
 
 test "captured managed execution capacity rejects before spawn" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
@@ -2291,7 +2291,7 @@ test "captured managed execution capacity rejects before spawn" {
 }
 
 test "steering yield returns a captured command running and keeps it running" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
@@ -2339,7 +2339,7 @@ test "steering yield returns a captured command running and keeps it running" {
 }
 
 test "a command that ends inside the steering grace returns its result" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
@@ -2369,7 +2369,7 @@ test "a command that ends inside the steering grace returns its result" {
 }
 
 test "captured run returns when its command ends without waiting out the poll" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
@@ -2401,7 +2401,7 @@ test "captured run returns when its command ends without waiting out the poll" {
 }
 
 test "captured wait returns when its command ends without waiting out the poll" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
@@ -2438,7 +2438,7 @@ test "captured wait returns when its command ends without waiting out the poll" 
 }
 
 test "captured stop returns when the command settles without waiting out the poll" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
@@ -2498,7 +2498,7 @@ test "captured stop returns when the command settles without waiting out the pol
 }
 
 test "a cancel takes only the running commands steering detached in its turn" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
@@ -2564,7 +2564,7 @@ test "a cancel takes only the running commands steering detached in its turn" {
 }
 
 test "a close awaits background work to its end and process exit cancels it" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime builtin.single_threaded) return;
     const Work = struct {
         runtime: *Runtime,
@@ -2622,7 +2622,7 @@ test "a close awaits background work to its end and process exit cancels it" {
 }
 
 test "steering yield waits out its grace time" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var flag = std.atomic.Value(bool).init(false);
     try std.testing.expect(!steerYieldDue(&flag, 0, 10_000, 1_000));
     flag.store(true, .seq_cst);
@@ -2632,7 +2632,7 @@ test "steering yield waits out its grace time" {
 }
 
 test "the steering grace falls back to the default for a bad test value" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     try std.testing.expectEqual(default_steer_yield_grace_ms, steerYieldGraceFromValue(null));
     try std.testing.expectEqual(default_steer_yield_grace_ms, steerYieldGraceFromValue(""));
     try std.testing.expectEqual(default_steer_yield_grace_ms, steerYieldGraceFromValue("-5"));
@@ -2642,7 +2642,7 @@ test "the steering grace falls back to the default for a bad test value" {
 }
 
 test "captured managed execution exposes full output only by opaque replay handle" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (comptime builtin.target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
@@ -2685,7 +2685,7 @@ test "captured managed execution exposes full output only by opaque replay handl
 }
 
 test "managed execution retains thirty two authority free terminal snapshots" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -2724,7 +2724,7 @@ test "managed execution retains thirty two authority free terminal snapshots" {
 }
 
 test "delivery reservation pins a tombstone across capacity eviction" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -2796,7 +2796,7 @@ test "delivery reservation pins a tombstone across capacity eviction" {
 }
 
 test "terminal tombstone retains raw output behind an opaque replay handle" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -2832,7 +2832,7 @@ test "terminal tombstone retains raw output behind an opaque replay handle" {
 }
 
 test "terminal tombstone releases consumed replay authority" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -2896,7 +2896,7 @@ test "terminal tombstone releases consumed replay authority" {
 }
 
 test "TTY cursor advances monotonically and delivers each delta once" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -2995,7 +2995,7 @@ fn splitTestDelta(delta: []const u8) !TestDeltaParts {
 }
 
 test "command output under the limit is kept whole" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var runtime = Runtime.init(std.testing.allocator);
     defer runtime.deinit();
     var entry = testOutputEntry(&runtime, 16);
@@ -3009,7 +3009,7 @@ test "command output under the limit is kept whole" {
 }
 
 test "command output over the limit keeps its head and newest tail for any chunk size" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const stream = "0123456789ABCDEF";
     for (1..stream.len + 1) |chunk_len| {
         var runtime = Runtime.init(std.testing.allocator);
@@ -3028,7 +3028,7 @@ test "command output over the limit keeps its head and newest tail for any chunk
 }
 
 test "command output head and tail are cut on UTF-8 boundaries" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var runtime = Runtime.init(std.testing.allocator);
     defer runtime.deinit();
     var entry = testOutputEntry(&runtime, 10);
@@ -3042,7 +3042,7 @@ test "command output head and tail are cut on UTF-8 boundaries" {
 }
 
 test "a delivery that ends in the head, the gap, or the tail keeps exactly the later output" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();
@@ -3082,7 +3082,7 @@ test "a delivery that ends in the head, the gap, or the tail keeps exactly the l
 }
 
 test "command output deliveries neither repeat nor skip bytes when output, delivery, and cancel interleave" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(0x5eed_0f_0a7);
     const random = prng.random();
@@ -3135,7 +3135,7 @@ test "command output deliveries neither repeat nor skip bytes when output, deliv
 }
 
 test "terminal output keeps its head and tail through restore, refresh, and delivery" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var runtime = Runtime.init(alloc);
     defer runtime.deinit();

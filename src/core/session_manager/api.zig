@@ -1033,7 +1033,7 @@ const api_tests = struct {
     }
 
     test "a read-only session folder fails with AccessDenied, not Io (D29)" {
-        if (comptime @import("builtin").os.tag == .windows) {
+        if (comptime @import("builtin").target.os.tag == .windows) {
             return error.SkipZigTest;
         } else {
             var f: Fixture = undefined;
@@ -1993,7 +1993,7 @@ const api_tests = struct {
     }
 
     test "a lost or damaged blob damages its session: verify counts it and a recover fork stops before it (D39)" {
-        if (comptime @import("builtin").os.tag == .windows) {
+        if (comptime @import("builtin").target.os.tag == .windows) {
             return error.SkipZigTest;
         } else {
             for ([_]bool{ false, true }) |overwrite| {
@@ -2211,7 +2211,7 @@ const api_tests = struct {
     }
 
     test "a blob is read-only and its path opens to its bytes, in the session and in a fork (D49)" {
-        if (comptime @import("builtin").os.tag == .windows) {
+        if (comptime @import("builtin").target.os.tag == .windows) {
             return error.SkipZigTest;
         } else {
             var f: Fixture = undefined;
@@ -2258,7 +2258,7 @@ const api_tests = struct {
     }
 
     test "a file's bytes become the same blob as the bytes themselves, copied in chunks (D44)" {
-        if (comptime @import("builtin").os.tag == .windows) {
+        if (comptime @import("builtin").target.os.tag == .windows) {
             return error.SkipZigTest;
         } else {
             var f: Fixture = undefined;

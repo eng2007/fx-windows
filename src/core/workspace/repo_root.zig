@@ -112,7 +112,7 @@ fn expectRoot(base: []const u8, sub: []const u8, want: ?[]const u8) !void {
 }
 
 test "the nearest folder with a .git directory or gitdir file is the worktree root" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(std.testing.io, "repo/.git");

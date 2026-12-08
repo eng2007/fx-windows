@@ -152,7 +152,7 @@ pub const Fault = struct {
     pub fn mutate(f: *Fault) bool {
         const step = f.steps.fetchAdd(1, .monotonic) + 1;
         if (f.kill_at_step) |n| if (step == n) {
-            if (comptime builtin.os.tag == .windows) {
+            if (comptime builtin.target.os.tag == .windows) {
                 // A killed process leaves the same durable state a signal
                 // death does; Windows has no self SIGKILL, so exit instead.
                 std.process.exit(137);
@@ -196,7 +196,7 @@ pub const Fault = struct {
         }
         const st = file.handle.stat(s.io) catch return error.Io;
         if (f.find(st.inode) != null) return;
-        if (comptime builtin.os.tag == .windows) {
+        if (comptime builtin.target.os.tag == .windows) {
             // Tracking needs a private duplicate of the written handle, which
             // Windows would need DuplicateHandle for. The writer is recorded;
             // the per-inode fault record waits for that.
@@ -449,7 +449,7 @@ test "a killed process does no more I/O until restart" {
 }
 
 test "a failed sync is reported and changes nothing on disk" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         var tmp = testing.tmpDir(.{ .iterate = true });
@@ -497,7 +497,7 @@ test "names are undone by a power loss only until their folder is synced" {
 }
 
 test "a written file closed without a sync is counted" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         var tmp = testing.tmpDir(.{ .iterate = true });

@@ -677,7 +677,7 @@ fn resolveImageSnapshotLocators(
 }
 
 test "session snapshot locators resolve through their owning store" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var history = try alloc.alloc(session.HistoryTurn, 1);
     history[0] = session.makeAssistantTurn(alloc, "images", "done") catch |err| {
@@ -803,7 +803,7 @@ test "session snapshot locator resolver rejects noncanonical tampering" {
 }
 
 test "session snapshot locator resolver rejects symlink leaves and directories" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const image_bytes = "\x89PNG\r\n\x1a\noutside";
     var digest_bytes: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;

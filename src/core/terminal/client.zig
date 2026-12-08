@@ -1449,7 +1449,7 @@ fn processGoneWithin(pid: std.posix.pid_t, timeout_ms: i64) bool {
 }
 
 test "in-process registry starts writes to and stops a real terminal" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         var fixture: LiveTerminalFixture = undefined;

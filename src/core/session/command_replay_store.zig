@@ -1535,7 +1535,7 @@ test "command replay capture spills without losing callback order" {
 }
 
 test "a v2 session keeps a replay as one blob named by its hash, spooled or inline (D44)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var capture_arena = std.heap.ArenaAllocator.init(alloc);
     defer capture_arena.deinit();
@@ -1625,7 +1625,7 @@ test "required command replay reports unavailable backing instead of dropping ou
 }
 
 test "saved and ephemeral replay backings share collision handling" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1687,7 +1687,7 @@ test "saved and ephemeral replay backings share collision handling" {
 }
 
 test "ephemeral command replay unlinks backing before publication and remains readable" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1737,7 +1737,7 @@ test "ephemeral command replay unlinks backing before publication and remains re
 }
 
 test "agent command replay preserves secrets split across callback frames" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1779,7 +1779,7 @@ test "agent command replay preserves secrets split across callback frames" {
 }
 
 test "agent command replay pages stay contiguous across utf8 boundaries" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1832,7 +1832,7 @@ test "agent command replay pages stay contiguous across utf8 boundaries" {
 }
 
 test "agent command replay keeps split utf8 valid and streams oversized secret-bearing lines" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1882,7 +1882,7 @@ test "agent command replay keeps split utf8 valid and streams oversized secret-b
 }
 
 test "agent command replay preserves oversized sensitive assignments split after delimiters" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const delimiters = [_][]const u8{ "=", "=\"", "='" };
 
@@ -1928,7 +1928,7 @@ test "agent command replay preserves oversized sensitive assignments split after
 }
 
 test "agent command replay streams non-secret oversized lines without omission" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -2107,7 +2107,7 @@ test "command replay reader rejects descriptor and frame corruption" {
 }
 
 test "failed ephemeral replay reader construction leaves its backing reusable" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -2136,7 +2136,7 @@ test "failed ephemeral replay reader construction leaves its backing reusable" {
 }
 
 test "command replay reader storage does not grow" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     try std.testing.expectEqual(@as(usize, 8256), @sizeOf(Reader));
 }
 

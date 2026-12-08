@@ -223,7 +223,7 @@ pub fn recordingsDir(alloc: Allocator, home: []const u8) ![]u8 {
 }
 
 test "profile path helpers preserve current default locations" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
 
     const root = try rootDir(alloc, "/tmp/fake-home");
@@ -294,7 +294,7 @@ test "profile path helpers preserve current default locations" {
 }
 
 test "FX_HOME moves every profile path and how messages name it" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     defer fx_home = null;
 

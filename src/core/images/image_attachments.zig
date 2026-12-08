@@ -2063,7 +2063,7 @@ fn normalizePathInput(alloc: std.mem.Allocator, input: []const u8) ![]u8 {
 
     // A Windows path separates with backslashes, so none of them is the
     // shell-style \  escape a POSIX path entry may use.
-    if (comptime builtin.os.tag == .windows) return alloc.dupe(u8, slice);
+    if (comptime builtin.target.os.tag == .windows) return alloc.dupe(u8, slice);
 
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
@@ -2667,14 +2667,14 @@ test "extractInlineImageAttachments promotes workspace relative mentions" {
 }
 
 test "normalizePathInput unescapes finder style spaces" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const normalized = try normalizePathInput(std.testing.allocator, "/Users/me/CleanShot\\ 2026-04-08\\ at\\ 12.16.27.png");
     defer std.testing.allocator.free(normalized);
     try std.testing.expectEqualStrings("/Users/me/CleanShot 2026-04-08 at 12.16.27.png", normalized);
 }
 
 test "extractInlineImageAttachments replaces supported paths with matching placeholders" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -2827,7 +2827,7 @@ test "inline image edits are pure lossless replacements with half open maps" {
 }
 
 test "canonical at images load exact filenames and preserve legacy eligibility" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3438,7 +3438,7 @@ test "earlier images withheld from seeded random histories always leave a note" 
 }
 
 test "requests name the saved file of each attached image, never its source" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -3991,7 +3991,7 @@ test "twenty image capture retains one immutable snapshot per image" {
 }
 
 test "snapshot capture rejects a symlinked destination directory" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4087,7 +4087,7 @@ test "snapshot discard does not follow a replaced destination directory" {
 }
 
 test "verified snapshot loading rejects a symlink before and after retargeting" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4166,7 +4166,7 @@ test "image attachment rejects directories before header reads" {
 }
 
 test "verified snapshot loading rejects a symlinked directory" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4731,7 +4731,7 @@ test "a recalled image whose bytes are inline keeps them inline and writes no fi
 }
 
 test "an image saved as a blob is only its handle, and readers load the blob, even one a fork hard-linked (D89)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

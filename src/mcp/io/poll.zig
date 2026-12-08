@@ -3,7 +3,7 @@ const builtin = @import("builtin");
 
 /// Windows socket polling. The MCP module imports only the standard library,
 /// so the one declaration `std` lacks is repeated here.
-const win = if (builtin.os.tag == .windows) struct {
+const win = if (builtin.target.os.tag == .windows) struct {
     const WSAPOLLFD = extern struct {
         fd: usize,
         events: i16,
@@ -18,7 +18,7 @@ const win = if (builtin.os.tag == .windows) struct {
 /// Whether the socket has bytes to read, waiting at most `timeout_ms`.
 /// Windows answers through `WSAPoll`, which `std.posix.poll` cannot reach.
 pub fn socketReadable(fd: std.posix.socket_t, timeout_ms: i32) !bool {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         var fds = [_]win.WSAPOLLFD{.{
             .fd = @intFromPtr(fd),
             .events = win.POLLIN,

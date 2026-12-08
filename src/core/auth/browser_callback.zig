@@ -176,7 +176,7 @@ fn listenerReady(
     if (cancel_flag.cancelled()) return error.Cancelled;
     // Windows sockets are AFD endpoints, so Winsock poll cannot serve the
     // listener; ask AFD instead, waiting in the caller's poll interval.
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         const started = io_mod.milliTimestamp();
         while (true) {
             const pending = try compat.socketAcceptPending(listener.socket.handle);
@@ -212,7 +212,7 @@ fn requestReadable(
             0
         else
             @intCast(@min(remaining_ms, poll_ms));
-        if (comptime builtin.os.tag == .windows) {
+        if (comptime builtin.target.os.tag == .windows) {
             const pending = try compat.socketReceivePending(socket);
             if (cancel_flag.cancelled()) return error.Cancelled;
             if (pending) return true;

@@ -49,7 +49,7 @@ fn acceptUntilStop(
     stopping: *const std.atomic.Value(bool),
     on_gone: OnGone,
 ) AcceptError!?std.Io.net.Stream {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         // `std`'s Windows sockets are AFD endpoints, which Winsock can neither
         // poll nor accept on, so the standard `accept` is the only call that
         // takes a connection here, and it waits for one. Asking AFD whether a
@@ -126,7 +126,7 @@ const Waiting = union(enum) {
 /// non-blocking flag, so there both are set after the accept, as std does.
 /// The caller owns the returned stream.
 fn acceptWaiting(server: *std.Io.net.Server, io: std.Io) AcceptError!Waiting {
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         // AFD reports whether a connection is waiting without taking it, so the
         // standard `accept` returns at once; with nothing waiting there is no
         // connection to take, as when another thread took it first.
@@ -138,7 +138,7 @@ fn acceptWaiting(server: *std.Io.net.Server, io: std.Io) AcceptError!Waiting {
         var storage: Threaded.PosixAddress = undefined;
         var length: posix.socklen_t = @sizeOf(Threaded.PosixAddress);
         const fd: posix.fd_t = while (true) {
-            const rc = if (comptime builtin.os.tag == .windows or Threaded.socket_flags_unsupported)
+            const rc = if (comptime builtin.target.os.tag == .windows or Threaded.socket_flags_unsupported)
                 posix.system.accept(listener, &storage.any, &length)
             else
                 posix.system.accept4(listener, &storage.any, &length, posix.SOCK.CLOEXEC);
@@ -424,7 +424,7 @@ test "a waiting accept returns the client that connects" {
 }
 
 test "a waiting accept ends at the stop when another thread takes the connection it saw" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         // Both threads can see the one connection as waiting, and only the
         // standard accept can take it on Windows, so the loser waits for the
         // next connection instead of reporting this one gone.
@@ -451,7 +451,7 @@ test "a waiting accept ends at the stop when another thread takes the connection
 }
 
 test "a waiting accept reports a connection that is gone, with the accept error" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         var backend: std.Io.Threaded = .init_single_threaded;
@@ -484,7 +484,7 @@ test "the report of a gone connection names the port, the poll result and the ac
 }
 
 test "a stream the waiting accept returns blocks and is closed on exec" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         // The listener does not block, and macOS gives an accepted socket the

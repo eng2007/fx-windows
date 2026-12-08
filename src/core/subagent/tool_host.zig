@@ -11562,7 +11562,7 @@ fn runAccountCell(scenario: Scenario, hosted_path: bool, in_stop: bool, plan: Pl
 }
 
 test "every message main sends has one account in every window of a subagent's slot, for each stop and close" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var broken: usize = 0;
     var cells: usize = 0;
     for (std.enums.values(Scenario)) |scenario| {

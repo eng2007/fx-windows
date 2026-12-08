@@ -479,7 +479,7 @@ fn renderRuleReminders(alloc: Allocator, root: []const u8, sources: []const []co
 /// platform, written through the same scalar escaping the rules block uses.
 fn writeRelativePath(writer: *std.Io.Writer, root: []const u8, path: []const u8) !void {
     const relative = pathing.workspaceRelative(root, path);
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const len = @min(relative.len, buffer.len);
         @memcpy(buffer[0..len], relative[0..len]);
@@ -2022,7 +2022,7 @@ const FakeInstructionHost = struct {
 };
 
 test "host instruction files deliver global and project rules from host paths" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     FakeInstructionHost.reset(&.{
         .{ .path = "/home/visitor/.fx/AGENTS.md", .content = "GLOBAL_HOST_RULE\n" },
@@ -2111,7 +2111,7 @@ test "hosts without a workspace read no instruction files" {
 }
 
 test "host instruction reads apply the file limit and report truncation" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     FakeInstructionHost.reset(&.{
         .{ .path = "/workspace/AGENTS.md", .content = "PROJECT-ONE\nPROJECT-TWO\n" },
@@ -2188,7 +2188,7 @@ test "host instruction reads ask for no more than the host read bound" {
 }
 
 test "host instruction files load scoped rules for later targets" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     FakeInstructionHost.reset(&.{
         .{ .path = "/workspace/AGENTS.md", .content = "PROJECT_HOST_RULE" },
@@ -2215,7 +2215,7 @@ test "host instruction files load scoped rules for later targets" {
 }
 
 test "a later selection reports the omissions a host carried in with the rules it delivers" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     FakeInstructionHost.reset(&.{
         .{ .path = "/workspace/AGENTS.md", .content = "PROJECT_HOST_RULE" },

@@ -2,7 +2,7 @@ const std = @import("std");
 const compat = @import("./compat.zig");
 const builtin = @import("builtin");
 
-pub const is_windows = builtin.os.tag == .windows;
+pub const is_windows = builtin.target.os.tag == .windows;
 
 const win = if (is_windows) @import("win_api.zig") else struct {};
 
@@ -462,11 +462,11 @@ pub fn enableRaw(fd: fd_t) !void {
         raw.lflag.ICANON = false;
         raw.lflag.IEXTEN = false;
         raw.lflag.ISIG = false;
-        const vmin_idx: usize = switch (builtin.os.tag) {
+        const vmin_idx: usize = switch (builtin.target.os.tag) {
             .linux => 6,
             else => 16,
         };
-        const vtime_idx: usize = switch (builtin.os.tag) {
+        const vtime_idx: usize = switch (builtin.target.os.tag) {
             .linux => 5,
             else => 17,
         };
@@ -1238,8 +1238,7 @@ pub fn dirPathFromHandle(alloc: std.mem.Allocator, handle: fd_t) ![]u8 {
         if (written == 0) return error.Unexpected;
         const decoded = out[0..@intCast(written)];
         if (std.mem.startsWith(u8, decoded, "\\\\?\\UNC\\")) {
-            return std.fmt.allocPrint(
-                alloc,
+            return alloc.print(
                 "\\\\{s}",
                 .{decoded["\\\\?\\UNC\\".len..]},
             );
@@ -1251,7 +1250,7 @@ pub fn dirPathFromHandle(alloc: std.mem.Allocator, handle: fd_t) ![]u8 {
     } else {
         var fd_path_buf: [64:0]u8 = undefined;
         _ = std.fmt.bufPrintZ(&fd_path_buf, "/proc/self/fd/{d}", .{handle}) catch return error.FileNotFound;
-        var link_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var link_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const rc = std.c.readlink(&fd_path_buf, &link_buf, link_buf.len);
         if (rc < 0) return error.FileNotFound;
         return alloc.dupe(u8, link_buf[0..@intCast(rc)]);
@@ -1297,9 +1296,9 @@ pub fn windowsFullPath(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
         const resolved_w = buf[0..n];
         return std.unicode.utf16LeToUtf8Alloc(alloc, resolved_w);
     } else {
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const path_z = try std.fmt.bufPrintZ(&buf, "{s}", .{path});
-        var result_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var result_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const ptr = std.c.realpath(path_z, &result_buf) orelse return error.FileNotFound;
         return alloc.dupe(u8, std.mem.sliceTo(ptr, 0));
     }

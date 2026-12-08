@@ -4867,7 +4867,7 @@ test "capture store: a gitdir file into another checkout's separate git director
 }
 
 test "capture store: a user's index that is a pipe is rebuilt from HEAD, never opened" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         if (!builtin.link_libc) return error.SkipZigTest;
@@ -4890,7 +4890,7 @@ test "capture store: a user's index that is a pipe is rebuilt from HEAD, never o
 }
 
 test "capture store: a linked worktree's gitdir record that is a pipe is never opened" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         if (!builtin.link_libc) return error.SkipZigTest;

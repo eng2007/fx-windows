@@ -7187,7 +7187,7 @@ test "a result the model saw whole comes back whole after a resume, or says its 
 }
 
 test "a converted session's whole result comes back whole under its old handle on a resume (D47)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var t: TestHome = undefined;
     try t.init();
     defer t.deinit();
@@ -11339,7 +11339,7 @@ const OldSideFolder = struct {
 };
 
 test "an older session moves off its side folder on its first writable open, and its old names still resolve (D47)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var t: TestHome = undefined;
     try t.init();
     defer t.deinit();
@@ -11680,7 +11680,7 @@ test "compactor records on v2 are recorded by one setting with the next write, a
 }
 
 test "a web-fetch download on v2 is a read-only blob the model opens by its path (D49)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var t: TestHome = undefined;
     try t.init();
     defer t.deinit();
@@ -12343,7 +12343,7 @@ const V1Copy = struct {
 };
 
 test "a v1 session converts on its first open, and its v1 folder goes (D55, D60)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var t: TestHome = undefined;
     try t.init();
     defer t.deinit();
@@ -12761,7 +12761,7 @@ test "recover salvages a damaged v1 session into a fresh v2 root and leaves its 
 }
 
 test "recover on a v1 session an old fx left readable by others answers that none is needed, salvages a damaged one, and both convert (D61, D64)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -12800,7 +12800,7 @@ test "recover on a v1 session an old fx left readable by others answers that non
 }
 
 test "recover on a v1 session whose lock file others can write says its storage is unsafe, not that it is corrupt" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -12818,7 +12818,7 @@ test "recover on a v1 session whose lock file others can write says its storage 
 }
 
 test "a v1 family whose subagent folder others can write: recover refuses it as unsafe, conversion as unreadable, and every member keeps its v1 folder (D61)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -13053,7 +13053,7 @@ test "latest resume says saved sessions are unreadable when only an unreadable v
 }
 
 test "a leftover v1 folder goes on a later open only while it is what was converted (D60)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -13083,7 +13083,7 @@ test "a leftover v1 folder goes on a later open only while it is what was conver
 }
 
 test "-c opens the session v1 remembers while v2 has none, and --resume last the newest of both (D56, D61)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     // The v1 app last opened the first; the second is newer. Each half in
     // its own home: opening a session makes it the newest.
@@ -13312,7 +13312,7 @@ test "a FIFO in a v1 session never blocks the listing or its conversion, which r
 }
 
 test "a v1 side folder that links elsewhere is refused, never followed, and v1 is kept (D68)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const io = io_mod.getIo();
     var t: TestHome = undefined;
     try t.init();
@@ -13340,7 +13340,7 @@ test "a v1 side folder that links elsewhere is refused, never followed, and v1 i
 }
 
 test "a legacy authority fence stops only an upgrade that never published, which keeps v1 (D70)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const session_json = @import("session_json.zig");
     var t: TestHome = undefined;
@@ -13454,7 +13454,7 @@ test "images the oldest format saved without an id get the numbers v1's resume g
 }
 
 test "a v1 session in the oldest format converts through v1's older reader (D61)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const session_json = @import("session_json.zig");
     var t: TestHome = undefined;
@@ -13572,7 +13572,7 @@ fn nestThirdChild(v1: *V1Home, family: []const []const u8) !void {
 }
 
 test "fx sessions convert says a converted v1 child whose folder a cleanup kept is converted already (D60, D88)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -13691,7 +13691,7 @@ test "fx doctor counts each v1 folder a family's conversion kept, a subagent's i
 }
 
 test "fx sessions convert says when it can't read a kept v1 child's converted copy (D88)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const io = io_mod.getIo();
     var t: TestHome = undefined;
@@ -13753,7 +13753,7 @@ test "fx sessions convert converts every v1 family, and counts what it skipped (
 }
 
 test "a v1 session whose folder others can write is refused as unsafe by show, recover and conversion, and stays (D61)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -13805,7 +13805,7 @@ fn expectUnsafeProblem(t: *TestHome, child: []const u8, id: []const u8, entry: [
 }
 
 test "a v1 family whose subagent folder others can write is refused with the subagent, its folder and the fix, and stays (D61)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -13833,7 +13833,7 @@ test "a v1 family whose subagent folder others can write is refused with the sub
 }
 
 test "a v1 family whose root's subagent folder others can write is refused, naming that folder and the fix (D61)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -13859,7 +13859,7 @@ test "a v1 family whose root's subagent folder others can write is refused, nami
 }
 
 test "a v1 family whose children.json others can write is refused before it changes the family, naming the file (D61)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -13917,7 +13917,7 @@ test "a writable v1 entry's name reaches the reason terminal-safe, and a name to
 }
 
 test "a v1 session whose events file others can write is refused like a writable folder, naming the file (D61)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -13942,7 +13942,7 @@ test "a v1 session whose events file others can write is refused like a writable
 }
 
 test "a converted session whose v1 folder comes back writable by others is kept, not reported unreadable (D61)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -13968,7 +13968,7 @@ test "a converted session whose v1 folder comes back writable by others is kept,
 }
 
 test "a v1 profile an old release left readable by others converts (D61)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const io = io_mod.getIo();
     var t: TestHome = undefined;
@@ -14010,7 +14010,7 @@ fn relationshipPage(alloc: Allocator, child: []const u8) ![]u8 {
 }
 
 test "a schema 3 family converts its children from the relationship index, with no child lines (D61)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const relationship_index_codec = @import("session_relationship_index_codec.zig");
     var t: TestHome = undefined;
@@ -14043,7 +14043,7 @@ test "a schema 3 family converts its children from the relationship index, with 
 }
 
 test "a v1 family converts together: its children first, and one whose folder is gone recorded lost (D33, D61)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -14075,7 +14075,7 @@ test "a v1 family converts together: its children first, and one whose folder is
 }
 
 test "a child an earlier try published is reused as it is, its v1 folder kept once v1 changed it (D60, D61)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     var t: TestHome = undefined;
     try t.init();
@@ -14113,7 +14113,7 @@ test "a child an earlier try published is reused as it is, its v1 folder kept on
 }
 
 test "a child an earlier try published keeps its v1 folder when that try left a file of it out (D60, D62)" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const io = io_mod.getIo();
     var t: TestHome = undefined;
@@ -14503,7 +14503,7 @@ test "a v1 side file larger than one v2 blob is left out and named, its v1 folde
 }
 
 test "only the adapter imports the session manager" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     // Set by `zig build test`.
     const root = @import("test_paths").source_root;
     const io = io_mod.getIo();

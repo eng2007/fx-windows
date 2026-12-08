@@ -5785,7 +5785,7 @@ test "runWithDeps reports a missing image before startup after cleaning prior at
 }
 
 test "runWithDeps reports unsupported images in JSON before startup" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -6100,7 +6100,7 @@ test "cli ask admits default-safe web_search without a rule" {
 }
 
 test "fx ask default user commands require configured authority or review" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -7237,7 +7237,7 @@ test "fx ask auto mode uses automatic allow for external prepared file mutation"
 }
 
 test "fx ask preserves CLI headless blocker diagnostics" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

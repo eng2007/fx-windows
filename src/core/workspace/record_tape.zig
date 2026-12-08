@@ -848,7 +848,7 @@ test "startup policy resolves recording environment without effects" {
 }
 
 test "debug recording request uses the temporary fallback when HOME is empty" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     io_mod.resetEnvironForTest();
     defer io_mod.resetEnvironForTest();

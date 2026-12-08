@@ -1734,7 +1734,7 @@ const SentinelRepo = struct {
 };
 
 test "safe git blocks a repository fsmonitor" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -1760,7 +1760,7 @@ test "safe git blocks repository hooks" {
 }
 
 test "safe git blocks a repository external diff and textconv" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -1777,7 +1777,7 @@ test "safe git blocks a repository external diff and textconv" {
 }
 
 test "safe git blocks repository clean, process and smudge filters" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -1843,7 +1843,7 @@ test "safe git blocks a repository signature program" {
 }
 
 test "safe git does not enter submodules, whose config it never read" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -1864,7 +1864,7 @@ test "safe git does not enter submodules, whose config it never read" {
 }
 
 test "safe git keeps trusted system config filters" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -1882,7 +1882,7 @@ test "safe git keeps trusted system config filters" {
 }
 
 test "safe git follows git's repository choice and refuses what it cannot blank" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2070,7 +2070,7 @@ test "safe git store rejects malformed objects, refs, paths and relative stores"
 }
 
 test "safe git capture store records the worktree without running repository programs" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2120,7 +2120,7 @@ test "safe git capture store records the worktree without running repository pro
 }
 
 test "safe git capture store ignores hostile global identity, reflog, hook, fsmonitor and signing settings" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2170,7 +2170,7 @@ test "safe git store preparation refuses a config hook it cannot turn off" {
 }
 
 test "safe git turns off a hook config defines with an empty name" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -2210,7 +2210,7 @@ test "safe git turns off a hook config defines with an empty name" {
 }
 
 test "safe git turns off hooks that repository and global config define for the agent's git" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2262,7 +2262,7 @@ test "safe git agent preparation refuses a hook name it cannot turn off" {
 }
 
 test "safe git store commands turn off a hook a global include adds only for the store" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2307,7 +2307,7 @@ test "safe git store commands turn off a hook a global include adds only for the
 }
 
 test "safe git store commands for a scoped store list its hooks once, and another store's again" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2400,7 +2400,7 @@ test "safe git scoped store handle matches only the store with the same git dir,
 }
 
 test "safe git capture store stops a slow trusted filter at its deadline" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2434,7 +2434,7 @@ test "safe git capture store stops a slow trusted filter at its deadline" {
 }
 
 test "safe git capture store ends a running git when its cancel flag is set" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2593,7 +2593,7 @@ test "safe git capture store gc keeps every ref's chain and prunes the rest" {
 }
 
 test "safe git capture store gc_locked prunes what predates the locks and keeps what a capture wrote after" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2622,7 +2622,7 @@ test "safe git capture store gc_locked prunes what predates the locks and keeps 
 }
 
 test "safe git capture store repack packs what refs reach, keeps every other object and runs no planted program" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2674,7 +2674,7 @@ test "safe git capture store repack packs what refs reach, keeps every other obj
 }
 
 test "safe git capture index clears inherited flags and takes recorded entries" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2722,7 +2722,7 @@ test "safe git capture index clears inherited flags and takes recorded entries" 
 }
 
 test "safe git lists a repository without running its programs, within an output bound" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2812,7 +2812,7 @@ test "safe git capture store follows the repository object format" {
 }
 
 test "safe git capture store records the user's file mode setting, not git's default" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2841,7 +2841,7 @@ test "safe git capture store records the user's file mode setting, not git's def
 }
 
 test "safe git capture store uses a trusted global LFS filter and fails when a required one is missing" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2935,7 +2935,7 @@ test "safe git capture store runs a real git-lfs installed where git is trusted"
 }
 
 test "safe git reads repository facts as data, without running its programs" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2972,7 +2972,7 @@ test "safe git reads repository facts as data, without running its programs" {
 }
 
 test "safe git lists which paths a commit's tree holds, matching them literally" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2999,7 +2999,7 @@ test "safe git lists which paths a commit's tree holds, matching them literally"
 }
 
 test "safe git lists a commit's paths across batches when the names exceed one command line" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -3030,7 +3030,7 @@ test "safe git lists a commit's paths across batches when the names exceed one c
 }
 
 test "safe git repository facts never start a lazy fetch from a repository's promisor remote" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});

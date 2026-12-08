@@ -13884,7 +13884,7 @@ test "a submit on a subagent's screen opens its turn's work only once the prompt
 }
 
 test "app_input_runtime rejected second image keeps the first pending image and its snapshot" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -15155,7 +15155,7 @@ test "app_input_runtime excludes image-bearing prompts from durable history" {
 }
 
 test "app_input_runtime submits nonexistent relative and absolute image paths as ordinary text" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

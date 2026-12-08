@@ -909,7 +909,7 @@ test "grep_files Input ownership duplicates and frees under testing allocator" {
 }
 
 test "grep_files reports resolver errors as model-visible failures" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -961,7 +961,7 @@ test "grep_files reports stat failures after root resolution" {
 }
 
 test "grep_files access denial returns structured recovery" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const root = try alloc.print("/tmp/fx-grep-files-access-{d}", .{io_mod.nanoTimestamp()});
     defer alloc.free(root);

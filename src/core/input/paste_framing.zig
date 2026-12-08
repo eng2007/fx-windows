@@ -588,7 +588,7 @@ test "generated same-epoch suffixes never join the paste and are all counted" {
 }
 
 test "traced reset reports dropped captures and clears only paste state" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

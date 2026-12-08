@@ -3425,7 +3425,7 @@ test "modern parallel preparation validates and checks availability once" {
 }
 
 test "same-batch retarget defers stale scoped call before permission and reloads scope on reissue" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3545,7 +3545,7 @@ test "same-batch retarget defers stale scoped call before permission and reloads
 }
 
 test "same-batch file mutation retarget stops before permission and execution" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     defer EmptyApplicableContext.reset();
     var tmp = std.testing.tmpDir(.{});
@@ -3619,7 +3619,7 @@ test "same-batch file mutation retarget stops before permission and execution" {
 }
 
 test "same-batch missing target defers newly resolvable scope until reissue" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3720,7 +3720,7 @@ test "same-batch missing target defers newly resolvable scope until reissue" {
 }
 
 test "same-batch read of a file an earlier call created runs when no scoped instructions apply" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     defer EmptyApplicableContext.reset();
     var tmp = std.testing.tmpDir(.{});
@@ -3791,7 +3791,7 @@ test "same-batch read of a file an earlier call created runs when no scoped inst
 }
 
 test "same-batch read of a file an earlier call created stays deferred when scoped instructions apply" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

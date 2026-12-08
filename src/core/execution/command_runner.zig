@@ -4194,7 +4194,7 @@ test "raw process execution returns foreground output" {
 }
 
 test "commands receive fx agent environment" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const result = try executeCommand(
         .{ .max_command_output_bytes = 4096 },
         std.testing.allocator,
@@ -4235,7 +4235,7 @@ test "agent environment preserves the supplied environment without mutating it" 
 }
 
 test "authorized command executes exactly once" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5126,7 +5126,7 @@ test "line buffered streaming emits lines and tail" {
 }
 
 test "line buffered streaming preserves stderr stream and tail" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var capture = StreamCapture{ .alloc = std.testing.allocator };
     defer capture.deinit();
 
@@ -5540,7 +5540,7 @@ test "below-cap cancellation retains complete artifact and non-truncated metadat
 }
 
 test "zero-output cancellation remains a bare error" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5671,7 +5671,7 @@ test "artifact write failure after cancellation remains a bare error" {
 }
 
 test "timeout source is distinct from cancellation" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     try std.testing.expectError(error.TimeoutExpired, executeCommand(.{
         .max_command_output_bytes = 1024,
         .timeout_ms = 120,
@@ -5679,7 +5679,7 @@ test "timeout source is distinct from cancellation" {
 }
 
 test "foreground force cleanup preserves the supervisor" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const mask = foregroundSupervisorSignalMask();
@@ -5780,7 +5780,7 @@ test "forced termination settlement expires only after its deadline" {
 }
 
 test "nonterminal child terms remain indeterminate" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         try std.testing.expectEqual(
@@ -5914,7 +5914,7 @@ test "timeout terminates foreground process group descendants" {
 
     const pid_text = try readAbsoluteFile(alloc, ready_path, 64);
     defer alloc.free(pid_text);
-    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"), 10);
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"));
 
     const started_ms = io_mod.milliTimestamp();
     while (true) {
@@ -5962,7 +5962,7 @@ test "timeout terminates redirected descendant after setsid" {
 
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"), 10);
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"));
     try expectProcessGone(pid);
 }
 
@@ -6000,7 +6000,7 @@ test "timeout terminates double-forked descendant after setsid" {
 
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"), 10);
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"));
     try expectProcessGone(pid);
 }
 
@@ -6090,7 +6090,7 @@ test "natural command completion terminates background child inheriting pipes" {
 
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"), 10);
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"));
     try expectProcessGone(pid);
 }
 
@@ -6121,7 +6121,7 @@ test "natural command completion terminates background child with redirected str
 
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"), 10);
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"));
     try expectProcessGone(pid);
 }
 
@@ -6860,7 +6860,7 @@ test "cancellation preserves grace and removes an escaped descendant" {
     try std.testing.expectEqualStrings("TERM", term_text);
     const pid_text = try readAbsoluteFile(alloc, pid_path, 64);
     defer alloc.free(pid_text);
-    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"), 10);
+    const pid = try compat.parsePid(std.mem.trim(u8, pid_text, " \t\r\n"));
     try expectProcessGone(pid);
 }
 

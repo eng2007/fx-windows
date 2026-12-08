@@ -289,7 +289,7 @@ pub fn commitWasmUltrafastPreference(alloc: Allocator, session: *server.ActiveSe
 }
 
 test "ACP ultrafast WASM saves preserve baselines and failed preference writes roll back" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         if (comptime host_target.is_wasm) return error.SkipZigTest;
@@ -3218,7 +3218,7 @@ test "ACP ultrafast new load and resume preserve configured baselines" {
 }
 
 test "ACP host-disabled new load and resume skip project MCP effects" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

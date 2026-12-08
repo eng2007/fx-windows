@@ -280,7 +280,7 @@ fn fuzzParse(_: void, smith: *std.testing.Smith) anyerror!void {
 }
 
 test "tool placement parsing reads a placement or an error from any text" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     try std.testing.fuzz({}, fuzzParse, .{
         .corpus = &(@import("fuzz_seed").slices(.{
             "\x00\x00\x00",

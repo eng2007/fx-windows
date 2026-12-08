@@ -154,7 +154,7 @@ test {
 }
 
 test "router revalidates direct-only authority and rejects changed admission" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const ctx = context("pwd", false);
     var route = try prepareAuthorizedRoute(std.testing.allocator, ctx, directAuthority(ctx));
     defer route.deinit(std.testing.allocator);
@@ -169,7 +169,7 @@ test "router revalidates direct-only authority and rejects changed admission" {
 }
 
 test "router keeps direct grammar on the safer route for every shell source" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const ctx = context("pwd", false);
     const sources = [_]command_admission.ShellAuthorizationSource{
         .configured_rule,
@@ -214,7 +214,7 @@ test "router never sends explicit profiles through direct execution" {
 }
 
 test "router permits approval-bearing grammar only with sourced shell authority" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const ctx = context("touch created.txt", false);
     try std.testing.expectError(
         error.CommandAdmissionChanged,
@@ -272,7 +272,7 @@ test "router rejects shell fingerprint and target mismatches" {
 }
 
 test "router executes direct plan without consulting approved shell capacity" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

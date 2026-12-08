@@ -1387,7 +1387,7 @@ fn realWaitForEnter(_: ?*anyopaque, timeout_ms: u64) bool {
 }
 
 fn discardStdinLine() void {
-    if (comptime builtin.os.tag == .windows) return;
+    if (comptime builtin.target.os.tag == .windows) return;
     var buf: [256]u8 = undefined;
     while (true) {
         const n = std.posix.read(std.posix.STDIN_FILENO, &buf) catch return;
@@ -2707,7 +2707,7 @@ test "VT-8(d) sign-in deinit cancels and joins a live worker" {
 }
 
 test "VT-8(e) withheld token HTTP poll has bounded timeout cancel restart and deinit" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
 
     var timeout_fixture = try WithholdingTokenFixture.init();

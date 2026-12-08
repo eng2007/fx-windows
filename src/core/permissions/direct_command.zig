@@ -475,7 +475,7 @@ fn environmentForProfile(
 }
 
 test "direct commands receive fx agent environment" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     if (builtin.target.os.tag != .macos and builtin.target.os.tag != .linux) return;
 
     const stages = [_]command_effect.DirectStage{.{
@@ -1037,7 +1037,7 @@ test "git direct profile uses the safe-git environment" {
 }
 
 test "direct executor runs a supported pipeline and reports final output" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var admission = try command_effect.plan(
         std.testing.allocator,
         "printf x | wc -c",
@@ -1198,7 +1198,7 @@ fn injectedPlan(
 }
 
 test "direct executor admits exact output limit and rejects limit plus one without artifacts" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const exact_argv = [_][]const u8{ "/usr/bin/printf", "12345678" };
     const exact_stages = [_]command_effect.DirectStage{.{
         .executable = "/usr/bin/printf",
@@ -1319,7 +1319,7 @@ test "direct executor canonical limit covers stderr and counted pipeline relays"
 }
 
 test "direct executor charges non-final pipeline bytes before relay" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const producer_argv = [_][]const u8{ "/usr/bin/printf", "123456789" };
     const consumer_argv = [_][]const u8{ "/usr/bin/wc", "-c" };
     const stages = [_]command_effect.DirectStage{
@@ -1517,7 +1517,7 @@ test "direct executor cleans up cancellation after the first pipeline spawn" {
 }
 
 test "direct executor projects hostile final stdout and stderr" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const hostile_stdout = "\x1b]52;c;secret\x07\xff";
     const stdout_argv = [_][]const u8{ "/usr/bin/printf", "%s", hostile_stdout };
     const stdout_stages = [_]command_effect.DirectStage{.{
@@ -1717,7 +1717,7 @@ test "direct executor keeps stderr projector state independent per child" {
 }
 
 test "direct executor reports final stage status without pipefail" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const argv = [_][]const u8{"/usr/bin/false"};
     const stages = [_]command_effect.DirectStage{.{
         .executable = "/usr/bin/false",
@@ -1790,7 +1790,7 @@ test "direct executor treats downstream pipe closure as normal pipeline completi
 }
 
 test "direct executor fails closed for missing executable" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const missing_argv = [_][]const u8{"/definitely/missing/fx-direct-command"};
     const missing_stages = [_]command_effect.DirectStage{.{
         .executable = "/definitely/missing/fx-direct-command",
@@ -1806,7 +1806,7 @@ test "direct executor fails closed for missing executable" {
 }
 
 test "direct executor cancellation and timeout terminate and reap the process group" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const argv = [_][]const u8{ "/bin/sleep", "10" };
     const stages = [_]command_effect.DirectStage{.{
         .executable = "/bin/sleep",

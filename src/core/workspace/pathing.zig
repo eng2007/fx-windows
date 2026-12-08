@@ -951,7 +951,7 @@ pub fn resolveCreateTargetFromNearestExisting(
     // `/` means "the whole filesystem". Windows names that root `C:\`, so the
     // path's own root stands in for it, or every path would look outside it.
     var root = workspace_root;
-    if (comptime builtin_mod.os.tag == .windows) {
+    if (comptime builtin_mod.target.os.tag == .windows) {
         if (std.mem.eql(u8, root, "/")) {
             root = std.Io.Dir.path.componentIterator(absolute).root() orelse root;
         }
@@ -1110,7 +1110,7 @@ pub fn ensurePathInsideWorkspace(workspace_root: []const u8, absolute: []const u
 /// Rewrites path in place to the / separator the model sees, so a
 /// workspace-relative display reads the same on every platform.
 pub fn slashSeparators(path: []u8) []u8 {
-    if (comptime builtin_mod.os.tag == .windows) {
+    if (comptime builtin_mod.target.os.tag == .windows) {
         std.mem.replaceScalar(u8, path, '\\', '/');
     }
     return path;
@@ -1124,7 +1124,7 @@ pub fn workspaceRelativePath(
     if (!pathInside(workspace_root, absolute)) return arena.dupe(u8, absolute);
     const relative = std.Io.Dir.path.relativeAlloc(arena, "/", null, workspace_root, absolute) catch
         return try arena.dupe(u8, absolute);
-    if (builtin_mod.os.tag == .windows) {
+    if (builtin_mod.target.os.tag == .windows) {
         std.mem.replaceScalar(u8, relative, '\\', '/');
     }
     return relative;
@@ -1207,7 +1207,7 @@ pub fn pathInside(root: []const u8, candidate: []const u8) bool {
 
 fn pathByteEqual(lhs: u8, rhs: u8) bool {
     if (lhs == rhs) return true;
-    if (builtin_mod.os.tag != .windows) return false;
+    if (builtin_mod.target.os.tag != .windows) return false;
     if (std.Io.Dir.path.isSep(lhs) and std.Io.Dir.path.isSep(rhs)) return true;
     return std.ascii.toLower(lhs) == std.ascii.toLower(rhs);
 }
@@ -1223,7 +1223,7 @@ pub fn workspaceRelative(workspace_root: []const u8, path: []const u8) []const u
 }
 
 test "workspaceRelative shortens only paths inside the workspace" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     try std.testing.expectEqualStrings("AGENTS.md", workspaceRelative("/w/repo", "/w/repo/AGENTS.md"));
     try std.testing.expectEqualStrings(".fx/skills", workspaceRelative("/w/repo/", "/w/repo/.fx/skills"));
     try std.testing.expectEqualStrings(".", workspaceRelative("/w/repo", "/w/repo"));
@@ -1728,7 +1728,7 @@ test "resolveWorkspacePath rejects absolute paths outside the workspace" {
 }
 
 test "literal path resolution preserves filename spaces while raw entry trims" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -1869,7 +1869,7 @@ test "external resolver supports create targets below home and outside workspace
 }
 
 test "external resolver handles exact home root and normalized home escapes" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -2058,7 +2058,7 @@ test "external resolver preserves workspace intent for lexical re-entry" {
 }
 
 test "external resolver normalizes aliases without shell expansion" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -2111,7 +2111,7 @@ test "external resolver normalizes aliases without shell expansion" {
 }
 
 test "external resolver accepts deep lexical traversal to filesystem root" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(alloc);
@@ -2374,7 +2374,7 @@ test "resolveWorkspacePathEntry rejects absolute paths outside the workspace" {
 }
 
 test "resolveWorkspacePathEntryCreate uses nearest existing parent for missing nested paths" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();

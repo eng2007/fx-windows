@@ -1179,7 +1179,7 @@ fn runBootstrapWithOverridesForTest(app: *TestApp, capture: *TestCapture, overri
     );
 }
 
-const resizeHandlerForTest: app_lifecycle.ResizeHandler = if (@import("builtin").os.tag == .windows)
+const resizeHandlerForTest: app_lifecycle.ResizeHandler = if (@import("builtin").target.os.tag == .windows)
     struct {
         fn callback() callconv(.c) void {}
     }.callback

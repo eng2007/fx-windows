@@ -3163,7 +3163,7 @@ const TestHostWorkspace = struct {
 };
 
 test "app agent runtime turn workspace prefers the host workspace root" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const alloc = std.testing.allocator;
@@ -3190,7 +3190,7 @@ test "app agent runtime turn workspace prefers the host workspace root" {
 }
 
 test "app agent runtime gathers project context from the host workspace root" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const alloc = std.testing.allocator;

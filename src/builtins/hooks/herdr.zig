@@ -337,7 +337,7 @@ fn writeClearAuthority(w: *std.Io.Writer, id: u64, pane_id: []const u8) !void {
 }
 
 test "waiting for herdr's reply ends at its line, at a close, or at the deadline" {
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         if (comptime host_target.is_wasm) return;

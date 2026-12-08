@@ -899,7 +899,7 @@ fn boundedResolutionValid(resolution: pathing.BoundedFileTargetResolution) bool 
     if (resolution.relative_components.len == 0) return false;
     if (resolution.relative_components.len > file_mutation_contract.max_file_target_components) return false;
 
-    var expected_start = if (std.fs.path.isSep(resolution.canonical_target_path[resolution.anchor_path_end - 1]))
+    var expected_start = if (std.Io.Dir.path.isSep(resolution.canonical_target_path[resolution.anchor_path_end - 1]))
         resolution.anchor_path_end
     else
         resolution.anchor_path_end + 1;
@@ -3143,7 +3143,7 @@ test "generic session matcher retains wildcard tree semantics" {
 }
 
 test "formatPermissionsStatus adapts core grants and rules without taking field ownership" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
 
     var grants = [_]types.PermissionGrant{.{
@@ -3273,7 +3273,7 @@ test "file target preparation cleans every partial allocation failure" {
 }
 
 test "file target evaluator returns ordered complete workspace proof" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -3334,7 +3334,7 @@ test "file target evaluator returns ordered complete workspace proof" {
 }
 
 test "file target evaluator scans immediate parent deny after target ask" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -3369,7 +3369,7 @@ test "file target evaluator scans immediate parent deny after target ask" {
 }
 
 test "file target evaluator scans intermediate deny before grants" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -3454,7 +3454,7 @@ test "file target evaluator records existing traversal and target identities" {
 }
 
 test "file target evaluator binds external parent and grant state" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();

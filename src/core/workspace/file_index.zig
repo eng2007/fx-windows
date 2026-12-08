@@ -2279,7 +2279,7 @@ test "tree candidates keep a sorted directory at the exact shared cap" {
 }
 
 test "added-root candidates drop the same paths as primary-root ones" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -3386,7 +3386,7 @@ test "buildFromRaw omits unsafe controls and preserves neighboring safe paths" {
 }
 
 test "scope discovery emits primary-relative and added-absolute paths in root order" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3851,7 +3851,7 @@ test "kind buffer allocation failure retains the existing index" {
 }
 
 test "refresh traces snapshot allocation failures and retains roots" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing_allocator.no_resize;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

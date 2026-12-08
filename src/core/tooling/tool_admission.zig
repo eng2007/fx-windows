@@ -4282,7 +4282,7 @@ test "interactive admission routes prompts through the supplied prompter" {
 }
 
 test "interactive file admission passes its canonical grant offer to the prompter" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5082,7 +5082,7 @@ test "permission target kind follows supplied registry metadata" {
 }
 
 test "live authority resolves a missing read target without changing ordinary admission" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5145,7 +5145,7 @@ test "live authority resolves a missing read target without changing ordinary ad
 }
 
 test "live authority preserves a non-directory read failure for tool execution" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -5805,7 +5805,7 @@ test "configured command authority skips automatic review" {
 }
 
 test "automatic clean direct command bypasses the reviewer" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var worker: WorkerRuntime = .{};
@@ -6145,7 +6145,7 @@ test "known reversible auto commands bypass the reviewer" {
 }
 
 test "automatic git that safe git refuses is held instead of running plain git" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     shell_snapshot.resetProcessOwnerForTest(shell_snapshot.real_capture_fn);
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

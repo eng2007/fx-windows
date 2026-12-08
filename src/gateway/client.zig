@@ -3136,7 +3136,7 @@ test "the silent body server stops when no client connects" {
 }
 
 test "connection watch closes a body that stops sending as stalled" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     test_body_stall_timeout_ms = 80;
     defer test_body_stall_timeout_ms = null;
     var server: SilentBodyServer = .{ .server = undefined, .events = 1, .gap_ms = 0, .close = false };
@@ -3188,7 +3188,7 @@ test "connection watch never cuts a body whose events arrive inside the window" 
 }
 
 test "cancelling a request wins over its body stall window" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     test_body_stall_timeout_ms = 5_000;
     defer test_body_stall_timeout_ms = null;
     var server: SilentBodyServer = .{ .server = undefined, .events = 1, .gap_ms = 0, .close = false };
@@ -8095,7 +8095,7 @@ test "consumeSseStream malformed final identity borrows no streamed state" {
 }
 
 test "consumeSseStream preserves final identity states without recency aliases" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const Case = struct {
         final_field: []const u8,
         expected: types.FinalToolIdentity,
@@ -9596,7 +9596,7 @@ const LoopbackGatewayFixture = struct {
 
         switch (self.mode) {
             .reset_on_accept => {
-                const Linger = if (builtin.os.tag == .windows)
+                const Linger = if (builtin.target.os.tag == .windows)
                     std.os.windows.ws2_32.linger
                 else
                     std.posix.linger;
@@ -10441,7 +10441,7 @@ test "a deadline on a reused connection ends the request without a resend" {
 }
 
 test "a pooled connection reset after the response starts is reported, not resent" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var harness = try ConnectionSetupHarness.init(.keep_alive_partial_head_reset_on_reuse, false);
     defer harness.deinit();
     try harness.start();
@@ -10906,7 +10906,7 @@ test "agent-owned provider attempts return the first TLS setup failure" {
 }
 
 test "agent-owned provider attempts return immediate peer resets without transport retry" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var harness = try ConnectionSetupHarness.init(.reset_on_accept, false);
     defer harness.deinit();
     try harness.start();
@@ -12016,12 +12016,12 @@ fn expectDirectLoopbackCancellation(
 }
 
 test "direct gateway cancellation closes a stalled response body promptly" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     try expectDirectLoopbackCancellation(.response_body_stall, "{}", 20, 800, 500);
 }
 
 test "direct gateway times out only while awaiting the response head" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const zio = io_mod.getIo();
     var fixture = try LoopbackGatewayFixture.init(.response_head_stall, 500);
     defer fixture.deinit();
@@ -12107,7 +12107,7 @@ test "direct gateway response head timeout does not limit a delayed SSE body" {
 }
 
 test "direct gateway cancellation closes a stalled request send promptly" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const payload = try std.testing.allocator.alloc(u8, 32 * 1024 * 1024);
     defer std.testing.allocator.free(payload);
     @memset(payload, 'x');
@@ -12773,7 +12773,7 @@ fn escFromStuckUnpooledOpen(fixture: *UnpooledOpenFixture, stuck: *StuckLookupOp
 }
 
 test "Esc walks away from an unpooled open stuck in its lookup, and its job stops the open" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var fixture = try UnpooledOpenFixture.init();
     defer fixture.deinit();
     var stuck: StuckLookupOpen = .{};
@@ -12789,7 +12789,7 @@ test "Esc walks away from an unpooled open stuck in its lookup, and its job stop
 }
 
 test "an unpooled open that connects after the request walked away is closed with its client" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var fixture = try UnpooledOpenFixture.init();
     defer fixture.deinit();
     var stuck: StuckLookupOpen = .{ .connect_after_cancel = true };
@@ -12803,7 +12803,7 @@ test "an unpooled open that connects after the request walked away is closed wit
 }
 
 test "the setup deadline walks away from an unpooled open stuck in its lookup" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var fixture = try UnpooledOpenFixture.init();
     defer fixture.deinit();
     var stuck: StuckLookupOpen = .{};
@@ -12825,7 +12825,7 @@ test "the setup deadline walks away from an unpooled open stuck in its lookup" {
 }
 
 test "an unpooled open hands over a request on its job's own client with the caller's URI and headers" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var fixture = try UnpooledOpenFixture.init();
     defer fixture.deinit();
 
@@ -12865,7 +12865,7 @@ test "an unpooled open hands over a request on its job's own client with the cal
 }
 
 test "Esc during a stuck lookup ends an unpooled gateway request at once" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var fixture = try UnpooledOpenFixture.init();
     defer fixture.deinit();
     var stuck: StuckLookupOpen = .{};
@@ -12898,7 +12898,7 @@ test "Esc during a stuck lookup ends an unpooled gateway request at once" {
 }
 
 test "a bounded request's deadline walks away from an unpooled open stuck in its lookup" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var fixture = try UnpooledOpenFixture.init();
     defer fixture.deinit();
     var stuck: StuckLookupOpen = .{};
@@ -12941,7 +12941,7 @@ test "a bounded request's deadline walks away from an unpooled open stuck in its
 }
 
 test "Esc walks away from a provider POST stuck in its lookup" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var fixture = try UnpooledOpenFixture.init();
     defer fixture.deinit();
     var stuck: StuckLookupOpen = .{};
@@ -12967,7 +12967,7 @@ test "Esc walks away from a provider POST stuck in its lookup" {
 }
 
 test "the connect deadline walks away from a provider POST stuck in its lookup as a timeout" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var fixture = try UnpooledOpenFixture.init();
     defer fixture.deinit();
     var stuck: StuckLookupOpen = .{};
@@ -12990,7 +12990,7 @@ test "the connect deadline walks away from a provider POST stuck in its lookup a
 }
 
 test "a provider POST hands over its request with the provider's headers on its own client" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var fixture = try UnpooledOpenFixture.init();
     defer fixture.deinit();
 
@@ -13060,7 +13060,7 @@ test "a job the request walked away from stops a stalled TLS setup on the pool's
 }
 
 test "two hundred Esc presses during stuck unpooled lookups leave no job, client, or connection behind" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var fixture = try UnpooledOpenFixture.init();
     defer fixture.deinit();
 

@@ -20,7 +20,7 @@
 //! `posixConnect` no longer calls connect(2) after EINTR
 //! (https://codeberg.org/ziglang/zig/issues/31391).
 const std = @import("std");
-const windows_target = @import("builtin").os.tag == .windows;
+const windows_target = @import("builtin").target.os.tag == .windows;
 const compat = @import("../../compat.zig");
 const builtin = @import("builtin");
 const debug_trace = @import("debug_trace.zig");
@@ -421,7 +421,7 @@ const Acceptor = struct {
 };
 
 test "connect reaches a local listener and returns a blocking socket" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const io = testing.io;
     const address = loopback(0);
     var server = try address.listen(io, .{});
@@ -438,7 +438,7 @@ test "connect reaches a local listener and returns a blocking socket" {
 }
 
 test "connect reports a port nobody listens on as refused" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const io = testing.io;
     const address = loopback(0);
     var server = try address.listen(io, .{});
@@ -449,8 +449,8 @@ test "connect reports a port nobody listens on as refused" {
 }
 
 test "a connect that SIGIO interrupts while it waits still connects" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const io = testing.io;
@@ -498,8 +498,8 @@ test "a connect that SIGIO interrupts while it waits still connects" {
 }
 
 test "connects on worker threads all succeed while another thread sends SIGIO" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const io = testing.io;
@@ -556,7 +556,7 @@ test "connects on worker threads all succeed while another thread sends SIGIO" {
 }
 
 test "waiting for a connect ends promptly when its task is canceled" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const io = testing.io;
     const pair = try StalledPair.open();
     defer pair.close();
@@ -625,7 +625,7 @@ fn expectFailureClosesSocket(comptime start: anytype, expected: anyerror, addres
 }
 
 test "a refused connect closes its socket" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     // macOS reports the refusal through SO_ERROR after EINPROGRESS; Linux may
     // report it from connect itself. Both end in the cleanup of `connectWith`.
     const io = testing.io;
@@ -636,7 +636,7 @@ test "a refused connect closes its socket" {
 }
 
 test "a connect that fails at once closes its socket" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const address = loopback(9);
     try expectFailureClosesSocket(failAtOnceStart, error.NetworkUnreachable, &address);
 }
@@ -646,8 +646,8 @@ fn holdConnect(io: std.Io, address: net.IpAddress) net.IpAddress.ConnectError!ne
 }
 
 test "a cancel while a connect waits closes its socket and ends within 100 ms" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
-    if (comptime @import("builtin").os.tag == .windows) {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) {
         return error.SkipZigTest;
     } else {
         const io = testing.io;
@@ -695,7 +695,7 @@ fn openGateSoon(io: std.Io) void {
 }
 
 test "a trace line does not swallow the cancel that a connect is waiting for" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
@@ -723,7 +723,7 @@ test "a trace line does not swallow the cancel that a connect is waiting for" {
 }
 
 test "a connect writes one start and one done line to the net trace, and no address" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
@@ -810,12 +810,12 @@ fn expectStartedOnce(comptime start: anytype) !void {
 }
 
 test "an interrupted connect is not started again, and writes one start line" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     try expectStartedOnce(interruptedStart);
 }
 
 test "a connect that is in progress is not started again, and writes one start line" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     try expectStartedOnce(inProgressStart);
 }
 
@@ -831,7 +831,7 @@ fn awaitMeasured(io: std.Io, fd: posix.fd_t) net.IpAddress.ConnectError!void {
 }
 
 test "waiting for a connect uses no CPU while it waits" {
-    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     // A slice of 20 ms wakes the waiting thread 50 times a second; a loop that
     // spun would use the whole interval.
     const io = testing.io;
