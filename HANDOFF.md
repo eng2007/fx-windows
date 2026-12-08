@@ -9,6 +9,7 @@
   - Zig 0.17.1: `%LOCALAPPDATA%\Microsoft\WinGet\Links\zig.exe` (Winget). Required by upstream v0.0.14 and newer, including v0.0.18.
   - Zig 0.16.0: `C:\Users\aseme\scoop\shims\zig.exe` (Scoop). Required only by the previous branch (`merge-upstream-v0.0.9`).
 - `zig-out/bin/fx.exe` remains intentionally tracked in this Windows fork.
+- The build caches are ignored and are not part of the repository: `.zig-cache/` (18.6 GB after the last suite runs) and the untracked `zig-out/` outputs (`fx.pdb`, `session-manager-traces/`) were removed locally. Only `zig-out/bin/fx.exe` stays tracked, because this fork ships the built Windows binary.
 
 ## v0.0.9 checkpoint (branch `merge-upstream-v0.0.9`, commit `aea5bab79`)
 
