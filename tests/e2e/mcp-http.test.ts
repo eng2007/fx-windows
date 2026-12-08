@@ -10,6 +10,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runFx } from "../evals/eval-helpers";
+import { startIdleDropProxy, type IdleDrop } from "./fixtures/idle-drop-proxy";
+import {
+  startContentLengthMcpHttpFixture,
+  type ContentLengthResponseType,
+} from "./fixtures/mcp-content-length-http";
 import {
   MODERN_HTTP_TOOL_RESULT,
   MODERN_MCP_VERSION,
@@ -27,25 +32,37 @@ import {
 
 const MODEL = "openai/gpt-5";
 const TOOL_NAME = "mcp_fixture_echo";
+// How the compact view names that tool: its server, then what the tool does.
+const TOOL_ROW = "Fixture to echo";
 
 let cleanupRoot: string | null = null;
 let fixture: ReturnType<typeof startModernMcpHttpFixture> | null = null;
+let contentLengthFixture: Awaited<
+  ReturnType<typeof startContentLengthMcpHttpFixture>
+> | null = null;
 let gateway: ReturnType<typeof startFakeGateway> | null = null;
 let tui: TmuxSession | null = null;
+let proxy: Awaited<ReturnType<typeof startIdleDropProxy>> | null = null;
 
 afterEach(async () => {
   const activeTui = tui;
   const activeGateway = gateway;
   const activeFixture = fixture;
+  const activeContentLengthFixture = contentLengthFixture;
+  const activeProxy = proxy;
   const activeCleanupRoot = cleanupRoot;
   tui = null;
   gateway = null;
   fixture = null;
+  contentLengthFixture = null;
+  proxy = null;
   cleanupRoot = null;
 
   if (activeTui) await activeTui.kill();
   activeGateway?.stop();
+  activeProxy?.stop();
   activeFixture?.stop();
+  if (activeContentLengthFixture) await activeContentLengthFixture.stop();
   if (activeCleanupRoot) {
     rmSync(activeCleanupRoot, { recursive: true, force: true });
   }
@@ -53,7 +70,7 @@ afterEach(async () => {
 
 function createRoot(
   label: string,
-  activeFixture: ReturnType<typeof startModernMcpHttpFixture>,
+  activeFixture: { url: string },
   operationTimeoutMs = 5_000,
   required = false,
 ) {
@@ -85,6 +102,18 @@ function createRoot(
   return { root, home, workspace, traceLogPath: join(root, "fx-trace.log") };
 }
 
+function createEmptyRoot(label: string) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), `fx-mcp-http-${label}-`)));
+  cleanupRoot = root;
+  const home = join(root, "home");
+  const workspace = join(root, "workspace");
+  mkdirSync(join(home, ".fx"), { recursive: true });
+  mkdirSync(workspace, { recursive: true });
+  writeFileSync(join(home, ".fx", "settings.json"), JSON.stringify({}));
+  writeFileSync(join(home, ".fx", "mcp.json"), JSON.stringify({ mcp: {} }));
+  return { root, home, workspace, traceLogPath: join(root, "fx-trace.log") };
+}
+
 function fixtureEnv(
   root: ReturnType<typeof createRoot>,
   activeGateway: ReturnType<typeof startFakeGateway>,
@@ -97,7 +126,7 @@ function fixtureEnv(
     FX_PERMISSION_MODE: "auto",
     FX_GATEWAY_BASE_URL: activeGateway.baseUrl,
     FX_GATEWAY_CHAT_URL: activeGateway.chatUrl,
-    FX_E2E_GATEWAY_CHAT_URL: activeGateway.chatUrl,
+    FX_TEST_GATEWAY_CHAT_URL: activeGateway.chatUrl,
     FX_MODEL: MODEL,
     FX_TRACE_LOG: root.traceLogPath,
     FX_TRACE_SCOPES: "mcp",
@@ -106,15 +135,19 @@ function fixtureEnv(
 
 function startToolGateway(finalText: string) {
   return startFakeGateway([
-    fakeGatewayToolCall("select_mcp", "mcp_select_tool", { name: TOOL_NAME }),
-    fakeGatewayToolCall("call_mcp", TOOL_NAME, { text: "hello" }),
+    fakeGatewayToolCall("select_mcp", "toolbox", { open: TOOL_NAME }),
+    fakeGatewayToolCall("call_mcp", "toolbox", { run: TOOL_NAME, arguments: { text: "hello" } }),
     fakeGatewayFinalText(finalText),
   ], {
     models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
   });
 }
 
-function toolResultText(body: string, toolCallId: string): string {
+function toolResultText(
+  body: string,
+  toolCallId: string,
+  outputType: "text" | "error-text" = "text",
+): string {
   const request = JSON.parse(body) as {
     prompt?: Array<{ content?: Array<Record<string, unknown>> }>;
   };
@@ -125,7 +158,7 @@ function toolResultText(body: string, toolCallId: string): string {
     );
   if (!result) throw new Error(`Missing tool result for ${toolCallId}`);
   const output = result.output as Record<string, unknown>;
-  if (output.type !== "text" || typeof output.value !== "string") {
+  if (output.type !== outputType || typeof output.value !== "string") {
     throw new Error(`Invalid tool result for ${toolCallId}`);
   }
   return output.value;
@@ -158,12 +191,17 @@ function preserveHttpFailure(
 function assertModernWire(
   activeFixture: ReturnType<typeof startModernMcpHttpFixture>,
 ) {
-  expect(activeFixture.requests.map((entry) => entry.message.method)).toEqual([
+  // The listen for list changes is its own request, so it may land before
+  // or after tools/list.
+  const methods = activeFixture.requests.map((entry) => entry.message.method);
+  expect(methods.filter((method) => method !== "subscriptions/listen")).toEqual([
     "server/discover",
     "tools/list",
     "tools/call",
   ]);
-  expect(activeFixture.httpMethods).toEqual(["POST", "POST", "POST"]);
+  expect(methods[0]).toBe("server/discover");
+  expect(methods.filter((method) => method === "subscriptions/listen")).toHaveLength(1);
+  expect(activeFixture.httpMethods).toEqual(methods.map(() => "POST"));
   for (const entry of activeFixture.requests) {
     const meta = entry.message.params?._meta;
     expect(meta?.["io.modelcontextprotocol/protocolVersion"]).toBe(
@@ -179,469 +217,312 @@ function assertModernWire(
     expect(entry.headers["mcp-session-id"]).toBeUndefined();
     expect(entry.headers["last-event-id"]).toBeUndefined();
   }
-  const call = activeFixture.requests[2]!;
+  const call = activeFixture.requests.find((entry) => entry.message.method === "tools/call")!;
   expect(call.headers["mcp-name"]).toBe("echo");
   expect(call.headers["mcp-param-text"]).toBe("hello");
 }
 
 describe("modern MCP Streamable HTTP", () => {
-  test("resource list-change storms coalesce to one complete refresh", async () => {
-    fixture = startModernMcpHttpFixture("features");
-    const root = createRoot("feature-update-storm", fixture);
-    gateway = startFakeGateway([
-      fakeGatewayToolCall("storm_resource_list_initial", "mcp_features", {
-        action: "resource_list",
-        server: "fixture",
-      }),
-      async () => {
-        fixture!.stormResourceListChanges(25);
-        await Bun.sleep(50);
-        return fakeGatewayToolCall("storm_resource_list_refreshed", "mcp_features", {
-          action: "resource_list",
-          server: "fixture",
-        });
+  test("an OAuth-configured server failure does not invent an authentication challenge", async () => {
+    let hits = 0;
+    const failing = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        hits += 1;
+        return new Response("server unavailable", { status: 500 });
       },
-      fakeGatewayFinalText("Resource storm coalesced."),
-    ], {
-      models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
     });
-
-    const result = await runFx(
-      ["ask", "--json", "--auto", "--no-save", "Refresh after the MCP resource update storm."],
-      {
-        cwd: root.workspace,
-        env: fixtureEnv(root, gateway),
-        timeoutMs: 25_000,
+    const root = createRoot("oauth-server-failure", { url: `http://127.0.0.1:${failing.port}/mcp` });
+    writeFileSync(join(root.home, ".fx", "mcp.json"), JSON.stringify({
+      mcp: {
+        fixture: {
+          type: "http",
+          url: `http://127.0.0.1:${failing.port}/mcp`,
+          oauth: { client_id: "fixture-client" },
+          startup_timeout_ms: 1_000,
+        },
       },
-    );
-
-    expect(result.code).toBe(0);
-    expect(fixture.resourcesListCalls).toBe(4);
-  }, 30_000);
-
-  test("failed feature refresh retains stale snapshot and retries with a bound", async () => {
-    fixture = startModernMcpHttpFixture("features");
-    const root = createRoot("feature-failed-refresh", fixture);
+    }));
     gateway = startFakeGateway([
-      fakeGatewayToolCall("failed_resource_list_initial", "mcp_features", {
-        action: "resource_list",
-        server: "fixture",
-      }),
-      async () => {
-        fixture!.failNextResourceRefresh();
-        await Bun.sleep(25);
-        return fakeGatewayToolCall("failed_resource_list_stale", "mcp_features", {
-          action: "resource_list",
-          server: "fixture",
-        });
-      },
-      fakeGatewayToolCall("failed_resource_list_bounded", "mcp_features", {
-        action: "resource_list",
-        server: "fixture",
-      }),
-      async () => {
-        await Bun.sleep(250);
-        return fakeGatewayToolCall("failed_resource_list_recovered", "mcp_features", {
-          action: "resource_list",
-          server: "fixture",
-        });
-      },
-      fakeGatewayFinalText("Feature refresh recovered."),
-    ], {
-      models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
-    });
-
-    const result = await runFx(
-      ["ask", "--json", "--auto", "--no-save", "Recover the failed MCP resource refresh."],
-      {
+      fakeGatewayToolCall("search_fixture", "toolbox", { search: "fixture", server: "fixture" }),
+      fakeGatewayFinalText("Server failure observed."),
+    ], { models: [{ id: MODEL, type: "language", tags: ["tool-use"] }] });
+    try {
+      const result = await runFx(["ask", "--json", "--auto", "--no-save", "Find the fixture tools"], {
         cwd: root.workspace,
-        env: fixtureEnv(root, gateway),
-        timeoutMs: 25_000,
-      },
-    );
-
-    expect(result.code).toBe(0);
-    expect(fixture.resourcesListCalls).toBe(5);
-    const bodies = gateway.requests.map((request) => request.body).join("\n");
-    expect(bodies.match(/custom:\/\/alpha/g)?.length).toBeGreaterThanOrEqual(4);
-    const trace = readFileSync(root.traceLogPath, "utf8");
-    expect(trace).toContain("feature cache refresh failed server=fixture feature=resources");
-    expect(trace).toContain("feature cache snapshot replaced server=fixture feature=resources");
-  }, 30_000);
-
-  test("feature catalog TTL expiry refreshes the complete paginated snapshot", async () => {
-    fixture = startModernMcpHttpFixture("features_ttl_expiry");
-    const root = createRoot("feature-ttl-expiry", fixture);
-    gateway = startFakeGateway([
-      fakeGatewayToolCall("ttl_resource_list_one", "mcp_features", {
-        action: "resource_list",
-        server: "fixture",
-      }),
-      async () => {
-        await Bun.sleep(50);
-        return fakeGatewayToolCall("ttl_resource_list_two", "mcp_features", {
-          action: "resource_list",
-          server: "fixture",
-        });
-      },
-      fakeGatewayFinalText("Feature TTL refresh complete."),
-    ], {
-      models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
-    });
-
-    const result = await runFx(
-      ["ask", "--json", "--auto", "--no-save", "Refresh the expired MCP resource catalog."],
-      {
-        cwd: root.workspace,
-        env: fixtureEnv(root, gateway),
-        timeoutMs: 25_000,
-      },
-    );
-
-    expect(result.code).toBe(0);
-    const pages = fixture.requests.filter((entry) =>
-      entry.message.method === "resources/list"
-    );
-    expect(pages).toHaveLength(4);
-    expect(pages.map((entry) => entry.message.params?.cursor)).toEqual([
-      undefined,
-      "",
-      undefined,
-      "",
-    ]);
-  }, 30_000);
-
-  test("removed resource and prompt identities fail before transport send", async () => {
-    fixture = startModernMcpHttpFixture("features");
-    const root = createRoot("removed-feature-identities", fixture);
-    gateway = startFakeGateway([
-      fakeGatewayToolCall("removed_resource_list", "mcp_features", {
-        action: "resource_list",
-        server: "fixture",
-      }),
-      fakeGatewayToolCall("removed_prompt_list", "mcp_features", {
-        action: "prompt_list",
-        server: "fixture",
-      }),
-      fakeGatewayToolCall("removed_resource_seed", "mcp_features", {
-        action: "resource_read",
-        server: "fixture",
-        uri: "custom://alpha",
-      }),
-      async () => {
-        fixture!.removeFeatureIdentities();
-        await Bun.sleep(50);
-        return fakeGatewayToolCall("removed_resource_read", "mcp_features", {
-          action: "resource_read",
-          server: "fixture",
-          uri: "custom://alpha",
-        });
-      },
-      fakeGatewayToolCall("removed_prompt_get", "mcp_features", {
-        action: "prompt_get",
-        server: "fixture",
-        prompt: "review",
-        arguments: { tone: "brief" },
-      }),
-      fakeGatewayFinalText("Removed identities rejected."),
-    ], {
-      models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
-    });
-
-    const result = await runFx(
-      ["ask", "--json", "--auto", "--no-save", "Try the removed MCP identities."],
-      {
-        cwd: root.workspace,
-        env: fixtureEnv(root, gateway),
-        timeoutMs: 25_000,
-      },
-    );
-
-    expect(result.code).toBe(0);
-    const bodies = gateway.requests.map((request) => request.body).join("\n");
-    expect(bodies).toContain("McpResourceNotFound");
-    expect(bodies).toContain("McpPromptNotFound");
-    expect(fixture.requests.filter((entry) =>
-      entry.message.method === "resources/read"
-    )).toHaveLength(1);
-    expect(fixture.requests.filter((entry) =>
-      entry.message.method === "prompts/get"
-    )).toHaveLength(0);
-  }, 30_000);
-
-  test("RFC 6570 matches reach resource reads and near misses are rejected before send", async () => {
-    fixture = startModernMcpHttpFixture("features");
-    const root = createRoot("resource-template-near-miss", fixture);
-    gateway = startFakeGateway([
-      fakeGatewayToolCall("template_catalog", "mcp_features", {
-        action: "resource_templates",
-        server: "fixture",
-      }),
-      fakeGatewayToolCall("template_match", "mcp_features", {
-        action: "resource_read",
-        server: "fixture",
-        uri: "db:///users/records/7",
-      }),
-      fakeGatewayToolCall("template_near_miss", "mcp_features", {
-        action: "resource_read",
-        server: "fixture",
-        uri: "db:///anything",
-      }),
-      fakeGatewayFinalText("Template near miss rejected."),
-    ], {
-      models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
-    });
-
-    const result = await runFx(
-      ["ask", "--json", "--auto", "--no-save", "Reject the invalid MCP resource template match."],
-      {
-        cwd: root.workspace,
-        env: fixtureEnv(root, gateway),
-        timeoutMs: 25_000,
-      },
-    );
-
-    preserveHttpFailure("resource-template-near-miss", root, result, fixture, gateway);
-    expect(result.code).toBe(0);
-    const bodies = gateway.requests.map((request) => request.body).join("\n");
-    expect(bodies).toContain("db:///{table}/records/{id}");
-    expect(bodies).toContain("HTTP_RESOURCE_TEXT");
-    expect(bodies).toContain("McpResourceNotFound");
-    expect(fixture.requests.filter((entry) =>
-      entry.message.method === "resources/read"
-    ).map((entry) => entry.message.params?.uri)).toEqual([
-      "db:///users/records/7",
-    ]);
-  }, 30_000);
-
-  test("deep feature metadata is rejected without crashing the fresh binary", async () => {
-    fixture = startModernMcpHttpFixture("features_deep_nesting");
-    const root = createRoot("feature-deep-nesting", fixture);
-    gateway = startFakeGateway([
-      fakeGatewayToolCall("deep_resource_list", "mcp_features", {
-        action: "resource_list",
-        server: "fixture",
-      }),
-      fakeGatewayFinalText("Deep feature metadata rejected."),
-    ], {
-      models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
-    });
-
-    const result = await runFx(
-      ["ask", "--json", "--auto", "--no-save", "Read the deeply nested MCP catalog."],
-      {
-        cwd: root.workspace,
-        env: fixtureEnv(root, gateway),
-        timeoutMs: 25_000,
-      },
-    );
-
-    expect(result.code).toBe(0);
-    expect(gateway.requests.map((request) => request.body).join("\n")).toContain(
-      "JsonDepthLimitExceeded",
-    );
-    expect(fixture.resourcesListCalls).toBe(1);
-  }, 30_000);
-
-  test("typed Resources Prompts Completion and resource updates use modern HTTP", async () => {
-    fixture = startModernMcpHttpFixture("features");
-    const root = createRoot("features", fixture);
-    gateway = startFakeGateway([
-      fakeGatewayToolCall("http_resource_list", "mcp_features", {
-        action: "resource_list",
-        server: "fixture",
-      }),
-      fakeGatewayToolCall("http_resource_read_one", "mcp_features", {
-        action: "resource_read",
-        server: "fixture",
-        uri: "custom://alpha",
-      }),
-      async () => {
-        const deadline = Date.now() + 5_000;
-        while (!fixture!.subscriptionActive && Date.now() < deadline) {
-          await Bun.sleep(5);
-        }
-        fixture!.invalidateResource("custom://alpha");
-        await Bun.sleep(50);
-        return fakeGatewayToolCall("http_resource_read_two", "mcp_features", {
-          action: "resource_read",
-          server: "fixture",
-          uri: "custom://alpha",
-        });
-      },
-      fakeGatewayToolCall("http_prompt_list", "mcp_features", {
-        action: "prompt_list",
-        server: "fixture",
-      }),
-      fakeGatewayToolCall("http_prompt_get", "mcp_features", {
-        action: "prompt_get",
-        server: "fixture",
-        prompt: "review",
-        arguments: { tone: "brief" },
-      }),
-      fakeGatewayToolCall("http_prompt_complete", "mcp_features", {
-        action: "prompt_complete",
-        server: "fixture",
-        prompt: "review",
-        argument: "tone",
-        value: "b",
-      }),
-      fakeGatewayFinalText("Modern HTTP MCP features complete."),
-    ], {
-      models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
-    });
-
-    const result = await runFx(
-      ["ask", "--json", "--auto", "--no-save", "Use the modern HTTP MCP resource and prompt features."],
-      {
-        cwd: root.workspace,
-        env: fixtureEnv(root, gateway),
-        timeoutMs: 25_000,
-      },
-    );
-
-    expect(result.code).toBe(0);
-    expect(JSON.parse(result.stdout).output).toContain(
-      "Modern HTTP MCP features complete.",
-    );
-    const bodies = gateway.requests.map((request) => request.body).join("\n");
-    expect(bodies).toContain('\\"trust\\":\\"untrusted_external\\"');
-    expect(bodies).toContain("HTTP_RESOURCE_TEXT");
-    expect(bodies).toContain("HTTP_PROMPT_TEXT");
-    const resourceReads = fixture.requests.filter((entry) =>
-      entry.message.method === "resources/read"
-    );
-    expect(resourceReads).toHaveLength(2);
-    for (const entry of resourceReads) {
-      expect(entry.headers["mcp-name"]).toBe("custom://alpha");
+        env: {
+          HOME: root.home,
+          FX_DISABLE_KEYCHAIN: "1",
+          FX_AUTO_UPGRADE: "0",
+          FX_TEST_SKIP_ONBOARDING: "1",
+          FX_SOUND: "0",
+          AI_GATEWAY_API_KEY: "local-fixture-key",
+          VERCEL_OIDC_TOKEN: undefined,
+          FX_MODEL: MODEL,
+          FX_GATEWAY_BASE_URL: gateway.baseUrl,
+          FX_GATEWAY_CHAT_URL: gateway.chatUrl,
+        },
+        timeoutMs: 15_000,
+      });
+      expect(result.code).toBe(0);
+      expect(hits).toBeGreaterThan(0);
+      expect(gateway.requests.length).toBe(2);
+      expect(gateway.requests[1]!.body).not.toContain("authentication_required");
+    } finally {
+      failing.stop(true);
     }
-    const promptGet = fixture.requests.find((entry) =>
-      entry.message.method === "prompts/get"
-    );
-    expect(promptGet?.headers["mcp-name"]).toBe("review");
-    for (const entry of fixture.requests.filter((request) =>
-      ["resources/list", "prompts/list"].includes(request.message.method)
-    )) {
-      expect(entry.headers["mcp-name"]).toBeUndefined();
-    }
-    expect(fixture.requests.filter((entry) =>
-      entry.message.method === "completion/complete"
-    )).toHaveLength(1);
-    const listen = fixture.requests.filter((entry) =>
-      entry.message.method === "subscriptions/listen"
-    );
-    expect(listen.length).toBeGreaterThanOrEqual(2);
-    expect(listen.at(-1)?.message.params?.notifications).toMatchObject({
-      toolsListChanged: true,
-      resourcesListChanged: true,
-      promptsListChanged: true,
-      resourceSubscriptions: ["custom://alpha"],
-    });
-    expect(readFileSync(root.traceLogPath, "utf8")).toContain(
-      "resource read cache invalidated server=fixture",
-    );
-  }, 30_000);
+  }, 20_000);
 
-  test("stale HTTP resource data never masks a cancelled refresh", async () => {
-    fixture = startModernMcpHttpFixture("features_stale_read");
-    const root = createRoot("feature-cancel", fixture, 200);
-    gateway = startFakeGateway([
-      fakeGatewayToolCall("http_resource_stale_seed", "mcp_features", {
-        action: "resource_read",
-        server: "fixture",
-        uri: "custom://stall",
-      }),
-      fakeGatewayToolCall("http_resource_stall", "mcp_features", {
-        action: "resource_read",
-        server: "fixture",
-        uri: "custom://stall",
-      }),
-      fakeGatewayFinalText("Modern HTTP resource cancellation complete."),
-    ], {
-      models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
-    });
+  test("MongoDB-like session-required discovery falls back to legacy initialize", async () => {
+    fixture = startModernMcpHttpFixture("legacy_session_required");
+    const root = createRoot("mongodb-legacy-fallback", fixture);
 
     const result = await runFx(
-      ["ask", "--json", "--auto", "--no-save", "Read the stalled HTTP MCP resource."],
+      ["mcp", "show", "fixture"],
       {
         cwd: root.workspace,
-        env: fixtureEnv(root, gateway),
+        env: {
+          HOME: root.home,
+          AI_GATEWAY_API_KEY: undefined,
+          VERCEL_OIDC_TOKEN: undefined,
+          FX_AUTO_UPGRADE: "0",
+          FX_TRACE_LOG: root.traceLogPath,
+          FX_TRACE_SCOPES: "mcp",
+        },
         timeoutMs: 20_000,
       },
     );
-    expect(result.code).toBe(0);
-    expect(JSON.parse(result.stdout).output).toContain(
-      "Modern HTTP resource cancellation complete.",
-    );
-    expect(fixture.cancelledCalls).toBeGreaterThanOrEqual(1);
-    expect(fixture.requests.some((entry) =>
-      entry.message.method === "resources/read" &&
-      entry.message.params?.uri === "custom://stall"
-    )).toBe(true);
-    expect(fixture.requests.filter((entry) =>
-      entry.message.method === "resources/read" &&
-      entry.message.params?.uri === "custom://stall"
-    )).toHaveLength(2);
-    const bodies = gateway.requests.map((request) => request.body).join("\n");
-    expect(bodies).toContain("HTTP_RESOURCE_TEXT");
-    const cancelled = toolResultText(
-      gateway.requests.at(-1)!.body,
-      "http_resource_stall",
-    );
-    expect(cancelled).toContain("tool_execution_failed");
-    expect(cancelled).not.toContain("HTTP_RESOURCE_TEXT");
-  }, 30_000);
 
-  test("stalled HTTP completion is deadline-cancelled", async () => {
-    fixture = startModernMcpHttpFixture("features");
-    const root = createRoot("completion-cancel", fixture, 200);
-    gateway = startFakeGateway([
-      fakeGatewayToolCall("http_completion_stall", "mcp_features", {
-        action: "prompt_complete",
-        server: "fixture",
-        prompt: "review",
-        argument: "tone",
-        value: "stall",
-      }),
-      fakeGatewayFinalText("Modern HTTP completion cancellation complete."),
-    ], {
-      models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
-    });
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain("status     ready, 1 tool");
+    expect(result.stdout).toContain("version    2025-11-25");
+    expect(result.stdout).toContain("echo  MongoDB managed compatibility fixture");
+    expect(fixture.requests.map((entry) => entry.message.method)).toEqual([
+      "server/discover",
+      "initialize",
+      "notifications/initialized",
+      "tools/list",
+    ]);
+  }, 25_000);
+
+  test("GitMCP-like plain-text discovery error falls back to legacy initialize", async () => {
+    fixture = startModernMcpHttpFixture("legacy_plaintext_session_required");
+    const root = createRoot("gitmcp-legacy-fallback", fixture);
 
     const result = await runFx(
-      ["ask", "--json", "--auto", "--no-save", "Complete the stalled HTTP MCP prompt argument."],
+      ["mcp", "show", "fixture"],
       {
         cwd: root.workspace,
-        env: fixtureEnv(root, gateway),
+        env: {
+          HOME: root.home,
+          AI_GATEWAY_API_KEY: undefined,
+          VERCEL_OIDC_TOKEN: undefined,
+          FX_AUTO_UPGRADE: "0",
+          FX_TRACE_LOG: root.traceLogPath,
+          FX_TRACE_SCOPES: "mcp",
+        },
         timeoutMs: 20_000,
       },
     );
+
     expect(result.code).toBe(0);
-    expect(fixture.cancelledCalls).toBeGreaterThanOrEqual(1);
-    expect(fixture.requests.some((entry) =>
-      entry.message.method === "completion/complete" &&
-      entry.message.params?.argument?.value === "stall"
-    )).toBe(true);
-  }, 30_000);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain("status     ready, 1 tool");
+    expect(result.stdout).toContain("version    2025-03-26");
+    expect(fixture.requests.map((entry) => entry.message.method)).toEqual([
+      "server/discover",
+      "initialize",
+      "notifications/initialized",
+      "tools/list",
+    ]);
+  }, 25_000);
+
+  test("a plain-text discovery rejection fails closed without aborting fx", async () => {
+    fixture = startModernMcpHttpFixture("legacy_plaintext_auth_rejection");
+    const root = createRoot("plaintext-auth-rejection", fixture);
+
+    const result = await runFx(
+      ["mcp", "show", "fixture"],
+      {
+        cwd: root.workspace,
+        env: {
+          HOME: root.home,
+          AI_GATEWAY_API_KEY: undefined,
+          VERCEL_OIDC_TOKEN: undefined,
+          FX_AUTO_UPGRADE: "0",
+          FX_TRACE_LOG: root.traceLogPath,
+          FX_TRACE_SCOPES: "mcp",
+        },
+        timeoutMs: 20_000,
+      },
+    );
+
+    // A 400 with a body that isn't JSON-RPC means a 2025 server (VER-04), so
+    // fx tries initialize; that fails too, and the server is left unusable.
+    // With no WWW-Authenticate challenge there is no sign-in to offer.
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain("status     retrying");
+    expect(result.stdout).toContain("error      it refused or never answered fx's initialize request");
+    expect(result.stdout + result.stderr).not.toContain("InvalidJsonResponse");
+    expect(result.stderr).not.toContain("panic");
+    expect(fixture.requests.map((entry) => entry.message.method)).toEqual([
+      "server/discover",
+      "initialize",
+    ]);
+  }, 25_000);
+
+  test("top-level mcp add persists HTTP and a later ask calls it", async () => {
+    fixture = startModernMcpHttpFixture("json");
+    const root = createEmptyRoot("top-level-add");
+    const added = await runFx(
+      ["mcp", "add", "fixture", fixture.url],
+      {
+        cwd: root.workspace,
+        env: {
+          HOME: root.home,
+          AI_GATEWAY_API_KEY: undefined,
+          VERCEL_OIDC_TOKEN: undefined,
+          FX_AUTO_UPGRADE: "0",
+        },
+      },
+    );
+    expect(added.code).toBe(0);
+    expect(added.stdout).toBe("Added fixture to ~/.fx/mcp.json.\n");
+    const methods = (from: number) => fixture!.requests.slice(from).map((entry) => entry.message.method).filter((method) => method !== "subscriptions/listen");
+    // add connects once to see whether the server needs a login; this one doesn't.
+    expect(methods(0)).toEqual(["server/discover", "tools/list"]);
+    // --no-login adds without contacting the server.
+    const atAdd = fixture.requests.length;
+    const quiet = await runFx(
+      ["mcp", "add", "--no-login", "quiet", fixture.url],
+      { cwd: root.workspace, env: { HOME: root.home, AI_GATEWAY_API_KEY: undefined, VERCEL_OIDC_TOKEN: undefined, FX_AUTO_UPGRADE: "0" } },
+    );
+    expect(quiet.code).toBe(0);
+    expect(fixture.requests).toHaveLength(atAdd);
+    expect((await runFx(["mcp", "remove", "quiet"], { cwd: root.workspace, env: { HOME: root.home, FX_AUTO_UPGRADE: "0" } })).code).toBe(0);
+
+    gateway = startFakeGateway([
+      fakeGatewayToolCall("top_level_select", "toolbox", { open: TOOL_NAME }),
+      fakeGatewayToolCall("top_level_call", "toolbox", { run: TOOL_NAME, arguments: { text: "hello" } }),
+      fakeGatewayFinalText("TOP_LEVEL_HTTP_MCP_READY"),
+    ], {
+      models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
+    });
+    const result = await runFx(
+      ["ask", "--json", "--auto", "--no-save", "Use the HTTP MCP echo tool."],
+      { cwd: root.workspace, env: fixtureEnv(root, gateway), timeoutMs: 20_000 },
+    );
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("TOP_LEVEL_HTTP_MCP_READY");
+    expect(methods(atAdd)).toEqual([
+      "server/discover",
+      "tools/list",
+      "tools/call",
+    ]);
+  }, 25_000);
+
+  for (
+    const responseType of ["json", "sse"] as const satisfies readonly ContentLengthResponseType[]
+  ) {
+    test(`fixed-length ${responseType} responses complete without waiting for the connection to close`, async () => {
+      contentLengthFixture = await startContentLengthMcpHttpFixture(responseType);
+      const root = createRoot(`content-length-${responseType}`, contentLengthFixture);
+      gateway = startToolGateway(`Fixed-length ${responseType} complete.`);
+
+      const result = await runFx(
+        [
+          "ask",
+          "--json",
+          "--auto",
+          "--no-save",
+          `Call the fixed-length ${responseType} fixture.`,
+        ],
+        {
+          cwd: root.workspace,
+          env: fixtureEnv(root, gateway),
+          timeoutMs: 20_000,
+        },
+      );
+
+      if (result.code !== 0) {
+        const signal = result.signal ?? "none";
+        throw new Error(
+          `fixed-length ${responseType} failed signal=${signal} ` +
+            `stderr=${JSON.stringify(result.stderr)}`,
+        );
+      }
+      expect(result.code).toBe(0);
+      expect(JSON.parse(result.stdout).output).toContain(
+        `Fixed-length ${responseType} complete.`,
+      );
+      expect(contentLengthFixture.failure).toBeUndefined();
+      // The connection stays open, so each answer ends at its Content-Length;
+      // the listen gets the -32601 of a server without subscriptions.
+      expect(
+        contentLengthFixture.requests.map((entry) => entry.message.method)
+          .filter((method) => method !== "subscriptions/listen"),
+      ).toEqual(["server/discover", "tools/list", "tools/call"]);
+    }, 30_000);
+  }
+
+  // A load balancer drops a keep-alive connection once it sits idle, by
+  // resetting it or by closing it. fx keeps connections for the next request,
+  // so each later call must find its connection gone and go out on a new one,
+  // once, instead of failing until fx restarts.
+  for (const drop of ["reset", "close"] as const satisfies readonly IdleDrop[]) {
+    test(`tool calls after the server ${drop === "reset" ? "reset" : "closed"} an idle connection go through, each once`, async () => {
+      contentLengthFixture = await startContentLengthMcpHttpFixture("json");
+      proxy = await startIdleDropProxy(contentLengthFixture.url, drop);
+      const root = createRoot(`idle-${drop}`, proxy);
+      // Each call comes after the proxy dropped every connection fx kept.
+      const later = (id: string, text: string) => async () => {
+        await Bun.sleep(600);
+        return fakeGatewayToolCall(id, "toolbox", { run: TOOL_NAME, arguments: { text } });
+      };
+      gateway = startFakeGateway([
+        fakeGatewayToolCall("select_mcp", "toolbox", { open: TOOL_NAME }),
+        later("call_one", "one"),
+        later("call_two", "two"),
+        later("call_three", "three"),
+        fakeGatewayFinalText("Idle connections replaced."),
+      ], {
+        models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
+      });
+
+      const result = await runFx(
+        ["ask", "--json", "--auto", "--no-save", "Call the echo tool three times."],
+        { cwd: root.workspace, env: fixtureEnv(root, gateway), timeoutMs: 30_000 },
+      );
+
+      expect(result.code).toBe(0);
+      const last = gateway.requests.at(-1)?.body ?? "";
+      for (const [id, text] of [["call_one", "one"], ["call_two", "two"], ["call_three", "three"]]) {
+        expect(toolResultText(last, id)).toContain(`${MODERN_HTTP_TOOL_RESULT}:${text}`);
+      }
+      // None was sent twice.
+      expect(
+        contentLengthFixture.requests
+          .filter((entry) => entry.message.method === "tools/call")
+          .map((entry) => entry.message.params?.arguments?.text),
+      ).toEqual(["one", "two", "three"]);
+      expect(proxy.dropped).toBeGreaterThanOrEqual(3);
+    }, 40_000);
+  }
 
   test("live Tools subscription coalesces a storm and atomically exposes the changed tool", async () => {
     fixture = startModernMcpHttpFixture("cache_subscription");
     const root = createRoot("cache-subscription", fixture);
     const freshTool = "mcp_fixture_fresh";
     gateway = startFakeGateway([
-      fakeGatewayToolCall("activate_subscription", "mcp_search_tools", {
-        query: "echo",
-      }),
+      fakeGatewayToolCall("activate_subscription", "toolbox", { search: "echo" }),
       async () => {
         await Bun.sleep(100);
-        return fakeGatewayToolCall("search_fresh", "mcp_search_tools", {
-          query: "fresh",
-        });
+        return fakeGatewayToolCall("search_fresh", "toolbox", { search: "fresh" });
       },
-      fakeGatewayToolCall("select_fresh", "mcp_select_tool", {
-        name: freshTool,
-      }),
-      fakeGatewayToolCall("call_fresh", freshTool, { text: "changed" }),
+      fakeGatewayToolCall("select_fresh", "toolbox", { open: freshTool }),
+      fakeGatewayToolCall("call_fresh", "toolbox", { run: freshTool, arguments: { text: "changed" } }),
       fakeGatewayFinalText("Live cache refresh complete."),
     ], {
       models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
@@ -672,34 +553,24 @@ describe("modern MCP Streamable HTTP", () => {
     expect(toolCalls[0]?.message.params?.name).toBe("fresh");
     expect(gateway.requests.some((entry) => entry.body.includes(freshTool)))
       .toBe(true);
-    const trace = readFileSync(root.traceLogPath, "utf8");
-    expect(trace).toContain(
-      "tool cache snapshot replaced server=fixture catalog_generation=2 tools=1 notifications_seen=10 notifications_coalesced=9",
-    );
     const cancellationDeadline = Date.now() + 5_000;
-    while (fixture.cancelledCalls === 0 && Date.now() < cancellationDeadline) {
+    while (fixture.cancelledListens === 0 && Date.now() < cancellationDeadline) {
       await Bun.sleep(25);
     }
-    expect(fixture.cancelledCalls).toBe(1);
+    expect(fixture.cancelledListens).toBe(1);
   }, 30_000);
 
   test("failed subscription refresh retains the last valid stale snapshot", async () => {
     fixture = startModernMcpHttpFixture("cache_failed_refresh");
     const root = createRoot("cache-failed-refresh", fixture);
     gateway = startFakeGateway([
-      fakeGatewayToolCall("activate_failed_refresh", "mcp_search_tools", {
-        query: "echo",
-      }),
+      fakeGatewayToolCall("activate_failed_refresh", "toolbox", { search: "echo" }),
       async () => {
         await Bun.sleep(100);
-        return fakeGatewayToolCall("search_stale", "mcp_search_tools", {
-          query: "echo",
-        });
+        return fakeGatewayToolCall("search_stale", "toolbox", { search: "echo" });
       },
-      fakeGatewayToolCall("select_stale", "mcp_select_tool", {
-        name: TOOL_NAME,
-      }),
-      fakeGatewayToolCall("call_stale", TOOL_NAME, { text: "stale" }),
+      fakeGatewayToolCall("select_stale", "toolbox", { open: TOOL_NAME }),
+      fakeGatewayToolCall("call_stale", "toolbox", { run: TOOL_NAME, arguments: { text: "stale" } }),
       fakeGatewayFinalText("Stale cache fallback complete."),
     ], {
       models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
@@ -721,34 +592,29 @@ describe("modern MCP Streamable HTTP", () => {
     const toolsListRequests = fixture.requests.filter((entry) =>
       entry.message.method === "tools/list"
     );
+    // A stale list is listed again on each next need (CAT-05), never more:
+    // two searches, the select and the call are four needs.
     expect(toolsListRequests.length).toBeGreaterThanOrEqual(2);
-    expect(toolsListRequests.length).toBeLessThanOrEqual(3);
+    expect(toolsListRequests.length).toBeLessThanOrEqual(4);
     expect(new Set(toolsListRequests.map((entry) => entry.message.id)).size)
       .toBe(toolsListRequests.length);
-    expect(gateway.requests.some((entry) => entry.body.includes(TOOL_NAME)))
-      .toBe(true);
-    const trace = readFileSync(root.traceLogPath, "utf8");
-    expect(trace).toContain(
-      "tool cache refresh failed server=fixture freshness=failed_refresh",
+    // The failed refreshes leave the last good list in use.
+    expect(toolResultText(gateway.requests[4]!.body, "call_stale")).toContain(
+      `${MODERN_HTTP_TOOL_RESULT}:stale`,
     );
-    expect(trace.match(
-      /tool cache refresh failed server=fixture freshness=failed_refresh/g,
-    )?.length ?? 0).toBe(toolsListRequests.length - 1);
     expect(result.stderr).not.toContain("Bearer");
   }, 30_000);
 
   test("partial subscription acknowledgement closes the listener and falls back to TTL", async () => {
     fixture = startModernMcpHttpFixture("cache_partial_ack");
     const root = createRoot("cache-partial-ack", fixture);
+    let callsAfterFirstSearch = 0;
     gateway = startFakeGateway([
-      fakeGatewayToolCall("activate_partial_ack", "mcp_search_tools", {
-        query: "echo",
-      }),
+      fakeGatewayToolCall("activate_partial_ack", "toolbox", { search: "echo" }),
       async () => {
+        callsAfterFirstSearch = fixture!.toolsListCalls;
         await Bun.sleep(100);
-        return fakeGatewayToolCall("search_after_ttl", "mcp_search_tools", {
-          query: "echo",
-        });
+        return fakeGatewayToolCall("search_after_ttl", "toolbox", { search: "echo" });
       },
       fakeGatewayFinalText("TTL fallback complete."),
     ], {
@@ -765,25 +631,21 @@ describe("modern MCP Streamable HTTP", () => {
     );
 
     expect(result.code).toBe(0);
-    expect(fixture.toolsListCalls).toBe(2);
-    expect(fixture.cancelledCalls).toBe(1);
-    expect(readFileSync(root.traceLogPath, "utf8")).toContain(
-      "tool subscription filter unsupported",
-    );
+    expect(callsAfterFirstSearch).toBeGreaterThanOrEqual(1);
+    expect(fixture.toolsListCalls).toBe(callsAfterFirstSearch + 1);
+    expect(fixture.cancelledListens).toBe(1);
   }, 30_000);
 
-  test("server subscription cancellation is traced before TTL fallback", async () => {
+  test("server subscription cancellation falls back to TTL", async () => {
     fixture = startModernMcpHttpFixture("cache_server_cancel");
     const root = createRoot("cache-server-cancel", fixture);
+    let callsAfterFirstSearch = 0;
     gateway = startFakeGateway([
-      fakeGatewayToolCall("activate_server_cancel", "mcp_search_tools", {
-        query: "echo",
-      }),
+      fakeGatewayToolCall("activate_server_cancel", "toolbox", { search: "echo" }),
       async () => {
+        callsAfterFirstSearch = fixture!.toolsListCalls;
         await Bun.sleep(100);
-        return fakeGatewayToolCall("search_after_server_cancel", "mcp_search_tools", {
-          query: "echo",
-        });
+        return fakeGatewayToolCall("search_after_server_cancel", "toolbox", { search: "echo" });
       },
       fakeGatewayFinalText("Server cancellation TTL fallback complete."),
     ], {
@@ -800,28 +662,24 @@ describe("modern MCP Streamable HTTP", () => {
     );
 
     expect(result.code).toBe(0);
-    expect(fixture.toolsListCalls).toBe(2);
+    expect(callsAfterFirstSearch).toBeGreaterThanOrEqual(1);
+    expect(fixture.toolsListCalls).toBe(callsAfterFirstSearch + 1);
     expect(fixture.requests.filter((entry) =>
       entry.message.method === "subscriptions/listen"
     )).toHaveLength(1);
-    expect(fixture.cancelledCalls).toBe(1);
-    expect(readFileSync(root.traceLogPath, "utf8")).toContain(
-      "tool subscription cancelled by server",
-    );
+    expect(fixture.cancelledListens).toBe(1);
   }, 30_000);
 
   test("unexpected subscription acknowledgement filter closes once and falls back to TTL", async () => {
     fixture = startModernMcpHttpFixture("cache_unexpected_ack");
     const root = createRoot("cache-unexpected-ack", fixture);
+    let callsAfterFirstSearch = 0;
     gateway = startFakeGateway([
-      fakeGatewayToolCall("activate_unexpected_ack", "mcp_search_tools", {
-        query: "echo",
-      }),
+      fakeGatewayToolCall("activate_unexpected_ack", "toolbox", { search: "echo" }),
       async () => {
+        callsAfterFirstSearch = fixture!.toolsListCalls;
         await Bun.sleep(100);
-        return fakeGatewayToolCall("search_after_unexpected_ack", "mcp_search_tools", {
-          query: "echo",
-        });
+        return fakeGatewayToolCall("search_after_unexpected_ack", "toolbox", { search: "echo" });
       },
       fakeGatewayFinalText("Unexpected acknowledgement TTL fallback complete."),
     ], {
@@ -838,14 +696,12 @@ describe("modern MCP Streamable HTTP", () => {
     );
 
     expect(result.code).toBe(0);
-    expect(fixture.toolsListCalls).toBe(2);
+    expect(callsAfterFirstSearch).toBeGreaterThanOrEqual(1);
+    expect(fixture.toolsListCalls).toBe(callsAfterFirstSearch + 1);
     expect(fixture.requests.filter((entry) =>
       entry.message.method === "subscriptions/listen"
     )).toHaveLength(1);
-    expect(fixture.cancelledCalls).toBe(1);
-    expect(readFileSync(root.traceLogPath, "utf8")).toContain(
-      "tool subscription filter unsupported",
-    );
+    expect(fixture.cancelledListens).toBe(1);
   }, 30_000);
 
   test("list invalidation before send rejects the frozen old tool", async () => {
@@ -853,21 +709,16 @@ describe("modern MCP Streamable HTTP", () => {
     const root = createRoot("cache-invalidate-before-send", fixture);
     const freshTool = "mcp_fixture_fresh";
     gateway = startFakeGateway([
-      fakeGatewayToolCall("select_old", "mcp_select_tool", {
-        name: TOOL_NAME,
-      }),
+      fakeGatewayToolCall("select_old", "toolbox", { open: TOOL_NAME }),
       async () => {
+        await fixture!.waitForSubscription();
         fixture!.invalidateTools();
         await Bun.sleep(100);
-        return fakeGatewayToolCall("call_old", TOOL_NAME, { text: "old" });
+        return fakeGatewayToolCall("call_old", "toolbox", { run: TOOL_NAME, arguments: { text: "old" } });
       },
-      fakeGatewayToolCall("search_fresh", "mcp_search_tools", {
-        query: "fresh",
-      }),
-      fakeGatewayToolCall("select_fresh", "mcp_select_tool", {
-        name: freshTool,
-      }),
-      fakeGatewayToolCall("call_fresh", freshTool, { text: "new" }),
+      fakeGatewayToolCall("search_fresh", "toolbox", { search: "fresh" }),
+      fakeGatewayToolCall("select_fresh", "toolbox", { open: freshTool }),
+      fakeGatewayToolCall("call_fresh", "toolbox", { run: freshTool, arguments: { text: "new" } }),
       fakeGatewayFinalText("Pre-send invalidation complete."),
     ], {
       models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
@@ -886,18 +737,17 @@ describe("modern MCP Streamable HTTP", () => {
     const calls = fixture.requests.filter((entry) =>
       entry.message.method === "tools/call"
     );
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.message.params?.name).toBe("fresh");
+    // After list_changed the old tool is gone: fx re-fetches before the
+    // call and refuses it unsent (CAT-05). Waits for N31.
+    expect(calls.map((entry) => entry.message.params?.name)).toEqual(["fresh"]);
     expect(fixture.toolsListCalls).toBe(2);
-    expect(gateway.requests[2]?.body).toContain(
-      "Unsupported tool: mcp_fixture_echo",
+    // The run's result says the tool is gone in toolbox's words, not the
+    // generic unsupported-tool text a direct call of it gets.
+    expect(toolResultText(gateway.requests[2]!.body, "call_old", "error-text")).toBe(
+      `${TOOL_NAME} is no longer available. Use toolbox search to find current tools.`,
     );
     expect(gateway.requests.some((entry) => entry.body.includes(freshTool)))
       .toBe(true);
-    const trace = readFileSync(root.traceLogPath, "utf8");
-    expect(
-      trace.match(/tool cache snapshot replaced server=fixture/g) ?? [],
-    ).toHaveLength(1);
   }, 30_000);
 
   for (
@@ -912,17 +762,13 @@ describe("modern MCP Streamable HTTP", () => {
       fixture = startModernMcpHttpFixture(cacheCase.mode);
       const root = createRoot(cacheCase.mode, fixture);
       gateway = startFakeGateway([
-        fakeGatewayToolCall("activate_cache", "mcp_search_tools", {
-          query: "echo",
-        }),
-        ...(cacheCase.delayMs > 0
-          ? [async () => {
-              await Bun.sleep(cacheCase.delayMs);
-              return fakeGatewayToolCall("search_cache", "mcp_search_tools", {
-                query: "echo",
-              });
-            }]
-          : []),
+        fakeGatewayToolCall("activate_cache", "toolbox", { search: "echo" }),
+        // Servers start when first needed, so the first search loads the
+        // list; the second shows whether it was kept.
+        async () => {
+          await Bun.sleep(cacheCase.delayMs);
+          return fakeGatewayToolCall("search_cache", "toolbox", { search: "echo" });
+        },
         fakeGatewayFinalText("Cache timing observed."),
       ], {
         models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
@@ -947,12 +793,6 @@ describe("modern MCP Streamable HTTP", () => {
       );
       expect(result.code).toBe(0);
       expect(fixture.toolsListCalls).toBe(cacheCase.expectedLists);
-      const trace = readFileSync(root.traceLogPath, "utf8");
-      expect(trace).toContain(
-        cacheCase.mode === "cache_fresh"
-          ? "tool cache decision server=fixture action=hit freshness=fresh catalog_generation=1"
-          : "tool cache refreshed without schema change server=fixture catalog_generation=1",
-      );
     }, 30_000);
   }
 
@@ -960,9 +800,10 @@ describe("modern MCP Streamable HTTP", () => {
     fixture = startModernMcpHttpFixture("cache_delayed_pagination");
     const root = createRoot("cache-delayed-pagination", fixture);
     gateway = startFakeGateway([
-      fakeGatewayToolCall("search_delayed_catalog", "mcp_search_tools", {
-        query: "second",
-      }),
+      fakeGatewayToolCall("search_delayed_catalog", "toolbox", { search: "second" }),
+      // Right after the first list: fresh only if its expiry ran from the
+      // last page, not the first (D42).
+      fakeGatewayToolCall("search_again", "toolbox", { search: "second" }),
       fakeGatewayFinalText("Delayed pagination expiry observed."),
     ], {
       models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
@@ -993,21 +834,13 @@ describe("modern MCP Streamable HTTP", () => {
       fixture.toolPageResponses[3]!.sentAtMs -
         fixture.toolPageResponses[2]!.sentAtMs,
     ).toBeGreaterThanOrEqual(200);
-    const trace = readFileSync(root.traceLogPath, "utf8");
-    const timing = trace.match(
-      /tool cache refreshed without schema change server=fixture catalog_generation=1 fetched_at_ms=(\d+) expiry_ms=(\d+)/,
-    );
-    expect(timing).not.toBeNull();
-    expect(Number(timing![2]) - Number(timing![1])).toBe(100);
   }, 30_000);
 
   test("empty nextCursor is transmitted unchanged and completes pagination", async () => {
     fixture = startModernMcpHttpFixture("cache_empty_cursor");
     const root = createRoot("cache-empty-cursor", fixture);
     gateway = startFakeGateway([
-      fakeGatewayToolCall("search_empty_cursor_catalog", "mcp_search_tools", {
-        query: "second",
-      }),
+      fakeGatewayToolCall("search_empty_cursor_catalog", "toolbox", { search: "second" }),
       fakeGatewayFinalText("Empty cursor pagination complete."),
     ], {
       models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
@@ -1084,10 +917,12 @@ describe("modern MCP Streamable HTTP", () => {
     expect(gateway.requests[2]?.body).toContain(
       `${MODERN_HTTP_TOOL_RESULT}:hello`,
     );
+    // The server's schema reaches the model as it wrote it, in toolbox's
+    // open result, where its quotes arrive escaped.
     expect(gateway.requests.some((request) =>
-      request.body.includes('"pattern":"^(?!blocked$).+$"')
+      request.body.includes("^(?!blocked$).+$")
     )).toBe(true);
-    expect(fixture.requests[2]?.message.params?.arguments).toEqual({
+    expect(fixture.requests.find((entry) => entry.message.method === "tools/call")?.message.params?.arguments).toEqual({
       text: "hello",
     });
     expect(readFileSync(root.traceLogPath, "utf8")).not.toContain(
@@ -1116,10 +951,7 @@ describe("modern MCP Streamable HTTP", () => {
       await tui.sendText("Call the HTTP MCP fixture.");
       await tui.waitForText("MCP server fixture requests confirmed", 20_000);
       await tui.sendKeys("1");
-      await tui.waitForText(
-        "Review the completed form requested by MCP server fixture",
-        20_000,
-      );
+      await tui.waitForText("Current values:", 20_000);
       await tui.sendKeys("1");
       await tui.waitForText("HTTP form elicitation complete.", 20_000);
 
@@ -1135,10 +967,7 @@ describe("modern MCP Streamable HTTP", () => {
       expect(calls[1]?.message.params?.inputResponses).toEqual({
         confirm: { action: "accept", content: { confirmed: true } },
       });
-      expect(calls[1]?.message.params?.requestState).toEqual({
-        transport: "http",
-        opaque: true,
-      });
+      expect(calls[1]?.message.params?.requestState).toBe("http-opaque");
       expect(calls[0]?.message.params?._meta?.[
         "io.modelcontextprotocol/clientCapabilities"
       ]).toEqual({ elicitation: { form: {}, url: {} } });
@@ -1213,7 +1042,12 @@ describe("modern MCP Streamable HTTP", () => {
     );
 
     expect(result.code).toBe(0);
-    expect(fixture.requests).toHaveLength(3);
+    // Every request carries the headers, the listen for list changes too.
+    expect(fixture.requests.map((entry) => entry.message.method).filter((method) => method !== "subscriptions/listen")).toEqual([
+      "server/discover",
+      "tools/list",
+      "tools/call",
+    ]);
     for (const request of fixture.requests) {
       expect(request.headers["x-workspace"]).toBe("environment-workspace");
       expect(request.headers.authorization).toBe(
@@ -1226,13 +1060,68 @@ describe("modern MCP Streamable HTTP", () => {
       .toContain("environment-bearer-secret");
   }, 30_000);
 
+  test("workspace MCP expands static HTTP headers without changing profile syntax", async () => {
+    fixture = startModernMcpHttpFixture("json");
+    const root = createRoot("workspace-expanded-headers", fixture);
+    writeFileSync(
+      join(root.home, ".fx", "mcp.json"),
+      JSON.stringify({ mcp: {} }),
+    );
+    writeFileSync(
+      join(root.workspace, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          fixture: {
+            type: "http",
+            url: fixture.url,
+            headers: {
+              Authorization: "Bearer ${WORKSPACE_HTTP_TOKEN}",
+              "X-Workspace": "${WORKSPACE_HTTP_NAME:-project-default}",
+            },
+          },
+        },
+      }),
+    );
+    gateway = startToolGateway("Workspace-expanded HTTP MCP complete.");
+    const env = {
+      ...fixtureEnv(root, gateway),
+      WORKSPACE_HTTP_TOKEN: "workspace-http-secret",
+    };
+    const trusted = await runFx(
+      ["mcp", "approve", "fixture"],
+      { cwd: root.workspace, env },
+    );
+    expect(trusted.code).toBe(0);
+
+    const result = await runFx(
+      ["ask", "--json", "--auto", "--no-save", "Call the workspace HTTP fixture."],
+      {
+        cwd: root.workspace,
+        env,
+        timeoutMs: 20_000,
+      },
+    );
+
+    expect(result.code).toBe(0);
+    // Every request carries the headers, the listen for list changes too.
+    expect(fixture.requests.map((entry) => entry.message.method).filter((method) => method !== "subscriptions/listen")).toEqual([
+      "server/discover",
+      "tools/list",
+      "tools/call",
+    ]);
+    for (const request of fixture.requests) {
+      expect(request.headers.authorization).toBe("Bearer workspace-http-secret");
+      expect(request.headers["x-workspace"]).toBe("project-default");
+    }
+    expect(result.stdout).not.toContain("workspace-http-secret");
+    expect(result.stderr).not.toContain("workspace-http-secret");
+  }, 30_000);
+
   test("modern HTTP excludes tools with invalid header projection schemas", async () => {
     fixture = startModernMcpHttpFixture("invalid_header_schema");
     const root = createRoot("invalid-header-schema", fixture);
     gateway = startFakeGateway([
-      fakeGatewayToolCall("inspect_invalid_schema", "mcp_search_tools", {
-        query: "echo",
-      }),
+      fakeGatewayToolCall("inspect_invalid_schema", "toolbox", { search: "echo" }),
       fakeGatewayFinalText("Invalid modern schema isolated."),
     ], {
       models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
@@ -1250,11 +1139,81 @@ describe("modern MCP Streamable HTTP", () => {
     expect(result.code).toBe(0);
     expect(gateway.requests.every((request) => !request.body.includes(TOOL_NAME)))
       .toBe(true);
-    expect(fixture.requests.map((entry) => entry.message.method)).toEqual([
+    expect(fixture.requests.map((entry) => entry.message.method).filter((method) => method !== "subscriptions/listen")).toEqual([
       "server/discover",
       "tools/list",
     ]);
   }, 30_000);
+
+  test("an HTTP server that loses two calls in a row is started again, and the third call works", async () => {
+    const lostArgument = "lost-call-argument-text";
+    const bearerToken = "lost-restart-bearer-secret";
+    fixture = startModernMcpHttpFixture("json", undefined, 2);
+    const root = createRoot("lost-restart", fixture);
+    writeFileSync(
+      join(root.home, ".fx", "mcp.json"),
+      JSON.stringify({
+        mcp: {
+          fixture: {
+            type: "http",
+            url: fixture.url,
+            bearer_token_env: "MCP_LOST_RESTART_BEARER",
+          },
+        },
+      }),
+    );
+    gateway = startFakeGateway([
+      fakeGatewayToolCall("lost_select", "toolbox", { open: TOOL_NAME }),
+      fakeGatewayToolCall("lost_call_1", "toolbox", { run: TOOL_NAME, arguments: { text: lostArgument } }),
+      fakeGatewayToolCall("lost_call_2", "toolbox", { run: TOOL_NAME, arguments: { text: lostArgument } }),
+      fakeGatewayToolCall("lost_call_3", "toolbox", { run: TOOL_NAME, arguments: { text: "after-restart-argument" } }),
+      fakeGatewayFinalText("LOST_CALLS_RESTARTED"),
+    ], {
+      models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
+    });
+
+    const result = await runFx(
+      ["ask", "--json", "--auto", "--no-save", "Call the echo tool three times."],
+      {
+        cwd: root.workspace,
+        env: { ...fixtureEnv(root, gateway), MCP_LOST_RESTART_BEARER: bearerToken },
+        timeoutMs: 30_000,
+      },
+    );
+
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout).output).toContain("LOST_CALLS_RESTARTED");
+    expect(toolResultText(gateway.requests[2]!.body, "lost_call_1", "error-text")).toContain("the server went away");
+    expect(toolResultText(gateway.requests[3]!.body, "lost_call_2", "error-text")).toContain("the server went away");
+    expect(toolResultText(gateway.requests[4]!.body, "lost_call_3")).toContain(MODERN_HTTP_TOOL_RESULT);
+    // The second detection comes after the second broken call, and call 3 goes out after it.
+    expect(
+      fixture.requests
+        .map((entry) => entry.message.method)
+        .filter((method) => method === "server/discover" || method === "tools/call"),
+    ).toEqual(["server/discover", "tools/call", "tools/call", "server/discover", "tools/call"]);
+    expect(fixture.brokenCalls).toBe(2);
+    for (const request of fixture.requests) {
+      expect(request.headers.authorization).toBe(`Bearer ${bearerToken}`);
+    }
+
+    const trace = readFileSync(root.traceLogPath, "utf8");
+    expect(
+      trace
+        .split("\n")
+        .filter((line) => line.includes("MCP call lost"))
+        .map((line) => line.slice(line.indexOf("MCP call lost"))),
+    ).toEqual([
+      "MCP call lost server=fixture transport=http why=stream_ended protocol=2026-07-28 status=200 restarted=false",
+      "MCP call lost server=fixture transport=http why=stream_ended protocol=2026-07-28 status=200 restarted=true",
+    ]);
+    expect(trace).not.toContain("why=unknown");
+    expect(trace).not.toContain(bearerToken);
+    expect(trace).not.toContain(lostArgument);
+    expect(trace).not.toContain("after-restart-argument");
+    expect(result.stdout).not.toContain(bearerToken);
+    expect(result.stderr).not.toContain(bearerToken);
+  }, 60_000);
 
   test("matching final SSE response closes a held-open response body", async () => {
     fixture = startModernMcpHttpFixture("held_open_final");
@@ -1285,27 +1244,38 @@ describe("modern MCP Streamable HTTP", () => {
     expect(fixture.cancelledCalls).toBe(1);
   }, 30_000);
 
-  test("operation timeout closes a stalled request-scoped SSE response", async () => {
-    fixture = startModernMcpHttpFixture("stall_call");
-    const root = createRoot("timeout", fixture, 100);
-    gateway = startToolGateway("HTTP timeout recovered.");
+  test("fx closes a held-open SSE response once its answer arrives", async () => {
+    const heldOpen = startModernMcpHttpFixture("held_open_final");
+    fixture = heldOpen;
+    const root = createRoot("held-open-final-v2", heldOpen, 1_000);
+    // While the model answers, fx still runs and holds the tool's result: the
+    // stream the server never ended must be closed by then, not at exit.
+    let closedWhileRunning = -1;
+    gateway = startFakeGateway([
+      fakeGatewayToolCall("select_mcp", "toolbox", { open: TOOL_NAME }),
+      fakeGatewayToolCall("call_mcp", "toolbox", { run: TOOL_NAME, arguments: { text: "hello" } }),
+      async () => {
+        await Bun.sleep(300);
+        closedWhileRunning = heldOpen.cancelledCalls;
+        return fakeGatewayFinalText("Held-open SSE complete.");
+      },
+    ], {
+      models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
+    });
 
     const result = await runFx(
-      ["ask", "--json", "--auto", "--no-save", "Call the stalled HTTP fixture."],
+      ["ask", "--json", "--auto", "--no-save", "Call the held-open HTTP fixture."],
       {
         cwd: root.workspace,
-        env: fixtureEnv(root, gateway),
+        env: { ...fixtureEnv(root, gateway) },
         timeoutMs: 20_000,
       },
     );
 
     expect(result.code).toBe(0);
-    expect(gateway.requests[2]?.body).toContain("McpRequestTimedOut");
-    const deadline = Date.now() + 5_000;
-    while (fixture.cancelledCalls === 0 && Date.now() < deadline) {
-      await Bun.sleep(25);
-    }
-    expect(fixture.cancelledCalls).toBe(1);
+    expect(JSON.parse(result.stdout).output).toContain("Held-open SSE complete.");
+    expect(heldOpen.requests.filter((entry) => entry.message.method === "tools/call")).toHaveLength(1);
+    expect(closedWhileRunning).toBe(1);
   }, 30_000);
 
   test.skipIf(!tmuxAvailable())(
@@ -1335,8 +1305,8 @@ describe("modern MCP Streamable HTTP", () => {
         fixture.requests.some((entry) => entry.message.method === "tools/call"),
       ).toBe(true);
 
-      await tui.sendKeys("Escape");
-      await tui.waitForText(`Cancelled ${TOOL_NAME}`, 10_000);
+      await tui.sendInterruptEscapePair(10_000);
+      await tui.waitForText(`Cancelled using ${TOOL_ROW}`, 10_000);
       const cancelDeadline = Date.now() + 5_000;
       while (fixture.cancelledCalls === 0 && Date.now() < cancelDeadline) {
         await Bun.sleep(25);
@@ -1346,98 +1316,4 @@ describe("modern MCP Streamable HTTP", () => {
     40_000,
   );
 
-  test.skipIf(!tmuxAvailable())(
-    "MCP reload retires a stalled child HTTP call and keeps the replacement usable",
-    async () => {
-      fixture = startModernMcpHttpFixture("stall_call");
-      const root = createRoot("reload-stalled-child", fixture, 60_000);
-      const childPrompt = "RELOAD_STALLED_HTTP_CHILD_PROMPT";
-      const afterReloadPrompt = "AFTER_HTTP_RELOAD_ROOT_PROMPT";
-      gateway = startDynamicFakeGateway((body) => {
-        if (body.includes(afterReloadPrompt)) {
-          return fakeGatewayFinalText("AFTER_HTTP_RELOAD_ROOT_READY");
-        }
-        if (body.includes('"toolCallId":"reload_http_child_call"')) {
-          return fakeGatewayFinalText("RELOAD_HTTP_CHILD_CANCELLED");
-        }
-        if (body.includes('"toolCallId":"reload_http_child_select"')) {
-          return fakeGatewayToolCall("reload_http_child_call", TOOL_NAME, { text: "stall" });
-        }
-        if (body.includes('"toolCallId":"reload_http_child_create"')) {
-          return fakeGatewayFinalText("RELOAD_HTTP_PARENT_READY");
-        }
-        if (body.includes(childPrompt)) {
-          return fakeGatewayToolCall("reload_http_child_select", "mcp_select_tool", {
-            name: TOOL_NAME,
-          });
-        }
-        return fakeGatewayToolCall("reload_http_child_create", "subagent", {
-          command: {
-            create: {
-              name: "reload-http-child",
-              mode: "persistent",
-              prompt: childPrompt,
-            },
-          },
-        });
-      }, {
-        classifierDecision: "allow",
-        models: [{ id: MODEL, type: "language", tags: ["tool-use"] }],
-      });
-      tui = await TmuxSession.create({
-        isolated: true,
-        cwd: root.workspace,
-        width: 100,
-        height: 30,
-        env: fixtureEnv(root, gateway),
-      });
-
-      await tui.waitForComposer(15_000);
-      await tui.sendText("Create the reload HTTP child.");
-      await tui.waitForText("RELOAD_HTTP_PARENT_READY", 15_000);
-      const callDeadline = Date.now() + 10_000;
-      while (
-        !fixture.requests.some((entry) => entry.message.method === "tools/call") &&
-        Date.now() < callDeadline
-      ) {
-        await Bun.sleep(25);
-      }
-      expect(
-        fixture.requests.filter((entry) => entry.message.method === "tools/call"),
-      ).toHaveLength(1);
-
-      const reloadStarted = Date.now();
-      await tui.sendText("/mcp reload");
-      await tui.waitForText("MCP configuration reloaded successfully.", 5_000);
-      const cancelDeadline = Date.now() + 5_000;
-      while (fixture.cancelledCalls === 0 && Date.now() < cancelDeadline) {
-        await Bun.sleep(25);
-      }
-      expect(fixture.cancelledCalls).toBe(1);
-      expect(Date.now() - reloadStarted).toBeLessThan(5_000);
-
-      const childWakeDeadline = Date.now() + 10_000;
-      while (
-        !gateway.requests.some((request) =>
-          request.body.includes('"toolCallId":"reload_http_child_call"')
-        ) &&
-        Date.now() < childWakeDeadline
-      ) {
-        await Bun.sleep(25);
-      }
-      expect(gateway.requests.some((request) =>
-        request.body.includes('"toolCallId":"reload_http_child_call"')
-      )).toBe(true);
-      expect(
-        fixture.requests.filter((entry) => entry.message.method === "tools/call"),
-      ).toHaveLength(1);
-      expect(
-        fixture.requests.filter((entry) => entry.message.method === "server/discover"),
-      ).toHaveLength(2);
-
-      await tui.sendText(afterReloadPrompt);
-      await tui.waitForText("AFTER_HTTP_RELOAD_ROOT_READY", 10_000);
-    },
-    45_000,
-  );
 });

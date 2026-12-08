@@ -1,5 +1,10 @@
 const std = @import("std");
+const builtin = @import("builtin");
+
+const testing_allocator = @import("../../core/shared/testing_allocator.zig");
+const display_width = @import("../../core/shared/display_width.zig");
 const io_mod = @import("../../core/shared/io.zig");
+const shared_theme = @import("../../core/shared/theme.zig");
 const types = @import("../../core/shared/types.zig");
 const command_output_content = @import("../../core/tooling/command_output_content.zig");
 const full_transcript_screen = @import("../full_transcript_screen.zig");
@@ -13,6 +18,7 @@ const transcript_writer = @import("writer.zig");
 const ui_render = @import("../render.zig");
 const user_message_card = @import("../assistant/user_message_card.zig");
 const vt_emulator = @import("../../core/terminal/engine.zig");
+const text_utils = @import("../../core/shared/text_utils.zig");
 
 const Allocator = std.mem.Allocator;
 const Layout = types.Layout;
@@ -28,6 +34,14 @@ const TranscriptRuntime = transcript_runtime.TranscriptRuntime;
 const HardLineStarts = viewport_selection.HardLineStarts;
 const TranscriptBuffer = viewport_selection.TranscriptBuffer;
 const VisibleTranscriptLine = viewport_selection.VisibleTranscriptLine;
+/// Opens the platform's null device for a test that only needs a write sink.
+fn testSink() !std.Io.File {
+    if (comptime builtin.target.os.tag == .windows) {
+        return std.Io.Dir.openFileAbsolute(io_mod.getIo(), "\\\\.\\NUL", .{ .mode = .write_only });
+    }
+    return std.Io.Dir.openFileAbsolute(io_mod.getIo(), "/dev/null", .{ .mode = .write_only });
+}
+
 fn renderEntriesToBytes(alloc: Allocator, entries: []const transcript_blocks.TranscriptEntry, cols: u16) ![]u8 {
     return transcript_runtime.renderEntriesToBytes(alloc, entries, cols, .{});
 }
@@ -153,7 +167,7 @@ fn installStableAnchorWithOriginForTest(
         .materialized_without_append = .{},
         .target_flow = try alloc.dupe(u8, flow),
         .target_cache = target_cache,
-        .target_cache_origin_untrimmed = runtime.transcript_cache_origin_untrimmed,
+        .target_cache_origin_untrimmed = runtime.notebook.transcript_cache_origin_untrimmed,
         .folded_summary_indices = &.{},
         .target_layout = .{
             .layout_id = layout_id,
@@ -279,7 +293,6 @@ fn testPaintPlan(
         .footer_clean_allowed = true,
         .synchronized_update = true,
         .cursor_target = .{ .row = selection.bottom_row, .col = 1, .visible = true },
-        .footer_reservation_source = .none,
         .bottom_reserved_rows = 0,
         .preserve_scrollback = true,
     };
@@ -432,7 +445,7 @@ fn appendFoldedLineForTest(
 ) !void {
     const owned = try alloc.dupe(u8, text);
     errdefer alloc.free(owned);
-    try runtime.folded_command_blocks.items[block_index].lines.append(alloc, .{
+    try runtime.notebook.folded_command_blocks.items[block_index].lines.append(alloc, .{
         .stream = .stdout,
         .text = owned,
     });
@@ -527,12 +540,12 @@ test "structured user turn source keeps full prompt beyond byte cache cap" {
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(80, 18, 14),
         .owned_top_row = 1,
-        .max_transcript_bytes = 256,
+        .notebook = .{ .max_transcript_bytes = 256 },
     };
     defer runtime.deinit(alloc);
 
     const prompt = try makeLongPastePrompt(alloc, 512);
-    try std.testing.expect(prompt.len > runtime.max_transcript_bytes);
+    try std.testing.expect(prompt.len > runtime.notebook.max_transcript_bytes);
     _ = try runtime.appendUserTurnOwned(alloc, .{
         .text = prompt,
         .images = &.{},
@@ -544,39 +557,10 @@ test "structured user turn source keeps full prompt beyond byte cache cap" {
     var source = try runtime.prepareTranscriptSource(alloc, null);
     defer source.deinit(alloc);
 
-    try std.testing.expect(source.bytes.len > runtime.max_transcript_bytes);
-    try std.testing.expect(std.mem.indexOf(u8, source.bytes, "LONG_PASTE_FIRST_MARKER") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source.bytes, "LONG_PASTE_LAST_MARKER") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source.bytes, "assistant after long prompt") != null);
-}
-
-test "large current user turn survives assistant retention pass" {
-    const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{
-        .layout = transcriptTestLayout(80, 18, 14),
-        .owned_top_row = 1,
-        .max_transcript_bytes = 256,
-        .max_retained_transcript_bytes = 128,
-    };
-    defer runtime.deinit(alloc);
-
-    const prompt = try makeLongPastePrompt(alloc, 64);
-    const user_id = try runtime.appendUserTurnOwned(alloc, .{
-        .text = prompt,
-        .images = &.{},
-    });
-    const assistant_id = try runtime.appendAssistantTurnEntry(alloc);
-    const assistant = runtime.lookupAssistantSegments(assistant_id) orelse unreachable;
-    try assistant.text.appendSlice(alloc, "assistant begins\n");
-
-    try std.testing.expectEqual(@as(usize, 2), runtime.entries.items.len);
-    try std.testing.expectEqual(user_id, runtime.entries.items[0].id());
-    try std.testing.expectEqual(assistant_id, runtime.entries.items[1].id());
-
-    var source = try runtime.prepareTranscriptSource(alloc, null);
-    defer source.deinit(alloc);
-    try std.testing.expect(std.mem.indexOf(u8, source.bytes, "LONG_PASTE_FIRST_MARKER") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source.bytes, "assistant begins") != null);
+    try std.testing.expect(source.bytes.len > runtime.notebook.max_transcript_bytes);
+    try std.testing.expect(std.mem.find(u8, source.bytes, "LONG_PASTE_FIRST_MARKER") != null);
+    try std.testing.expect(std.mem.find(u8, source.bytes, "LONG_PASTE_LAST_MARKER") != null);
+    try std.testing.expect(std.mem.find(u8, source.bytes, "assistant after long prompt") != null);
 }
 
 test "finalize transcript transition rejects frame inline row mismatch" {
@@ -909,7 +893,7 @@ test "semantic row identity remains exact beyond 65535 rows" {
     const boundary_indices = [_]usize{ 65_534, 65_535, 65_536, row_count - 1 };
     for (boundary_indices) |index| {
         var marker_buf: [32]u8 = undefined;
-        const marker = try std.fmt.bufPrint(
+        const marker = try std.mem.print(
             &marker_buf,
             "semantic-row-{d}",
             .{index},
@@ -1221,22 +1205,21 @@ fn createProductionCappedFoldedRecoveryTransition(
             content_bottom,
         ),
         .owned_top_row = initial_owned_top,
-        .max_transcript_bytes = 2 * 1024 * 1024,
-        .max_retained_transcript_bytes = 2 * 1024 * 1024,
-        .full_transcript = .{ .depth = .review },
+        .full_transcript = .{ .depth = .full },
+        .notebook = .{ .max_transcript_bytes = 2 * 1024 * 1024 },
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
     try runtime.shadow_vt.?.feed("shell0\r\nshell1\r\nshell2\r\nshell3");
 
-    try runtime.transcript.appendSlice(alloc, stable_flow);
-    try runtime.folded_command_blocks.append(alloc, .{
+    try runtime.notebook.transcript.appendSlice(alloc, stable_flow);
+    try runtime.notebook.folded_command_blocks.append(alloc, .{
         .summary_transcript_index = 1,
     });
     var fold_index: usize = 0;
     while (fold_index < viewport_rows) : (fold_index += 1) {
         var fold_buf: [16]u8 = undefined;
-        const fold = try std.fmt.bufPrint(&fold_buf, "fold{d}", .{fold_index});
+        const fold = try std.mem.print(&fold_buf, "fold{d}", .{fold_index});
         try appendFoldedLineForTest(&runtime, alloc, 0, fold);
     }
 
@@ -1318,7 +1301,7 @@ fn createProductionCappedFoldedRecoveryTransition(
     defer raw_line.deinit(alloc);
     var raw_line_index: usize = 0;
     while (raw_line_index < raw_line_count) : (raw_line_index += 1) {
-        try runtime.transcript.appendSlice(alloc, "\n");
+        try runtime.notebook.transcript.appendSlice(alloc, "\n");
         raw_line.clearRetainingCapacity();
         try raw_line.appendNTimes(
             alloc,
@@ -1329,7 +1312,7 @@ fn createProductionCappedFoldedRecoveryTransition(
             @as(u16, @intCast(wrapped_rows_per_line)),
             visualRowsForLine(raw_line.items, cols),
         );
-        try runtime.transcript.appendSlice(alloc, raw_line.items);
+        try runtime.notebook.transcript.appendSlice(alloc, raw_line.items);
     }
 
     var source = try runtime.prepareTranscriptSource(alloc, null);
@@ -1952,12 +1935,12 @@ test "semantic notice append and replacement preserve ownership identity and tim
         .tone = .warning,
         .body = "first body",
     });
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-    try std.testing.expect(runtime.entries.items[0] == .semantic_notice);
-    try std.testing.expect(runtime.entries.items[0].semantic_notice.pending_replacement);
-    const created_at_ms = runtime.entries.items[0].createdAtMs();
-    try std.testing.expectEqualStrings("build", runtime.entries.items[0].semantic_notice.topic);
-    try std.testing.expectEqualStrings("first body", runtime.entries.items[0].semantic_notice.body);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+    try std.testing.expect(runtime.notebook.entries.items[0] == .semantic_notice);
+    try std.testing.expect(runtime.notebook.entries.items[0].semantic_notice.pending_replacement);
+    const created_at_ms = runtime.notebook.entries.items[0].createdAtMs();
+    try std.testing.expectEqualStrings("build", runtime.notebook.entries.items[0].semantic_notice.topic);
+    try std.testing.expectEqualStrings("first body", runtime.notebook.entries.items[0].semantic_notice.body);
 
     try std.testing.expect(try runtime.replaceSemanticNotice(alloc, entry_id, .{
         .topic = "deploy",
@@ -1965,17 +1948,17 @@ test "semantic notice append and replacement preserve ownership identity and tim
         .body = "replacement body with /tmp/output/path",
         .visibility = .full_only,
     }));
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-    try std.testing.expectEqual(entry_id, runtime.entries.items[0].id());
-    try std.testing.expectEqual(created_at_ms, runtime.entries.items[0].createdAtMs());
-    try std.testing.expectEqualStrings("deploy", runtime.entries.items[0].semantic_notice.topic);
-    try std.testing.expectEqual(types.NoticeTone.success, runtime.entries.items[0].semantic_notice.tone);
-    try std.testing.expectEqualStrings("replacement body with /tmp/output/path", runtime.entries.items[0].semantic_notice.body);
-    try std.testing.expectEqual(types.NoticeVisibility.full_only, runtime.entries.items[0].semantic_notice.visibility);
-    try std.testing.expectEqualStrings("", runtime.transcript.items);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(entry_id, runtime.notebook.entries.items[0].id());
+    try std.testing.expectEqual(created_at_ms, runtime.notebook.entries.items[0].createdAtMs());
+    try std.testing.expectEqualStrings("deploy", runtime.notebook.entries.items[0].semantic_notice.topic);
+    try std.testing.expectEqual(types.NoticeTone.success, runtime.notebook.entries.items[0].semantic_notice.tone);
+    try std.testing.expectEqualStrings("replacement body with /tmp/output/path", runtime.notebook.entries.items[0].semantic_notice.body);
+    try std.testing.expectEqual(types.NoticeVisibility.full_only, runtime.notebook.entries.items[0].semantic_notice.visibility);
+    try std.testing.expectEqualStrings("", runtime.notebook.transcript.items);
     // The finished replacement clears the pending-replacement pin, making
     // the entry immutable history: a second in-place replacement is refused.
-    try std.testing.expect(!runtime.entries.items[0].semantic_notice.pending_replacement);
+    try std.testing.expect(!runtime.notebook.entries.items[0].semantic_notice.pending_replacement);
     try std.testing.expectError(
         error.MissingNoticeReplacementPin,
         runtime.replaceSemanticNotice(alloc, entry_id, .{
@@ -2000,14 +1983,14 @@ fn checkSemanticNoticeAppendAllocationFailures(alloc: Allocator) !void {
         .body = "owned topic and body",
     });
     try std.testing.expectEqual(@as(u32, 1), entry_id);
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-    try std.testing.expectEqualStrings("allocator", runtime.entries.items[0].semantic_notice.topic);
-    try std.testing.expectEqualStrings("owned topic and body", runtime.entries.items[0].semantic_notice.body);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+    try std.testing.expectEqualStrings("allocator", runtime.notebook.entries.items[0].semantic_notice.topic);
+    try std.testing.expectEqualStrings("owned topic and body", runtime.notebook.entries.items[0].semantic_notice.body);
 }
 
 test "semantic notice append is allocator safe" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         checkSemanticNoticeAppendAllocationFailures,
         .{},
     );
@@ -2022,34 +2005,34 @@ fn checkSemanticNoticeReplacementAllocationFailures(alloc: Allocator) !void {
         .tone = .information,
         .body = "stable body",
     });
-    const created_at_ms = runtime.entries.items[0].createdAtMs();
-    const next_entry_id = runtime.next_entry_id;
+    const created_at_ms = runtime.notebook.entries.items[0].createdAtMs();
+    const next_entry_id = runtime.notebook.next_entry_id;
 
     const replaced = runtime.replaceSemanticNotice(alloc, entry_id, .{
         .topic = "after",
         .tone = .cancelled,
         .body = "replacement body",
     }) catch |err| {
-        try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-        try std.testing.expectEqual(entry_id, runtime.entries.items[0].id());
-        try std.testing.expectEqual(created_at_ms, runtime.entries.items[0].createdAtMs());
-        try std.testing.expectEqualStrings("before", runtime.entries.items[0].semantic_notice.topic);
-        try std.testing.expectEqualStrings("stable body", runtime.entries.items[0].semantic_notice.body);
-        try std.testing.expectEqual(next_entry_id, runtime.next_entry_id);
+        try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+        try std.testing.expectEqual(entry_id, runtime.notebook.entries.items[0].id());
+        try std.testing.expectEqual(created_at_ms, runtime.notebook.entries.items[0].createdAtMs());
+        try std.testing.expectEqualStrings("before", runtime.notebook.entries.items[0].semantic_notice.topic);
+        try std.testing.expectEqualStrings("stable body", runtime.notebook.entries.items[0].semantic_notice.body);
+        try std.testing.expectEqual(next_entry_id, runtime.notebook.next_entry_id);
         return err;
     };
     try std.testing.expect(replaced);
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-    try std.testing.expectEqual(entry_id, runtime.entries.items[0].id());
-    try std.testing.expectEqual(created_at_ms, runtime.entries.items[0].createdAtMs());
-    try std.testing.expectEqualStrings("after", runtime.entries.items[0].semantic_notice.topic);
-    try std.testing.expectEqualStrings("replacement body", runtime.entries.items[0].semantic_notice.body);
-    try std.testing.expectEqual(next_entry_id, runtime.next_entry_id);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(entry_id, runtime.notebook.entries.items[0].id());
+    try std.testing.expectEqual(created_at_ms, runtime.notebook.entries.items[0].createdAtMs());
+    try std.testing.expectEqualStrings("after", runtime.notebook.entries.items[0].semantic_notice.topic);
+    try std.testing.expectEqualStrings("replacement body", runtime.notebook.entries.items[0].semantic_notice.body);
+    try std.testing.expectEqual(next_entry_id, runtime.notebook.next_entry_id);
 }
 
 test "semantic notice replacement is atomic across allocation failures" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         checkSemanticNoticeReplacementAllocationFailures,
         .{},
     );
@@ -2092,8 +2075,17 @@ test "one retained semantic notice reflows through compact and full projection w
             null,
         );
         defer alloc.free(full);
-        try std.testing.expect(std.mem.find(u8, full, expected) != null);
-        try std.testing.expectEqual(entry_id, runtime.entries.items[0].id());
+        // Ctrl+O draws the notice as gray rows that lead with its time,
+        // wrapped to the width, with the same words.
+        const plain = try plainTextForTest(alloc, full);
+        defer alloc.free(plain);
+        var rows = std.mem.splitScalar(u8, plain, '\n');
+        while (rows.next()) |row| try std.testing.expect(display_width.visibleWidthIgnoringAnsi(row) <= case.cols);
+        var words: std.ArrayList(u8) = .empty;
+        defer words.deinit(alloc);
+        for (plain) |byte| if (!std.ascii.isWhitespace(byte)) try words.append(alloc, byte);
+        try std.testing.expect(std.mem.find(u8, words.items, "paths:review/workspace/packages/terminal/rendering.zigbeforecontinuing") != null);
+        try std.testing.expectEqual(entry_id, runtime.notebook.entries.items[0].id());
     }
 }
 
@@ -2146,7 +2138,7 @@ test "neutral transcript flow preview reports natural rows without footer reserv
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
-    try runtime.transcript.appendSlice(alloc, "line 1\nline 2\nline 3\n");
+    try runtime.notebook.transcript.appendSlice(alloc, "line 1\nline 2\nline 3\n");
 
     const preview = try runtime.previewTranscriptFlow(alloc);
 
@@ -2573,7 +2565,7 @@ test "folded inexact growth advances only materialized viewport rows" {
     var growth_index: usize = 0;
     while (growth_index < growth_rows) : (growth_index += 1) {
         var line_buf: [16]u8 = undefined;
-        const line = try std.fmt.bufPrint(
+        const line = try std.mem.print(
             &line_buf,
             "\ng{d:0>5}",
             .{growth_index},
@@ -2598,18 +2590,18 @@ test "folded inexact growth advances only materialized viewport rows" {
             content_bottom,
         ),
         .owned_top_row = initial_owned_top,
-        .full_transcript = .{ .depth = .review },
+        .full_transcript = .{ .depth = .full },
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
     try runtime.shadow_vt.?.feed("shell0\r\nshell1\r\nshell2\r\nshell3");
-    try runtime.folded_command_blocks.append(alloc, .{
+    try runtime.notebook.folded_command_blocks.append(alloc, .{
         .summary_transcript_index = 1,
     });
     var fold_index: usize = 0;
     while (fold_index < viewport_rows) : (fold_index += 1) {
         var fold_buf: [16]u8 = undefined;
-        const fold = try std.fmt.bufPrint(&fold_buf, "fold{d}", .{fold_index});
+        const fold = try std.mem.print(&fold_buf, "fold{d}", .{fold_index});
         try appendFoldedLineForTest(&runtime, alloc, 0, fold);
     }
 
@@ -3124,12 +3116,12 @@ test "folded inexact growth advances only materialized viewport rows" {
         "g00011\n" ++
         "g00012";
     try std.testing.expectEqualStrings(expected_history, history.items);
-    try std.testing.expect(std.mem.indexOf(u8, history.items, "\n\n") == null);
+    try std.testing.expect(std.mem.find(u8, history.items, "\n\n") == null);
 
     fold_index = 0;
     while (fold_index < viewport_rows) : (fold_index += 1) {
         var expected_buf: [16]u8 = undefined;
-        const expected = try std.fmt.bufPrint(
+        const expected = try std.mem.print(
             &expected_buf,
             "│ fold{d}",
             .{fold_index},
@@ -3142,7 +3134,7 @@ test "folded inexact growth advances only materialized viewport rows" {
     growth_index = 0;
     while (growth_index < growth_rows + followup_rows) : (growth_index += 1) {
         var expected_buf: [16]u8 = undefined;
-        const expected = try std.fmt.bufPrint(
+        const expected = try std.mem.print(
             &expected_buf,
             "g{d:0>5}",
             .{growth_index},
@@ -3616,7 +3608,7 @@ test "width change does not compare semantic offsets across projections" {
         .selection = testSelection(9),
     };
     defer prepared.deinit(alloc);
-    try prepared.line_visual_rows.appendSlice(alloc, &([_]u16{1} ** 16));
+    try prepared.line_visual_rows.appendSlice(alloc, &@as([16]u16, @splat(1)));
 
     const facts = runtime.planTranscriptScroll(&prepared);
     try std.testing.expect(facts.source_compatible);
@@ -4237,10 +4229,10 @@ test "zero measured reverse restores folded source origin without endpoint" {
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(24, 12, 8),
         .owned_top_row = 1,
-        .full_transcript = .{ .depth = .review },
+        .full_transcript = .{ .depth = .full },
     };
     defer runtime.deinit(alloc);
-    try runtime.folded_command_blocks.append(alloc, .{
+    try runtime.notebook.folded_command_blocks.append(alloc, .{
         .summary_transcript_index = 2,
     });
     try appendFoldedLineForTest(&runtime, alloc, 0, "folded output alpha");
@@ -4275,10 +4267,10 @@ test "zero measured reverse restores folded source origin with inexact endpoint 
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(24, 12, 8),
         .owned_top_row = 1,
-        .full_transcript = .{ .depth = .review },
+        .full_transcript = .{ .depth = .full },
     };
     defer runtime.deinit(alloc);
-    try runtime.folded_command_blocks.append(alloc, .{
+    try runtime.notebook.folded_command_blocks.append(alloc, .{
         .summary_transcript_index = 2,
     });
     try appendFoldedLineForTest(&runtime, alloc, 0, "folded output alpha");
@@ -4363,11 +4355,11 @@ test "measured history origin matrix restores hard soft wide and folded sources"
         var runtime = TranscriptRuntime{
             .layout = transcriptTestLayout(case.source_cols, 12, 8),
             .owned_top_row = 1,
-            .full_transcript = .{ .depth = if (case.folded) .review else .inline_mode },
+            .full_transcript = .{ .depth = if (case.folded) .full else .inline_mode },
         };
         defer runtime.deinit(alloc);
         if (case.folded) {
-            try runtime.folded_command_blocks.append(alloc, .{
+            try runtime.notebook.folded_command_blocks.append(alloc, .{
                 .summary_transcript_index = 2,
             });
             try appendFoldedLineForTest(&runtime, alloc, 0, "folded output alpha");
@@ -5083,7 +5075,7 @@ test "measured resize releases one physical boundary row" {
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(20, 8, 4),
         .owned_top_row = 1,
-        .full_transcript = .{ .depth = .review },
+        .full_transcript = .{ .depth = .full },
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
@@ -5469,14 +5461,14 @@ test "finalized transcript transition owns append suffix and commits one anchor"
 
 test "transcript transition staging preserves prior commit across allocation failures" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         checkTranscriptTransitionStagingAllocationFailures,
         .{},
     );
 }
 
 test "committed transcript transition installation performs no allocation" {
-    const backing = std.testing.allocator;
+    const backing = testing_allocator.no_resize;
     var failing = std.testing.FailingAllocator.init(backing, .{});
     const alloc = failing.allocator();
     var runtime = TranscriptRuntime{
@@ -5549,7 +5541,7 @@ test "partial transcript transition records exact recovery debt" {
         .cursor = .{ .cursor_row = 4, .cursor_col = 1, .replaceable_row = 4 },
     };
     defer prepared.deinit(alloc);
-    try prepared.line_visual_rows.appendSlice(alloc, &([_]u16{1} ** 16));
+    try prepared.line_visual_rows.appendSlice(alloc, &@as([16]u16, @splat(1)));
     const scroll_plan = render_engine.frame_scroll_plan.merge(runtime.layout.rows, 1, 0, 5);
     var plan = testPaintPlan(&runtime, prepared.selection);
     const target_layout = render_engine.frame_layout.CommittedLayoutSnapshot.fromPaintPlan(plan);
@@ -5710,7 +5702,7 @@ test "recovery area-only endpoint movement preserves semantic debt" {
     const alloc = std.testing.allocator;
     const stable_flow = "stable\n";
     const attempt_flow = stable_flow ++ "attempt\n";
-    const attempt_rows = [_]u16{1} ** 10;
+    const attempt_rows: [10]u16 = @splat(1);
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(20, 10, 6),
         .owned_top_row = 5,
@@ -5747,8 +5739,8 @@ test "recovery source growth plus area movement counts only source visual growth
     const stable_flow = "stable\n";
     const attempt_flow = stable_flow ++ "attempt\n";
     const grown_flow = attempt_flow ++ "growth one\ngrowth two\n";
-    const attempt_rows = [_]u16{1} ** 10;
-    const grown_rows = [_]u16{1} ** 12;
+    const attempt_rows: [10]u16 = @splat(1);
+    const grown_rows: [12]u16 = @splat(1);
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(20, 10, 6),
         .owned_top_row = 5,
@@ -5983,7 +5975,7 @@ test "incompatible recovery source stays on rebase path after partial repaint" {
     const attempt_flow = stable_flow ++ "attempt\n";
     const replacement_flow = "replacement\n";
     const grown_replacement_flow = replacement_flow ++ "growth\n";
-    const attempt_rows = [_]u16{1} ** 10;
+    const attempt_rows: [10]u16 = @splat(1);
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(20, 10, 6),
         .owned_top_row = 5,
@@ -6164,7 +6156,7 @@ test "structured replacement preserves reflow debt and drops old semantic debt" 
     );
     try std.testing.expectEqual(@as(u16, 2), recovery.remaining_inline_rows);
     try std.testing.expect(
-        std.mem.find(u8, runtime.transcript.items, replacement) != null,
+        std.mem.find(u8, runtime.notebook.transcript.items, replacement) != null,
     );
 
     var replacement_source = try runtime.prepareTranscriptSource(alloc, null);
@@ -6373,50 +6365,6 @@ test "structured replacement preserves reflow debt and drops old semantic debt" 
         append_transition.target_flow[replacement_flow.len..],
         append_transition.document_append.bytes,
     );
-}
-
-test "structured retention preserves recovery reflow debt" {
-    const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{
-        .layout = transcriptTestLayout(20, 8, 4),
-        .owned_top_row = 1,
-    };
-    defer runtime.deinit(alloc);
-
-    _ = try runtime.appendRawTranscriptEntry(alloc, "stable\n");
-    _ = try runtime.appendRawTranscriptEntry(alloc, "base\n");
-    try enterResizeReflowRecoveryWithAcceptedRows(
-        &runtime,
-        alloc,
-        null,
-        .terminal_partial_write,
-        0,
-    );
-
-    runtime.max_retained_transcript_bytes = "base\n".len;
-    try runtime.enforceStructuredRetention(alloc, null);
-    try std.testing.expectEqualStrings("base\n", runtime.transcript.items);
-    const recovery = runtime.transcriptCommitDiagnostic();
-    try std.testing.expectEqual(
-        transcript_runtime.TranscriptCommitDiagnosticState.recovering,
-        recovery.state,
-    );
-    try std.testing.expectEqual(@as(u16, 2), recovery.remaining_inline_rows);
-
-    var source = try runtime.prepareTranscriptSource(alloc, null);
-    defer source.deinit(alloc);
-    var prepared = try prepareTestSourceForCurrentArea(
-        &runtime,
-        alloc,
-        &source,
-    );
-    defer prepared.deinit(alloc);
-    const facts = runtime.planTranscriptScroll(&prepared);
-    try std.testing.expect(!facts.source_compatible);
-    try std.testing.expect(facts.recovery_rebase);
-    try std.testing.expectEqual(@as(u16, 2), facts.resize_reflow_rows);
-    try std.testing.expectEqual(@as(u16, 0), facts.semantic_rows);
-    try std.testing.expectEqual(@as(u16, 2), facts.planned_rows);
 }
 
 test "invalid origin partial recovery rebases until complete repaint then appends" {
@@ -6768,7 +6716,7 @@ test "recovery projection moves cursor for zero-row trailing newline growth" {
 test "recovery projection relocates replaceable row through production painter" {
     const alloc = std.testing.allocator;
     const flow = "a\nb\nc\nreplace";
-    const replaceable_start = std.mem.lastIndexOfScalar(u8, flow, '\n').? + 1;
+    const replaceable_start = std.mem.findScalarLast(u8, flow, '\n').? + 1;
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(20, 8, 5),
         .owned_top_row = 1,
@@ -6983,7 +6931,7 @@ test "committed deferred shrink installs target geometry before recovery stabili
     const alloc = std.testing.allocator;
     const stable_flow = "0\n1\n2\n3";
     const attempt_flow = stable_flow ++ "\n4\n5\n6\n7\n8\n9";
-    const visual_rows = [_]u16{1} ** 10;
+    const visual_rows: [10]u16 = @splat(1);
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -7117,7 +7065,7 @@ test "committed deferred shrink installs target geometry before recovery stabili
     );
     try std.testing.expectEqual(@as(u16, 5), recovering.remaining_inline_rows);
     try std.testing.expectEqual(@as(u32, 1), recovering.visual_offset);
-    try std.testing.expectEqualStrings(stable_flow, runtime.transcript.items);
+    try std.testing.expectEqualStrings(stable_flow, runtime.notebook.transcript.items);
     try std.testing.expect(runtime.stableTranscriptProjectionForFlow(attempt_flow) == null);
 
     var invalidation_probe = OwnedBandInvalidationProbe{};
@@ -7151,8 +7099,8 @@ test "recovery forward area movement stabilizes at acknowledged semantic endpoin
     const stable_flow = "stable\n";
     const attempt_flow = stable_flow ++ "attempt\n";
     const grown_flow = attempt_flow ++ "growth one\ngrowth two\n";
-    const attempt_rows = [_]u16{1} ** 10;
-    const grown_rows = [_]u16{1} ** 12;
+    const attempt_rows: [10]u16 = @splat(1);
+    const grown_rows: [12]u16 = @splat(1);
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(20, 10, 6),
         .owned_top_row = 5,
@@ -7338,7 +7286,7 @@ test "recovery backward area movement stabilizes at acknowledged semantic endpoi
     const alloc = std.testing.allocator;
     const stable_flow = "stable\n";
     const attempt_flow = stable_flow ++ "attempt\n";
-    const attempt_rows = [_]u16{1} ** 10;
+    const attempt_rows: [10]u16 = @splat(1);
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(20, 10, 6),
         .owned_top_row = 5,
@@ -7469,7 +7417,7 @@ test "same-width backward footer candidate retains one coherent stable anchor" {
         },
     };
     defer prepared.deinit(alloc);
-    var line_rows = [_]u16{4} ** 100;
+    var line_rows: [100]u16 = @splat(4);
     for (line_rows[0..17]) |*rows| rows.* = 5;
     line_rows[87] = 3;
     try prepared.line_visual_rows.appendSlice(alloc, &line_rows);
@@ -7586,12 +7534,10 @@ test "attempt source projections leave transcript runtime and commit state uncha
         .layout = transcriptTestLayout(40, 12, 8),
         .owned_top_row = 1,
         .viewport_top_row = 1,
-        .last_rendered_cols = 17,
         .last_paint_bottom_reserved_rows = 3,
         .pending_scroll_compact = true,
-        .replaceable_last_line = true,
         .replaceable_row = 7,
-        .replaceable_start = 2,
+        .notebook = .{ .last_rendered_cols = 17, .replaceable_last_line = true, .replaceable_start = 2 },
     };
     defer runtime.deinit(alloc);
     var metrics: Metrics = .{};
@@ -7601,8 +7547,8 @@ test "attempt source projections leave transcript runtime and commit state uncha
         "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\neta\ntheta\n",
         true,
     );
-    const entry_id = runtime.entries.items[0].id();
-    try runtime.folded_command_blocks.append(alloc, .{
+    const entry_id = runtime.notebook.entries.items[0].id();
+    try runtime.notebook.folded_command_blocks.append(alloc, .{
         .summary_entry_id = entry_id,
         .summary_transcript_index = 777,
     });
@@ -7618,7 +7564,7 @@ test "attempt source projections leave transcript runtime and commit state uncha
     try installStableAnchorForTest(
         &runtime,
         alloc,
-        runtime.transcript.items,
+        runtime.notebook.transcript.items,
         testSelection(2),
         2,
         6,
@@ -7626,18 +7572,18 @@ test "attempt source projections leave transcript runtime and commit state uncha
         9,
     );
 
-    const transcript_ptr = runtime.transcript.items.ptr;
-    const transcript_capacity = runtime.transcript.capacity;
-    const transcript_snapshot = try alloc.dupe(u8, runtime.transcript.items);
+    const transcript_ptr = runtime.notebook.transcript.items.ptr;
+    const transcript_capacity = runtime.notebook.transcript.capacity;
+    const transcript_snapshot = try alloc.dupe(u8, runtime.notebook.transcript.items);
     defer alloc.free(transcript_snapshot);
     const paint_trace_snapshot = runtime.paint_trace;
     const commit_snapshot = runtime.transcriptCommitDiagnostic();
     const cursor_row = runtime.cursor_row;
     const cursor_col = runtime.cursor_col;
-    const replaceable_last_line = runtime.replaceable_last_line;
+    const replaceable_last_line = runtime.notebook.replaceable_last_line;
     const replaceable_row = runtime.replaceable_row;
-    const replaceable_start = runtime.replaceable_start;
-    const last_rendered_cols = runtime.last_rendered_cols;
+    const replaceable_start = runtime.notebook.replaceable_start;
+    const last_rendered_cols = runtime.notebook.last_rendered_cols;
     const last_paint_bottom_reserved_rows = runtime.last_paint_bottom_reserved_rows;
 
     var source = try runtime.prepareTranscriptSource(alloc, entry_id);
@@ -7666,31 +7612,31 @@ test "attempt source projections leave transcript runtime and commit state uncha
     _ = runtime.planTranscriptScroll(&compact);
     _ = runtime.planTranscriptScroll(&expanded);
 
-    try std.testing.expectEqual(transcript_ptr, runtime.transcript.items.ptr);
-    try std.testing.expectEqual(transcript_capacity, runtime.transcript.capacity);
-    try std.testing.expectEqualStrings(transcript_snapshot, runtime.transcript.items);
-    try std.testing.expectEqual(@as(usize, 777), runtime.folded_command_blocks.items[0].summary_transcript_index);
-    try std.testing.expectEqual(last_rendered_cols, runtime.last_rendered_cols);
+    try std.testing.expectEqual(transcript_ptr, runtime.notebook.transcript.items.ptr);
+    try std.testing.expectEqual(transcript_capacity, runtime.notebook.transcript.capacity);
+    try std.testing.expectEqualStrings(transcript_snapshot, runtime.notebook.transcript.items);
+    try std.testing.expectEqual(@as(usize, 777), runtime.notebook.folded_command_blocks.items[0].summary_transcript_index);
+    try std.testing.expectEqual(last_rendered_cols, runtime.notebook.last_rendered_cols);
     try std.testing.expectEqual(last_paint_bottom_reserved_rows, runtime.last_paint_bottom_reserved_rows);
     try std.testing.expect(runtime.pending_scroll_compact);
     try std.testing.expectEqualDeep(paint_trace_snapshot, runtime.paint_trace);
     try std.testing.expectEqualDeep(commit_snapshot, runtime.transcriptCommitDiagnostic());
     try std.testing.expectEqual(cursor_row, runtime.cursor_row);
     try std.testing.expectEqual(cursor_col, runtime.cursor_col);
-    try std.testing.expectEqual(replaceable_last_line, runtime.replaceable_last_line);
+    try std.testing.expectEqual(replaceable_last_line, runtime.notebook.replaceable_last_line);
     try std.testing.expectEqual(replaceable_row, runtime.replaceable_row);
-    try std.testing.expectEqual(replaceable_start, runtime.replaceable_start);
+    try std.testing.expectEqual(replaceable_start, runtime.notebook.replaceable_start);
 }
 
 fn checkPrepareTranscriptSourceAllocationFailures(alloc: Allocator) !void {
     const welcome =
-        "Fx welcome banner line one\n" ++
-        "Fx welcome banner line two\n";
+        "fx welcome banner line one\n" ++
+        "fx welcome banner line two\n";
     const summary = "● 2 command lines folded\n";
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(24, 10, 6),
         .owned_top_row = 1,
-        .max_transcript_bytes = 1024,
+        .notebook = .{ .max_transcript_bytes = 1024 },
     };
     defer runtime.deinit(alloc);
 
@@ -7700,7 +7646,7 @@ fn checkPrepareTranscriptSourceAllocationFailures(alloc: Allocator) !void {
         summary,
         .subagent_status,
     );
-    try runtime.folded_command_blocks.append(alloc, .{
+    try runtime.notebook.folded_command_blocks.append(alloc, .{
         .summary_entry_id = summary_entry_id,
     });
     try appendFoldedLineForTest(&runtime, alloc, 0, "command output line");
@@ -7719,13 +7665,13 @@ fn checkPrepareTranscriptSourceAllocationFailures(alloc: Allocator) !void {
     );
     try std.testing.expectEqual(@as(?usize, 3), uncapped.welcome_cut_line);
 
-    runtime.max_transcript_bytes = summary.len;
+    runtime.notebook.max_transcript_bytes = summary.len;
     var source = try runtime.prepareTranscriptSource(alloc, summary_entry_id);
     defer source.deinit(alloc);
 
-    try std.testing.expect(welcome.len + summary.len > runtime.max_transcript_bytes);
+    try std.testing.expect(welcome.len + summary.len > runtime.notebook.max_transcript_bytes);
     try std.testing.expectEqualStrings(uncapped.bytes, source.bytes);
-    try std.testing.expect(source.bytes.len > runtime.max_transcript_bytes);
+    try std.testing.expect(source.bytes.len > runtime.notebook.max_transcript_bytes);
     try std.testing.expectEqual(@as(usize, 1), source.folded_summary_indices.len);
     try std.testing.expectEqual(@as(usize, 4), source.folded_summary_indices[0]);
     try std.testing.expectEqual(@as(?usize, 3), source.tracked_entry_start_line);
@@ -7742,7 +7688,7 @@ fn checkPrepareTranscriptSourceAllocationFailures(alloc: Allocator) !void {
 
 test "structured transcript source frees every partial allocation" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         checkPrepareTranscriptSourceAllocationFailures,
         .{},
     );
@@ -7752,8 +7698,7 @@ fn checkPreviewPreparationFailureLeavesRuntimeUnchanged(alloc: Allocator) !void 
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(24, 10, 6),
         .owned_top_row = 1,
-        .max_transcript_bytes = 128,
-        .last_rendered_cols = 17,
+        .notebook = .{ .max_transcript_bytes = 128, .last_rendered_cols = 17 },
     };
     defer runtime.deinit(alloc);
     try runtime.initBacking(alloc);
@@ -7763,10 +7708,10 @@ fn checkPreviewPreparationFailureLeavesRuntimeUnchanged(alloc: Allocator) !void 
         "recorded source\n",
         .subagent_status,
     );
-    runtime.transcript.clearRetainingCapacity();
-    try runtime.transcript.appendSlice(alloc, "poisoned cache\n");
-    runtime.transcript_cache_origin_untrimmed = false;
-    try runtime.folded_command_blocks.append(alloc, .{
+    runtime.notebook.transcript.clearRetainingCapacity();
+    try runtime.notebook.transcript.appendSlice(alloc, "poisoned cache\n");
+    runtime.notebook.transcript_cache_origin_untrimmed = false;
+    try runtime.notebook.folded_command_blocks.append(alloc, .{
         .summary_entry_id = entry_id,
         .summary_transcript_index = 777,
     });
@@ -7774,24 +7719,24 @@ fn checkPreviewPreparationFailureLeavesRuntimeUnchanged(alloc: Allocator) !void 
     runtime.paint_trace.transcript_initialized = true;
     runtime.paint_trace.transcript_start_line = 41;
 
-    const entry_count = runtime.entries.items.len;
-    const next_entry_id = runtime.next_entry_id;
+    const entry_count = runtime.notebook.entries.items.len;
+    const next_entry_id = runtime.notebook.next_entry_id;
     const commit_state = runtime.transcriptCommitDiagnostic();
     const paint_trace = runtime.paint_trace;
     const pending_repaints = runtime.render_requests.pendingReasonCount();
 
     _ = runtime.previewTranscriptFlow(alloc) catch |err| {
-        try std.testing.expectEqualStrings("poisoned cache\n", runtime.transcript.items);
-        try std.testing.expectEqual(entry_count, runtime.entries.items.len);
-        try std.testing.expectEqual(entry_id, runtime.entries.items[0].id());
+        try std.testing.expectEqualStrings("poisoned cache\n", runtime.notebook.transcript.items);
+        try std.testing.expectEqual(entry_count, runtime.notebook.entries.items.len);
+        try std.testing.expectEqual(entry_id, runtime.notebook.entries.items[0].id());
         try std.testing.expectEqualStrings(
             "recorded source\n",
-            runtime.entries.items[0].raw_bytes.bytes,
+            runtime.notebook.entries.items[0].raw_bytes.bytes,
         );
-        try std.testing.expectEqual(next_entry_id, runtime.next_entry_id);
+        try std.testing.expectEqual(next_entry_id, runtime.notebook.next_entry_id);
         try std.testing.expectEqual(
             @as(usize, 777),
-            runtime.folded_command_blocks.items[0].summary_transcript_index,
+            runtime.notebook.folded_command_blocks.items[0].summary_transcript_index,
         );
         try std.testing.expectEqualDeep(commit_state, runtime.transcriptCommitDiagnostic());
         try std.testing.expectEqualDeep(paint_trace, runtime.paint_trace);
@@ -7806,7 +7751,7 @@ fn checkPreviewPreparationFailureLeavesRuntimeUnchanged(alloc: Allocator) !void 
 
 test "preview preparation failure leaves cache entries anchors and repaint state unchanged" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         checkPreviewPreparationFailureLeavesRuntimeUnchanged,
         .{},
     );
@@ -7817,21 +7762,21 @@ test "tail-capped raw fallback rebases retained folded indices and invalidates r
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(40, 10, 6),
         .owned_top_row = 1,
-        .full_transcript = .{ .depth = .review },
+        .full_transcript = .{ .depth = .full },
     };
     defer runtime.deinit(alloc);
 
-    try runtime.transcript.appendSlice(alloc, "removed-summary\nretained-summary");
-    try runtime.folded_command_blocks.append(alloc, .{
+    try runtime.notebook.transcript.appendSlice(alloc, "removed-summary\nretained-summary");
+    try runtime.notebook.folded_command_blocks.append(alloc, .{
         .summary_transcript_index = 1,
     });
-    try runtime.folded_command_blocks.append(alloc, .{
+    try runtime.notebook.folded_command_blocks.append(alloc, .{
         .summary_transcript_index = 2,
     });
     try appendFoldedLineForTest(&runtime, alloc, 0, "removed-output");
     try appendFoldedLineForTest(&runtime, alloc, 1, "retained-output");
 
-    runtime.max_transcript_bytes = "retained-summary".len + 1;
+    runtime.notebook.max_transcript_bytes = "retained-summary".len + 1;
     var source = try runtime.prepareTranscriptSource(alloc, null);
     defer source.deinit(alloc);
 
@@ -7857,7 +7802,7 @@ test "tail-capped raw fallback rebases retained folded indices and invalidates r
         ),
     );
 
-    runtime.max_transcript_bytes = 4;
+    runtime.notebook.max_transcript_bytes = 4;
     var partial = try runtime.prepareTranscriptSource(alloc, null);
     defer partial.deinit(alloc);
     try std.testing.expectEqualStrings("mary", partial.bytes);
@@ -7904,7 +7849,7 @@ test "structured source keeps tracked entries before the cache tail" {
         "tracked\n",
         .subagent_status,
     );
-    runtime.max_transcript_bytes = "tracked".len + 1;
+    runtime.notebook.max_transcript_bytes = "tracked".len + 1;
 
     var retained = try runtime.prepareTranscriptSource(alloc, retained_id);
     defer retained.deinit(alloc);
@@ -7931,7 +7876,7 @@ test "structured source keeps tracked entries before the cache tail" {
     defer removed_paint.deinit(alloc);
     try std.testing.expectEqual(@as(?u16, 1), removed_paint.tracked_entry_row);
 
-    runtime.max_transcript_bytes = 4;
+    runtime.notebook.max_transcript_bytes = 4;
     var partial = try runtime.prepareTranscriptSource(alloc, retained_id);
     defer partial.deinit(alloc);
     try std.testing.expectEqualStrings("removed\ntracked", partial.bytes);
@@ -7976,7 +7921,7 @@ test "structured source keeps welcome boundary before the cache tail" {
     );
     try std.testing.expectEqual(@as(?usize, 3), uncapped.welcome_cut_line);
 
-    runtime.max_transcript_bytes = "tail".len + 1;
+    runtime.notebook.max_transcript_bytes = "tail".len + 1;
     var capped = try runtime.prepareTranscriptSource(alloc, null);
     defer capped.deinit(alloc);
     try std.testing.expectEqualStrings("welcome one\nwelcome two\n\ntail", capped.bytes);
@@ -8009,14 +7954,14 @@ test "structured source derives replaceable span from full bytes" {
         .subagent_status,
     );
 
-    runtime.max_transcript_bytes = "0123456789".len + 1;
+    runtime.notebook.max_transcript_bytes = "0123456789".len + 1;
     var whole_tail = try runtime.prepareTranscriptSource(alloc, null);
     defer whole_tail.deinit(alloc);
     try std.testing.expectEqualStrings("prefix\n0123456789", whole_tail.bytes);
     try std.testing.expect(whole_tail.replaceable_last_line);
     try std.testing.expectEqual(@as(usize, "prefix\n".len), whole_tail.replaceable_start);
 
-    runtime.max_transcript_bytes = 4;
+    runtime.notebook.max_transcript_bytes = 4;
     var partial_tail = try runtime.prepareTranscriptSource(alloc, null);
     defer partial_tail.deinit(alloc);
     try std.testing.expectEqualStrings("prefix\n0123456789", partial_tail.bytes);
@@ -8034,7 +7979,7 @@ test "structured source derives replaceable span from full bytes" {
     try std.testing.expectEqual(@as(usize, "prefix\n".len), partial_paint.replaceable_start);
     try std.testing.expectEqual(@as(u16, 2), partial_paint.selection.replaceable_start_row);
 
-    runtime.max_transcript_bytes = 0;
+    runtime.notebook.max_transcript_bytes = 0;
     var empty = try runtime.prepareTranscriptSource(alloc, null);
     defer empty.deinit(alloc);
     try std.testing.expectEqualStrings("prefix\n0123456789", empty.bytes);
@@ -8068,7 +8013,7 @@ test "structured source preview matches full paint geometry" {
         "tail\n\n",
         .subagent_status,
     );
-    runtime.max_transcript_bytes = "tail".len + 1;
+    runtime.notebook.max_transcript_bytes = "tail".len + 1;
 
     var source = try runtime.prepareTranscriptSource(alloc, null);
     defer source.deinit(alloc);
@@ -8163,9 +8108,9 @@ test "recorded projection ignores a poisoned cache without rebuilding it" {
         "recorded tracked\n",
         .subagent_status,
     );
-    runtime.transcript.clearRetainingCapacity();
-    try runtime.transcript.appendSlice(alloc, "poisoned cache\n");
-    runtime.transcript_cache_origin_untrimmed = false;
+    runtime.notebook.transcript.clearRetainingCapacity();
+    try runtime.notebook.transcript.appendSlice(alloc, "poisoned cache\n");
+    runtime.notebook.transcript_cache_origin_untrimmed = false;
 
     const preview = try runtime.previewTranscriptFlow(alloc);
     try std.testing.expectEqual(@as(u16, 2), preview.natural_visual_rows);
@@ -8212,7 +8157,7 @@ test "recorded projection ignores a poisoned cache without rebuilding it" {
     try target.rowTextTrimmed(2, &row_text);
     try std.testing.expectEqualStrings("recorded tracked", row_text.items);
 
-    try std.testing.expectEqualStrings("poisoned cache\n", runtime.transcript.items);
+    try std.testing.expectEqualStrings("poisoned cache\n", runtime.notebook.transcript.items);
 }
 
 test "cache-only paint excludes record false transient bytes" {
@@ -8222,12 +8167,12 @@ test "cache-only paint excludes record false transient bytes" {
         .owned_top_row = 1,
     };
     defer runtime.deinit(alloc);
-    try runtime.transcript.appendSlice(alloc, "cache only\n");
+    try runtime.notebook.transcript.appendSlice(alloc, "cache only\n");
 
     var metrics: Metrics = .{};
     try runtime.writeTranscript(alloc, &metrics, "transient only\n", false);
-    try std.testing.expectEqual(@as(usize, 0), runtime.entries.items.len);
-    try std.testing.expectEqualStrings("cache only\n", runtime.transcript.items);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.entries.items.len);
+    try std.testing.expectEqualStrings("cache only\n", runtime.notebook.transcript.items);
 
     const preview = try runtime.previewTranscriptFlow(alloc);
     try std.testing.expectEqual(@as(u16, 1), preview.natural_visual_rows);
@@ -8252,8 +8197,8 @@ test "zero-column preparation uses cache fallback even when entries exist" {
         "recorded source\n",
         .subagent_status,
     );
-    runtime.transcript.clearRetainingCapacity();
-    try runtime.transcript.appendSlice(alloc, "bootstrap cache\n");
+    runtime.notebook.transcript.clearRetainingCapacity();
+    try runtime.notebook.transcript.appendSlice(alloc, "bootstrap cache\n");
     runtime.layout.cols = 0;
 
     var source = try runtime.prepareTranscriptSource(alloc, null);
@@ -8273,16 +8218,16 @@ test "reconstructive paint repairs a poisoned cache from entries" {
         "recorded reconstruction\n",
         .subagent_status,
     );
-    runtime.transcript.clearRetainingCapacity();
-    try runtime.transcript.appendSlice(alloc, "poisoned cache\n");
+    runtime.notebook.transcript.clearRetainingCapacity();
+    try runtime.notebook.transcript.appendSlice(alloc, "poisoned cache\n");
 
     var metrics: Metrics = .{};
     try runtime.reconstructivePaint(alloc, &metrics);
 
     try std.testing.expect(
-        std.mem.find(u8, runtime.transcript.items, "recorded reconstruction") != null,
+        std.mem.find(u8, runtime.notebook.transcript.items, "recorded reconstruction") != null,
     );
-    try std.testing.expect(std.mem.find(u8, runtime.transcript.items, "poisoned cache") == null);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "poisoned cache") == null);
     try std.testing.expect(runtime.viewport_clear_pending);
     try std.testing.expect(runtime.render_requests.hasReason(.transcript));
 }
@@ -8301,7 +8246,7 @@ test "append-only source remains compatible while tail replacement invalidates a
     try installStableAnchorForTest(
         &runtime,
         alloc,
-        runtime.transcript.items,
+        runtime.notebook.transcript.items,
         testSelection(0),
         0,
         1,
@@ -8314,9 +8259,9 @@ test "append-only source remains compatible while tail replacement invalidates a
         transcript_runtime.TranscriptCommitDiagnosticState.stable,
         runtime.transcriptCommitDiagnostic().state,
     );
-    try std.testing.expect(runtime.stableTranscriptProjectionForFlow(runtime.transcript.items) != null);
+    try std.testing.expect(runtime.stableTranscriptProjectionForFlow(runtime.notebook.transcript.items) != null);
 
-    const tail_id = runtime.entries.items[runtime.entries.items.len - 1].id();
+    const tail_id = runtime.notebook.entries.items[runtime.notebook.entries.items.len - 1].id();
     try std.testing.expect(try runtime.updateRawBytesEntry(
         alloc,
         tail_id,
@@ -8397,7 +8342,7 @@ test "prepareTranscriptSurfacePaintForArea keeps rows inside solved transcript r
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
-    try runtime.transcript.appendSlice(alloc, "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n");
+    try runtime.notebook.transcript.appendSlice(alloc, "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\n");
 
     var metrics: Metrics = .{};
     var prepared = try runtime.prepareTranscriptSurfacePaintForArea(
@@ -8554,11 +8499,11 @@ test "full transcript paint replaces the fold summary with captured lines" {
     };
     defer runtime.deinit(alloc);
 
-    try runtime.transcript.appendSlice(alloc, "a\nsummary\nb\n");
-    try runtime.folded_command_blocks.append(alloc, .{ .summary_transcript_index = 2 });
-    try runtime.folded_command_blocks.items[0].lines.append(alloc, .{ .stream = .stdout, .text = try alloc.dupe(u8, "hidden-1") });
-    try runtime.folded_command_blocks.items[0].lines.append(alloc, .{ .stream = .stderr, .text = try alloc.dupe(u8, "hidden-2") });
-    runtime.full_transcript.depth = .review;
+    try runtime.notebook.transcript.appendSlice(alloc, "a\nsummary\nb\n");
+    try runtime.notebook.folded_command_blocks.append(alloc, .{ .summary_transcript_index = 2 });
+    try runtime.notebook.folded_command_blocks.items[0].lines.append(alloc, .{ .stream = .stdout, .text = try alloc.dupe(u8, "hidden-1") });
+    try runtime.notebook.folded_command_blocks.items[0].lines.append(alloc, .{ .stream = .stderr, .text = try alloc.dupe(u8, "hidden-2") });
+    runtime.full_transcript.depth = .full;
 
     var source = try runtime.prepareTranscriptSource(alloc, null);
     defer source.deinit(alloc);
@@ -8588,9 +8533,9 @@ test "collapsed state still shows the fold summary" {
     };
     defer runtime.deinit(alloc);
 
-    try runtime.transcript.appendSlice(alloc, "a\nsummary\nb\n");
-    try runtime.folded_command_blocks.append(alloc, .{ .summary_transcript_index = 2 });
-    try runtime.folded_command_blocks.items[0].lines.append(alloc, .{ .stream = .stdout, .text = try alloc.dupe(u8, "hidden-1") });
+    try runtime.notebook.transcript.appendSlice(alloc, "a\nsummary\nb\n");
+    try runtime.notebook.folded_command_blocks.append(alloc, .{ .summary_transcript_index = 2 });
+    try runtime.notebook.folded_command_blocks.items[0].lines.append(alloc, .{ .stream = .stdout, .text = try alloc.dupe(u8, "hidden-1") });
 
     var source = try runtime.prepareTranscriptSource(alloc, null);
     defer source.deinit(alloc);
@@ -8610,7 +8555,7 @@ test "collapsed state still shows the fold summary" {
 }
 
 test "source-less surface paint keeps transcript lines one to one under full transcript" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
@@ -8621,9 +8566,9 @@ test "source-less surface paint keeps transcript lines one to one under full tra
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
 
-    try runtime.transcript.appendSlice(alloc, "a\nsummary\nb\n");
-    try runtime.folded_command_blocks.append(alloc, .{ .summary_transcript_index = 2 });
-    runtime.full_transcript.depth = .review;
+    try runtime.notebook.transcript.appendSlice(alloc, "a\nsummary\nb\n");
+    try runtime.notebook.folded_command_blocks.append(alloc, .{ .summary_transcript_index = 2 });
+    runtime.full_transcript.depth = .full;
 
     var metrics: Metrics = .{};
     var prepared = try runtime.prepareTranscriptSurfacePaintForArea(
@@ -8653,10 +8598,10 @@ test "record false command output remains transient" {
         "transient\n",
         false,
     );
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items.len);
-    try std.testing.expectEqualStrings("transient", runtime.command_output_blocks.items[0].lines.items[0].text);
-    try std.testing.expectEqual(@as(usize, 0), runtime.entries.items.len);
-    try std.testing.expectEqual(@as(usize, 0), runtime.transcript.items.len);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.command_output_blocks.items.len);
+    try std.testing.expectEqualStrings("transient", runtime.notebook.command_output_blocks.items[0].lines.items[0].text);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.transcript.items.len);
 
     try runtime.flushCommandOutputSummary(
         alloc,
@@ -8664,8 +8609,8 @@ test "record false command output remains transient" {
         commandOutputTestStyles(),
         false,
     );
-    try std.testing.expectEqual(@as(usize, 0), runtime.command_output_blocks.items.len);
-    try std.testing.expect(runtime.command_output_display.open_command_block == null);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.command_output_blocks.items.len);
+    try std.testing.expect(runtime.notebook.command_output_display.open_command_block == null);
 }
 
 test "command output consolidation preserves committed prompt scrollback anchor" {
@@ -8685,7 +8630,7 @@ test "command output consolidation preserves committed prompt scrollback anchor"
     var live_entry_ids: [18]u32 = undefined;
     for (0..18) |index| {
         var line: [48]u8 = undefined;
-        const text = try std.fmt.bufPrint(&line, "SYSTEM OUTPUT {d:0>2}\\n", .{index + 1});
+        const text = try std.mem.print(&line, "SYSTEM OUTPUT {d:0>2}\\n", .{index + 1});
         const bytes = try alloc.dupe(u8, text);
         live_entry_ids[index] = try runtime.appendRawBytesEntryClassified(
             alloc,
@@ -8699,12 +8644,12 @@ test "command output consolidation preserves committed prompt scrollback anchor"
         return error.TestExpectedAssistantSegments;
     for (0..24) |index| {
         var line: [48]u8 = undefined;
-        const text = try std.fmt.bufPrint(&line, "assistant table row {d}\n", .{index + 1});
+        const text = try std.mem.print(&line, "assistant table row {d}\n", .{index + 1});
         try first_assistant.text.appendSlice(alloc, text);
     }
     // The assistant content above is complete; report producer closure so
     // the finality floor does not hold the tail.
-    runtime.transcript_release = runtime.transcript_release.with_assistant_tail_writable(false);
+    runtime.notebook.transcript_release = runtime.notebook.transcript_release.with_assistant_tail_writable(false);
 
     var live_source = try runtime.prepareTranscriptSource(alloc, null);
     defer live_source.deinit(alloc);
@@ -8760,7 +8705,7 @@ test "command output consolidation preserves committed prompt scrollback anchor"
         return error.TestExpectedAssistantSegments;
     for (0..60) |index| {
         var line: [40]u8 = undefined;
-        const text = try std.fmt.bufPrint(&line, "follow-up table row {d}\n", .{index + 1});
+        const text = try std.mem.print(&line, "follow-up table row {d}\n", .{index + 1});
         try second_assistant.text.appendSlice(alloc, text);
     }
 
@@ -8776,17 +8721,21 @@ test "command output consolidation preserves committed prompt scrollback anchor"
     defer compact_prepared.deinit(alloc);
     const facts = runtime.planTranscriptScroll(&compact_prepared);
     try std.testing.expect(facts.target_visual_offset > facts.source_visual_offset);
-    // The consolidation changed committed rows in place, so this frame has
-    // no ability to materialize the held range: zero release, re-anchor on
-    // the rewritten flow, and mark the finality debt.
-    try std.testing.expect(!facts.source_compatible);
-    try std.testing.expect(facts.recovery_rebase);
-    try std.testing.expectEqual(@as(u32, 0), facts.semantic_rows);
-    try std.testing.expectEqual(@as(u16, 0), facts.planned_rows);
-    try std.testing.expect(facts.finality_hold);
+    // The intervening recorded write rebases the committed prompt/assistant
+    // prefix before the new table is admitted, so release can start here.
+    try std.testing.expect(facts.source_compatible);
+    try std.testing.expect(!facts.recovery_rebase);
+    try std.testing.expect(facts.semantic_rows > 0);
+    try std.testing.expect(facts.planned_rows > 0);
+    try std.testing.expect(std.mem.startsWith(u8, compact_source.bytes, runtime.transcript_commit_state.stable.flow));
+    try std.testing.expect(std.mem.find(u8, runtime.transcript_commit_state.stable.flow, "give me a table") != null);
+    try std.testing.expect(std.mem.find(u8, runtime.transcript_commit_state.stable.flow, "follow-up table row") == null);
+    const history_before_release = runtime.transcriptCommitDiagnostic().history_visual_offset;
     try commitPreparedForTest(&runtime, alloc, &compact_source, &compact_prepared);
+    try std.testing.expect(runtime.transcriptCommitDiagnostic().history_visual_offset > history_before_release);
+    try std.testing.expect(runtime.transcriptCommitDiagnostic().history_visual_offset - history_before_release <= facts.semantic_rows);
 
-    // The following compatible frame settles the debt with final bytes.
+    // This fixture settles in that release; a repeated frame must be quiet.
     var settle_source = try runtime.prepareTranscriptSource(alloc, null);
     defer settle_source.deinit(alloc);
     var settle_prepared = try prepareTestSourceForCurrentArea(
@@ -8797,8 +8746,12 @@ test "command output consolidation preserves committed prompt scrollback anchor"
     defer settle_prepared.deinit(alloc);
     const settle_facts = runtime.planTranscriptScroll(&settle_prepared);
     try std.testing.expect(settle_facts.source_compatible);
-    try std.testing.expect(settle_facts.semantic_rows > 0);
-    try std.testing.expect(settle_facts.planned_rows > 0);
+    try std.testing.expectEqual(@as(u32, 0), settle_facts.semantic_rows);
+    try std.testing.expectEqual(@as(u16, 0), settle_facts.planned_rows);
+    const settled_history = runtime.transcriptCommitDiagnostic().history_visual_offset;
+    try commitPreparedForTest(&runtime, alloc, &settle_source, &settle_prepared);
+    try std.testing.expectEqual(settled_history, runtime.transcriptCommitDiagnostic().history_visual_offset);
+    try std.testing.expectEqual(runtime.transcript_commit_state.stable.visual_offset, settled_history);
 }
 
 fn removeRawEntriesForTest(
@@ -8808,10 +8761,10 @@ fn removeRawEntriesForTest(
 ) !void {
     for (ids) |id| {
         var index: usize = 0;
-        while (index < runtime.entries.items.len) : (index += 1) {
-            const entry = runtime.entries.items[index];
+        while (index < runtime.notebook.entries.items.len) : (index += 1) {
+            const entry = runtime.notebook.entries.items[index];
             if (entry == .raw_bytes and entry.raw_bytes.id == id) {
-                var removed = runtime.entries.orderedRemove(index);
+                var removed = runtime.notebook.entries.orderedRemove(index);
                 removed.deinit(alloc);
                 break;
             }
@@ -8820,7 +8773,7 @@ fn removeRawEntriesForTest(
 }
 
 test "command output stores terminal-safe text for live consolidated and full transcript views" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
@@ -8835,28 +8788,28 @@ test "command output stores terminal-safe text for live consolidated and full tr
     try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, raw, true);
     try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stderr, "unterminated-final", true);
 
-    try std.testing.expectEqualStrings(safe, runtime.command_output_blocks.items[0].lines.items[0].text);
-    try std.testing.expectEqualStrings("unterminated-final", runtime.command_output_blocks.items[0].lines.items[1].text);
+    try std.testing.expectEqualStrings(safe, runtime.notebook.command_output_blocks.items[0].lines.items[0].text);
+    try std.testing.expectEqualStrings("unterminated-final", runtime.notebook.command_output_blocks.items[0].lines.items[1].text);
 
-    const live = try renderEntriesToBytes(alloc, runtime.entries.items, 80);
+    const live = try renderEntriesToBytes(alloc, runtime.notebook.entries.items, 80);
     defer alloc.free(live);
     try std.testing.expect(std.mem.find(u8, live, safe) != null);
     try std.testing.expect(std.mem.find(u8, live, "\x1b[2JCSI_CLEAR_TOKEN") == null);
 
     try runtime.flushCommandOutputSummary(alloc, &metrics, styles, true);
-    const consolidated = try renderEntriesToBytes(alloc, runtime.entries.items, 80);
+    const consolidated = try renderEntriesToBytes(alloc, runtime.notebook.entries.items, 80);
     defer alloc.free(consolidated);
     try std.testing.expect(std.mem.find(u8, consolidated, safe) != null);
     try std.testing.expect(std.mem.find(u8, consolidated, "\x1b[2JCSI_CLEAR_TOKEN") == null);
 
     runtime.has_committed_frame = true;
     runtime.owned_top_row = 5;
-    try std.testing.expect(try runtime.setTranscriptPresentationDepth(alloc, .review));
+    try std.testing.expect(try runtime.setTranscriptPresentationDepth(alloc, .full));
     var projection = try full_transcript_screen.buildProjection(
         alloc,
-        runtime.entries.items,
-        runtime.tool_details.items,
-        runtime.command_output_blocks.items,
+        runtime.notebook.entries.items,
+        runtime.notebook.tool_details.items,
+        runtime.notebook.command_output_blocks.items,
         runtime.command_output_render.styles,
         runtime.layout.cols,
         runtime.fullTranscriptAnchorEntryId(),
@@ -8878,7 +8831,7 @@ test "command output stores terminal-safe text for live consolidated and full tr
 }
 
 test "command output keeps capped and folded transcript behavior" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
@@ -8897,14 +8850,14 @@ test "command output keeps capped and folded transcript behavior" {
     try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, "line-seven\n", true);
     try runtime.flushCommandOutputSummary(alloc, &metrics, styles, true);
 
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items.len);
-    try std.testing.expectEqual(@as(usize, 7), runtime.command_output_blocks.items[0].lines.items.len);
-    try std.testing.expectEqualStrings("line-one", runtime.command_output_blocks.items[0].lines.items[0].text);
-    try std.testing.expectEqualStrings("line-seven", runtime.command_output_blocks.items[0].lines.items[6].text);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.command_output_blocks.items.len);
+    try std.testing.expectEqual(@as(usize, 7), runtime.notebook.command_output_blocks.items[0].lines.items.len);
+    try std.testing.expectEqualStrings("line-one", runtime.notebook.command_output_blocks.items[0].lines.items[0].text);
+    try std.testing.expectEqualStrings("line-seven", runtime.notebook.command_output_blocks.items[0].lines.items[6].text);
 }
 
 test "command output state keeps one authoritative folded hint" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
@@ -8921,11 +8874,11 @@ test "command output state keeps one authoritative folded hint" {
         "fast-1\nfast-2\nfast-3\nfast-4\nfast-5\nfast-6\n",
         true,
     );
-    const old_hint_entry_id = runtime.command_output_blocks.items[0].lines.items[5].entry_id.?;
+    const old_hint_entry_id = runtime.notebook.command_output_blocks.items[0].lines.items[5].entry_id.?;
     try expectRawEntryBytes(
         &runtime,
         old_hint_entry_id,
-        "│ … 1 line more (ctrl o to view)",
+        "│ … 1 line more (ctrl+o to view)",
     );
 
     try runtime.writeCommandOutputChunk(
@@ -8936,14 +8889,14 @@ test "command output state keeps one authoritative folded hint" {
         "fast-7\nfast-8\n",
         true,
     );
-    const block = runtime.command_output_blocks.items[0];
+    const block = runtime.notebook.command_output_blocks.items[0];
     try std.testing.expectEqual(@as(usize, 8), block.total_lines);
     try std.testing.expectEqual(@as(usize, 8), block.lines.items.len);
     const newest_entry_id = block.lines.items[7].entry_id.?;
     try expectRawEntryBytes(
         &runtime,
         old_hint_entry_id,
-        "│ … 1 line more (ctrl o to view)",
+        "│ … 1 line more (ctrl+o to view)",
     );
     try expectRawEntryBytes(&runtime, newest_entry_id, "");
 
@@ -8953,7 +8906,7 @@ test "command output state keeps one authoritative folded hint" {
 }
 
 test "command output consolidation replaces live row before following transcript rows" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
@@ -8972,18 +8925,18 @@ test "command output consolidation replaces live row before following transcript
     var source = try runtime.prepareTranscriptSource(alloc, null);
     defer source.deinit(alloc);
 
-    const before_pos = std.mem.indexOf(u8, source.bytes, "before") orelse
+    const before_pos = std.mem.find(u8, source.bytes, "before") orelse
         return error.MissingBeforeRow;
-    const after_pos = std.mem.indexOf(u8, source.bytes, "after") orelse
+    const after_pos = std.mem.find(u8, source.bytes, "after") orelse
         return error.MissingAfterRow;
 
     try std.testing.expect(before_pos < after_pos);
-    try std.testing.expect(std.mem.indexOf(u8, source.bytes, "middle") == null);
-    try std.testing.expectEqualStrings("middle", runtime.command_output_blocks.items[0].lines.items[0].text);
+    try std.testing.expect(std.mem.find(u8, source.bytes, "middle") == null);
+    try std.testing.expectEqualStrings("middle", runtime.notebook.command_output_blocks.items[0].lines.items[0].text);
 }
 
 test "command output consolidation preserves rows between noncontiguous live rows" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
@@ -9004,23 +8957,23 @@ test "command output consolidation preserves rows between noncontiguous live row
     var source = try runtime.prepareTranscriptSource(alloc, null);
     defer source.deinit(alloc);
 
-    const before_pos = std.mem.indexOf(u8, source.bytes, "before") orelse
+    const before_pos = std.mem.find(u8, source.bytes, "before") orelse
         return error.MissingBeforeRow;
-    const intervening_pos = std.mem.indexOf(u8, source.bytes, "intervening") orelse
+    const intervening_pos = std.mem.find(u8, source.bytes, "intervening") orelse
         return error.MissingInterveningRow;
-    const after_pos = std.mem.indexOf(u8, source.bytes, "after") orelse
+    const after_pos = std.mem.find(u8, source.bytes, "after") orelse
         return error.MissingAfterRow;
 
     try std.testing.expect(before_pos < intervening_pos);
     try std.testing.expect(intervening_pos < after_pos);
-    try std.testing.expect(std.mem.indexOf(u8, source.bytes, "command-one") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source.bytes, "command-two") == null);
-    try std.testing.expectEqualStrings("command-one", runtime.command_output_blocks.items[0].lines.items[0].text);
-    try std.testing.expectEqualStrings("command-two", runtime.command_output_blocks.items[0].lines.items[1].text);
+    try std.testing.expect(std.mem.find(u8, source.bytes, "command-one") == null);
+    try std.testing.expect(std.mem.find(u8, source.bytes, "command-two") == null);
+    try std.testing.expectEqualStrings("command-one", runtime.notebook.command_output_blocks.items[0].lines.items[0].text);
+    try std.testing.expectEqualStrings("command-two", runtime.notebook.command_output_blocks.items[0].lines.items[1].text);
 }
 
 test "command output folding preserves rows between noncontiguous live rows" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
@@ -9033,7 +8986,7 @@ test "command output folding preserves rows between noncontiguous live rows" {
     _ = try runtime.appendRawTranscriptEntryClassified(alloc, "before\n", .subagent_status);
     for (0..5) |index| {
         var line: [32]u8 = undefined;
-        const text = try std.fmt.bufPrint(&line, "command-visible-{d}\n", .{index + 1});
+        const text = try std.mem.print(&line, "command-visible-{d}\n", .{index + 1});
         try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, text, true);
     }
     _ = try runtime.appendRawTranscriptEntryClassified(alloc, "intervening\n", .subagent_status);
@@ -9045,22 +8998,22 @@ test "command output folding preserves rows between noncontiguous live rows" {
     var source = try runtime.prepareTranscriptSource(alloc, null);
     defer source.deinit(alloc);
 
-    const before_pos = std.mem.indexOf(u8, source.bytes, "before") orelse
+    const before_pos = std.mem.find(u8, source.bytes, "before") orelse
         return error.MissingBeforeRow;
-    const intervening_pos = std.mem.indexOf(u8, source.bytes, "intervening") orelse
+    const intervening_pos = std.mem.find(u8, source.bytes, "intervening") orelse
         return error.MissingInterveningRow;
-    const after_pos = std.mem.indexOf(u8, source.bytes, "after") orelse
+    const after_pos = std.mem.find(u8, source.bytes, "after") orelse
         return error.MissingAfterRow;
 
     try std.testing.expect(before_pos < intervening_pos);
     try std.testing.expect(intervening_pos < after_pos);
-    try std.testing.expect(std.mem.indexOf(u8, source.bytes, "command-visible-1") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source.bytes, "ctrl o to view") == null);
-    try std.testing.expectEqual(@as(usize, 6), runtime.command_output_blocks.items[0].lines.items.len);
+    try std.testing.expect(std.mem.find(u8, source.bytes, "command-visible-1") == null);
+    try std.testing.expect(std.mem.find(u8, source.bytes, "ctrl+o to view") == null);
+    try std.testing.expectEqual(@as(usize, 6), runtime.notebook.command_output_blocks.items[0].lines.items.len);
 }
 
 test "partial command records remain durable across an intervening notice" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
@@ -9095,13 +9048,13 @@ test "partial command records remain durable across an intervening notice" {
     try std.testing.expect(notice_pos < source.bytes.len);
     try std.testing.expect(std.mem.find(u8, source.bytes, "first record") == null);
     try std.testing.expect(std.mem.find(u8, source.bytes, "later-hidden-record") == null);
-    try std.testing.expectEqual(@as(usize, 2), runtime.command_output_blocks.items[0].lines.items.len);
-    try std.testing.expect(std.mem.find(u8, runtime.command_output_blocks.items[0].lines.items[0].text, "first record") != null);
-    try std.testing.expectEqualStrings("later-hidden-record", runtime.command_output_blocks.items[0].lines.items[1].text);
+    try std.testing.expectEqual(@as(usize, 2), runtime.notebook.command_output_blocks.items[0].lines.items.len);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.command_output_blocks.items[0].lines.items[0].text, "first record") != null);
+    try std.testing.expectEqualStrings("later-hidden-record", runtime.notebook.command_output_blocks.items[0].lines.items[1].text);
 }
 
 test "production command pruning preserves deferred replay around a notice" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
@@ -9141,7 +9094,7 @@ test "production command pruning preserves deferred replay around a notice" {
             .stored_output_bytes = "exit_code=0\n<stdout>\noutput-0\noutput-1\n</stdout>\n".len,
         },
     );
-    const pruned_source_entry_id = runtime.command_output_blocks.items[0].lines.items[1].entry_id.?;
+    const pruned_source_entry_id = runtime.notebook.command_output_blocks.items[0].lines.items[1].entry_id.?;
 
     try std.testing.expect(try command_output_runtime.trimRetainedCommandOutputLine(
         &runtime,
@@ -9151,10 +9104,10 @@ test "production command pruning preserves deferred replay around a notice" {
     ));
     _ = try command_output_runtime.syncCommandOutputBlockEntries(&runtime, alloc);
     try runtime.rebuildTranscriptCacheAfterStructuredRewrite(alloc, "test command prune");
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items[0].pruned_ranges.items.len);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.command_output_blocks.items[0].pruned_ranges.items.len);
     try std.testing.expectEqual(
         pruned_source_entry_id,
-        runtime.command_output_blocks.items[0].pruned_ranges.items[0].anchor_entry_id,
+        runtime.notebook.command_output_blocks.items[0].pruned_ranges.items[0].anchor_entry_id,
     );
 
     var compact = try runtime.prepareTranscriptSource(alloc, null);
@@ -9164,7 +9117,7 @@ test "production command pruning preserves deferred replay around a notice" {
     try std.testing.expect(compact_notice_pos < compact.bytes.len);
     try std.testing.expect(std.mem.find(u8, compact.bytes, "output-0") == null);
     try std.testing.expect(std.mem.find(u8, compact.bytes, "output-1") == null);
-    try std.testing.expect(std.mem.find(u8, compact.bytes, "ctrl o to view") == null);
+    try std.testing.expect(std.mem.find(u8, compact.bytes, "ctrl+o to view") == null);
 
     runtime.full_transcript.depth = .full;
     var projection = try runtime.buildFullTranscriptProjection(alloc, null);
@@ -9190,7 +9143,7 @@ test "production command pruning preserves deferred replay around a notice" {
 }
 
 test "production all-pruned command keeps process and hint at final anchor" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
@@ -9231,7 +9184,7 @@ test "production all-pruned command keeps process and hint at final anchor" {
             .command_process_presentation = .{ .exit_code = 7 },
         },
     );
-    const final_anchor = runtime.command_output_blocks.items[0].lines.items[1].entry_id.?;
+    const final_anchor = runtime.notebook.command_output_blocks.items[0].lines.items[1].entry_id.?;
 
     try std.testing.expect(try command_output_runtime.trimRetainedCommandOutputLine(
         &runtime,
@@ -9245,13 +9198,13 @@ test "production all-pruned command keeps process and hint at final anchor" {
         0,
         0,
     ));
-    try std.testing.expectEqual(@as(usize, 0), runtime.command_output_blocks.items[0].lines.items.len);
-    try std.testing.expectEqual(@as(usize, 2), runtime.command_output_blocks.items[0].pruned_ranges.items.len);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.command_output_blocks.items[0].lines.items.len);
+    try std.testing.expectEqual(@as(usize, 2), runtime.notebook.command_output_blocks.items[0].pruned_ranges.items.len);
     _ = try command_output_runtime.syncCommandOutputBlockEntries(&runtime, alloc);
     try runtime.rebuildTranscriptCacheAfterStructuredRewrite(alloc, "test all-pruned command");
 
     var final_anchor_bytes: ?[]const u8 = null;
-    for (runtime.entries.items) |entry| {
+    for (runtime.notebook.entries.items) |entry| {
         if (entry.id() != final_anchor or entry != .raw_bytes) continue;
         final_anchor_bytes = entry.raw_bytes.bytes;
         break;
@@ -9271,64 +9224,8 @@ test "production all-pruned command keeps process and hint at final anchor" {
     try std.testing.expect(std.mem.find(u8, source.bytes, "pruned-1") == null);
 }
 
-test "pruned command ranges bridge after their separator is retained then removed" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
-    defer sink.close(io_mod.getIo());
-
-    const alloc = std.testing.allocator;
-    var runtime = commandOutputTestRuntime(sink);
-    defer runtime.deinit(alloc);
-    var metrics = Metrics{};
-    const styles = commandOutputTestStyles();
-
-    const status_entry_id = try transcript_store.appendPinnedToolStatusAtomic(
-        &runtime,
-        alloc,
-        "● Ran printf ranges\n",
-    );
-    try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, "range-0\nrange-1\n", true);
-    _ = try runtime.appendRawTranscriptEntryClassified(alloc, "range-separator\n", .subagent_status);
-    try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, "range-2\nrange-3\n", true);
-    try runtime.flushCommandOutputSummary(alloc, &metrics, styles, true);
-    try runtime.attachHistoricalToolDetailAfterCommandOutput(
-        alloc,
-        status_entry_id,
-        .{ .id = "ranges", .name = "run_command", .arguments_json = "{\"command\":\"printf ranges\"}" },
-        .command,
-        .{
-            .tool_call_id = @constCast("ranges"),
-            .tool_name = @constCast("run_command"),
-            .status = .success,
-            .output = @constCast("exit_code=0\n<stdout>\nrange-0\nrange-1\nrange-2\nrange-3\n</stdout>\n"),
-            .output_bytes = "exit_code=0\n<stdout>\nrange-0\nrange-1\nrange-2\nrange-3\n</stdout>\n".len,
-            .stored_output_bytes = "exit_code=0\n<stdout>\nrange-0\nrange-1\nrange-2\nrange-3\n</stdout>\n".len,
-        },
-    );
-
-    while (runtime.command_output_blocks.items[0].lines.items.len > 0) {
-        try std.testing.expect(try command_output_runtime.trimRetainedCommandOutputLine(
-            &runtime,
-            alloc,
-            0,
-            0,
-        ));
-    }
-    try std.testing.expectEqual(@as(usize, 2), runtime.command_output_blocks.items[0].pruned_ranges.items.len);
-
-    const retained_before = transcript_store.retainedStructuredBytes(&runtime);
-    runtime.max_retained_transcript_bytes = retained_before - 1;
-    try runtime.enforceStructuredRetention(alloc, null);
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items[0].pruned_ranges.items.len);
-    const range = runtime.command_output_blocks.items[0].pruned_ranges.items[0];
-    try std.testing.expectEqual(@as(usize, 0), range.start_record);
-    try std.testing.expectEqual(@as(usize, 4), range.end_record);
-    try std.testing.expect(
-        transcript_store.retainedStructuredBytes(&runtime) <= runtime.max_retained_transcript_bytes,
-    );
-}
-
 test "command output detail retargets when first split source row is pruned" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
@@ -9356,26 +9253,26 @@ test "command output detail retargets when first split source row is pruned" {
     } });
 
     const status_entry_id = runtime.toolActivityRecord(lifecycle_id).?.entry_id;
-    const first_source_id = runtime.command_output_blocks.items[0].source_entry_ids.items[0];
-    const second_source_id = runtime.command_output_blocks.items[0].source_entry_ids.items[1];
+    const first_source_id = runtime.notebook.command_output_blocks.items[0].source_entry_ids.items[0];
+    const second_source_id = runtime.notebook.command_output_blocks.items[0].source_entry_ids.items[1];
     try std.testing.expectEqual(first_source_id, runtime.toolDetailForEntry(status_entry_id).?.command_output_entry_id.?);
 
-    for (runtime.entries.items, 0..) |entry, entry_index| {
+    for (runtime.notebook.entries.items, 0..) |entry, entry_index| {
         if (entry.id() != first_source_id) continue;
-        var removed = runtime.entries.orderedRemove(entry_index);
+        var removed = runtime.notebook.entries.orderedRemove(entry_index);
         removed.deinit(alloc);
         break;
     }
 
-    try runtime.enforceStructuredRetention(alloc, second_source_id);
+    try runtime.pruneOrphanedCommandState(alloc);
 
-    try std.testing.expectEqual(second_source_id, runtime.command_output_blocks.items[0].entry_id.?);
+    try std.testing.expectEqual(second_source_id, runtime.notebook.command_output_blocks.items[0].entry_id.?);
     try std.testing.expectEqual(second_source_id, runtime.toolDetailForEntry(status_entry_id).?.command_output_entry_id.?);
     try std.testing.expectEqual(status_entry_id, runtime.detailEntryIdForCommandOutputSource(second_source_id).?);
 }
 
 test "command output retains records within the compact storage limit" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
@@ -9390,16 +9287,16 @@ test "command output retains records within the compact storage limit" {
     try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, "retained-three\n", true);
     try runtime.flushCommandOutputSummary(alloc, &metrics, styles, true);
 
-    try std.testing.expectEqual(@as(usize, 0), runtime.folded_command_blocks.items.len);
-    try std.testing.expectEqual(@as(usize, 3), runtime.entries.items.len);
-    try std.testing.expectEqual(@as(usize, 3), runtime.command_output_blocks.items[0].lines.items.len);
-    try std.testing.expectEqualStrings("retained-one", runtime.command_output_blocks.items[0].lines.items[0].text);
-    try std.testing.expectEqualStrings("retained-two", runtime.command_output_blocks.items[0].lines.items[1].text);
-    try std.testing.expectEqualStrings("retained-three", runtime.command_output_blocks.items[0].lines.items[2].text);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.folded_command_blocks.items.len);
+    try std.testing.expectEqual(@as(usize, 3), runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(@as(usize, 3), runtime.notebook.command_output_blocks.items[0].lines.items.len);
+    try std.testing.expectEqualStrings("retained-one", runtime.notebook.command_output_blocks.items[0].lines.items[0].text);
+    try std.testing.expectEqualStrings("retained-two", runtime.notebook.command_output_blocks.items[0].lines.items[1].text);
+    try std.testing.expectEqualStrings("retained-three", runtime.notebook.command_output_blocks.items[0].lines.items[2].text);
 }
 
 test "command output entries are classified" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
@@ -9410,17 +9307,17 @@ test "command output entries are classified" {
     const styles = commandOutputTestStyles();
 
     try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, "line one\n", true);
-    try std.testing.expect(runtime.entries.items.len > 0);
-    try std.testing.expectEqual(RawEntryClass.command_output, runtime.entries.items[runtime.entries.items.len - 1].raw_bytes.class);
+    try std.testing.expect(runtime.notebook.entries.items.len > 0);
+    try std.testing.expectEqual(RawEntryClass.command_output, runtime.notebook.entries.items[runtime.notebook.entries.items.len - 1].raw_bytes.class);
 
     try runtime.flushCommandOutputSummary(alloc, &metrics, styles, true);
 
-    try std.testing.expect(runtime.entries.items.len > 0);
-    try std.testing.expectEqual(RawEntryClass.command_output, runtime.entries.items[runtime.entries.items.len - 1].raw_bytes.class);
+    try std.testing.expect(runtime.notebook.entries.items.len > 0);
+    try std.testing.expectEqual(RawEntryClass.command_output, runtime.notebook.entries.items[runtime.notebook.entries.items.len - 1].raw_bytes.class);
 }
 
 test "pre-flush live command output chunks match consolidated row geometry" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
@@ -9433,7 +9330,7 @@ test "pre-flush live command output chunks match consolidated row geometry" {
     try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, "one\n", true);
     try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stderr, "two\n", true);
 
-    const live = try renderEntriesToBytes(alloc, runtime.entries.items, 80);
+    const live = try renderEntriesToBytes(alloc, runtime.notebook.entries.items, 80);
     defer alloc.free(live);
 
     try std.testing.expect(std.mem.find(u8, live, "\x1b[2m│ one\x1b[0m") != null);
@@ -9441,14 +9338,14 @@ test "pre-flush live command output chunks match consolidated row geometry" {
     try std.testing.expect(std.mem.find(u8, live, "\x1b[31m") == null);
 
     try runtime.flushCommandOutputSummary(alloc, &metrics, styles, true);
-    const consolidated = try renderEntriesToBytes(alloc, runtime.entries.items, 80);
+    const consolidated = try renderEntriesToBytes(alloc, runtime.notebook.entries.items, 80);
     defer alloc.free(consolidated);
 
     try std.testing.expectEqualStrings(live, consolidated);
 }
 
-test "command output lifecycle mismatch cannot append to or complete the active block" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+test "concurrent command output lifecycles remain isolated" {
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
@@ -9461,31 +9358,39 @@ test "command output lifecycle mismatch cannot append to or complete the active 
     const foreign_id = types.ToolLifecycleId{ .turn_id = 7, .call_id = "foreign-command" };
 
     try runtime.writeCommandOutputChunkForLifecycle(alloc, &metrics, styles, active_id, .stdout, "active-one\n", true);
-    try std.testing.expectError(
-        error.CommandOutputLifecycleMismatch,
-        runtime.writeCommandOutputChunkForLifecycle(alloc, &metrics, styles, foreign_id, .stderr, "foreign\n", true),
+    try runtime.writeCommandOutputChunkForLifecycle(
+        alloc,
+        &metrics,
+        styles,
+        foreign_id,
+        .stderr,
+        "foreign\n",
+        true,
     );
     try runtime.flushCommandOutputSummaryForLifecycle(alloc, &metrics, styles, foreign_id, true);
 
-    try std.testing.expectEqual(@as(?usize, 0), runtime.command_output_display.open_command_block);
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items.len);
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items[0].lines.items.len);
-    try std.testing.expectEqualStrings("active-one", runtime.command_output_blocks.items[0].lines.items[0].text);
-    try std.testing.expect(std.mem.find(u8, runtime.transcript.items, "foreign") == null);
+    try std.testing.expect(runtime.notebook.command_output_display.open_command_block == null);
+    try std.testing.expectEqual(@as(usize, 2), runtime.notebook.command_output_blocks.items.len);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.command_output_blocks.items[0].lines.items.len);
+    try std.testing.expectEqualStrings("active-one", runtime.notebook.command_output_blocks.items[0].lines.items[0].text);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.command_output_blocks.items[1].lines.items.len);
+    try std.testing.expectEqualStrings("foreign", runtime.notebook.command_output_blocks.items[1].lines.items[0].text);
 
     try runtime.writeCommandOutputChunkForLifecycle(alloc, &metrics, styles, active_id, .stderr, "active-two\n", true);
     try runtime.flushCommandOutputSummaryForLifecycle(alloc, &metrics, styles, active_id, true);
 
-    try std.testing.expect(runtime.command_output_display.open_command_block == null);
-    try std.testing.expectEqual(@as(usize, 2), runtime.command_output_blocks.items[0].lines.items.len);
-    try std.testing.expectEqual(command_output_content.Stream.stdout, runtime.command_output_blocks.items[0].lines.items[0].stream);
-    try std.testing.expectEqual(command_output_content.Stream.stderr, runtime.command_output_blocks.items[0].lines.items[1].stream);
-    try std.testing.expectEqualStrings("active-one", runtime.command_output_blocks.items[0].lines.items[0].text);
-    try std.testing.expectEqualStrings("active-two", runtime.command_output_blocks.items[0].lines.items[1].text);
+    try std.testing.expect(runtime.notebook.command_output_display.open_command_block == null);
+    try std.testing.expectEqual(@as(usize, 2), runtime.notebook.command_output_blocks.items.len);
+    try std.testing.expectEqual(@as(usize, 2), runtime.notebook.command_output_blocks.items[0].lines.items.len);
+    try std.testing.expectEqual(command_output_content.Stream.stdout, runtime.notebook.command_output_blocks.items[0].lines.items[0].stream);
+    try std.testing.expectEqual(command_output_content.Stream.stderr, runtime.notebook.command_output_blocks.items[0].lines.items[1].stream);
+    try std.testing.expectEqualStrings("active-one", runtime.notebook.command_output_blocks.items[0].lines.items[0].text);
+    try std.testing.expectEqualStrings("active-two", runtime.notebook.command_output_blocks.items[0].lines.items[1].text);
+    try std.testing.expectEqualStrings("foreign", runtime.notebook.command_output_blocks.items[1].lines.items[0].text);
 }
 
 test "command output display caps at five physical rows" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     var runtime = TranscriptRuntime{
@@ -9513,17 +9418,17 @@ test "command output display caps at five physical rows" {
 
     var line_index: usize = 0;
     while (line_index < 26) : (line_index += 1) {
-        const line = try std.fmt.allocPrint(std.testing.allocator, "line-{d}\n", .{line_index});
+        const line = try std.testing.allocator.print("line-{d}\n", .{line_index});
         defer std.testing.allocator.free(line);
         try runtime.writeCommandOutputChunk(std.testing.allocator, &metrics, styles, .stdout, line, true);
     }
     try runtime.flushCommandOutputSummary(std.testing.allocator, &metrics, styles, true);
 
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items.len);
-    try std.testing.expectEqual(@as(usize, 26), runtime.command_output_blocks.items[0].lines.items.len);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.command_output_blocks.items.len);
+    try std.testing.expectEqual(@as(usize, 26), runtime.notebook.command_output_blocks.items[0].lines.items.len);
     var projection = try command_output_runtime.renderCompactCommandOutput(
         std.testing.allocator,
-        runtime.command_output_blocks.items[0],
+        runtime.notebook.command_output_blocks.items[0],
         .{ .styles = styles },
         80,
     );
@@ -9531,105 +9436,18 @@ test "command output display caps at five physical rows" {
     try std.testing.expectEqual(@as(usize, 5), std.mem.count(u8, projection.bytes.items, "│ line-"));
     try std.testing.expect(std.mem.find(u8, projection.bytes.items, "│ line-4") != null);
     try std.testing.expect(std.mem.find(u8, projection.bytes.items, "│ line-5") == null);
-    try std.testing.expect(std.mem.find(u8, projection.bytes.items, "│ … 21 lines more (ctrl o to view)") != null);
-}
-
-test "structured retention prunes old raw transcript entries past cap" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
-    defer sink.close(io_mod.getIo());
-
-    const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{
-        .stdout_file = sink,
-        .layout = .{ .rows = 24, .cols = 80, .content_bottom = 21, .divider_top_row = 22, .input_row = 23, .divider_bottom_row = 24, .hint_row = 22 },
-        .max_transcript_bytes = 128,
-        .max_retained_transcript_bytes = 32,
-    };
-    defer runtime.deinit(alloc);
-
-    var metrics = Metrics{};
-    try runtime.initViewport(&metrics, 1);
-    try runtime.writeTranscript(alloc, &metrics, "raw-one-12345\n", true);
-    try runtime.writeTranscript(alloc, &metrics, "raw-two-12345\n", true);
-    try runtime.writeTranscript(alloc, &metrics, "raw-three-123\n", true);
-
-    try std.testing.expect(transcript_store.retainedStructuredBytes(&runtime) <= runtime.max_retained_transcript_bytes);
-    try std.testing.expect(runtime.entries.items.len < 3);
-    try std.testing.expect(std.mem.indexOf(u8, runtime.transcript.items, "raw-one") == null);
-    try std.testing.expect(std.mem.indexOf(u8, runtime.transcript.items, "raw-three") != null);
-}
-
-test "structured retention compacts a large pruning pass in entry order" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
-    defer sink.close(io_mod.getIo());
-
-    const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{
-        .stdout_file = sink,
-        .layout = .{ .rows = 24, .cols = 80, .content_bottom = 21, .divider_top_row = 22, .input_row = 23, .divider_bottom_row = 24, .hint_row = 22 },
-        .max_transcript_bytes = 4096,
-        .max_retained_transcript_bytes = std.math.maxInt(usize),
-    };
-    defer runtime.deinit(alloc);
-
-    for (0..2048) |index| {
-        const line = try std.fmt.allocPrint(alloc, "retained-entry-{d:0>4}\n", .{index});
-        _ = runtime.appendRawBytesEntryClassified(alloc, line, .unknown_raw) catch |err| {
-            alloc.free(line);
-            return err;
-        };
-    }
-
-    runtime.max_retained_transcript_bytes = 1024;
-    try runtime.enforceStructuredRetention(alloc, null);
-
-    try std.testing.expect(transcript_store.retainedStructuredBytes(&runtime) <= 1024);
-    try std.testing.expect(runtime.entries.items.len < 2048);
-    try std.testing.expect(runtime.entries.items.len > 0);
-    for (runtime.entries.items[1..], runtime.entries.items[0 .. runtime.entries.items.len - 1]) |entry, previous| {
-        try std.testing.expect(previous.id() < entry.id());
-    }
-    try std.testing.expect(std.mem.indexOf(u8, runtime.transcript.items, "retained-entry-0000") == null);
-    try std.testing.expect(std.mem.indexOf(u8, runtime.transcript.items, "retained-entry-2047") != null);
-}
-
-test "assistant streaming retention trims active segment text" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
-    defer sink.close(io_mod.getIo());
-
-    const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{
-        .stdout_file = sink,
-        .layout = .{ .rows = 24, .cols = 80, .content_bottom = 21, .divider_top_row = 22, .input_row = 23, .divider_bottom_row = 24, .hint_row = 22 },
-        .max_transcript_bytes = 128,
-        .max_retained_transcript_bytes = 32,
-    };
-    defer runtime.deinit(alloc);
-
-    var metrics = Metrics{};
-    try runtime.initViewport(&metrics, 1);
-    _ = try runtime.streamAssistantChunk(alloc, &metrics, "aaaaaaaaaaaaaaaa\n");
-    _ = try runtime.streamAssistantChunk(alloc, &metrics, "bbbbbbbbbbbbbbbb\n");
-    _ = try runtime.streamAssistantChunk(alloc, &metrics, "cccccccccccccccc\n");
-
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-    try std.testing.expect(runtime.entries.items[0] == .assistant_turn);
-    const text = runtime.entries.items[0].assistant_turn.segments.text.items;
-    try std.testing.expect(text.len <= runtime.max_retained_transcript_bytes);
-    try std.testing.expect(std.mem.indexOf(u8, text, "cccccccc") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "aaaaaaaa") == null);
-    try std.testing.expect(transcript_store.retainedStructuredBytes(&runtime) <= runtime.max_retained_transcript_bytes);
+    try std.testing.expect(std.mem.find(u8, projection.bytes.items, "│ … 21 lines more (ctrl+o to view)") != null);
 }
 
 test "hidden command output becomes count-only at the hard cap" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
-    const alloc = std.testing.allocator;
+    const alloc = testing_allocator.no_resize;
     var runtime = TranscriptRuntime{
         .stdout_file = sink,
         .layout = .{ .rows = 24, .cols = 80, .content_bottom = 21, .divider_top_row = 22, .input_row = 23, .divider_bottom_row = 24, .hint_row = 22 },
-        .max_transcript_bytes = 512,
+        .notebook = .{ .max_transcript_bytes = 512 },
     };
     defer runtime.deinit(alloc);
 
@@ -9648,13 +9466,13 @@ test "hidden command output becomes count-only at the hard cap" {
         try runtime.writeCommandOutputChunk(alloc, &metrics, styles, stream, line, true);
     }
 
-    runtime.max_retained_transcript_bytes = transcript_store.retainedStructuredBytes(&runtime);
+    runtime.notebook.command_output_block_cap = command_output_runtime.commandOutputBlockRetainedBytes(runtime.notebook.command_output_blocks.items[0]);
     try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, "line-06\n", true);
 
-    try std.testing.expectEqual(@as(usize, 6), runtime.command_output_blocks.items[0].lines.items.len);
-    try std.testing.expectEqualStrings("line-00", runtime.command_output_blocks.items[0].lines.items[0].text);
-    try std.testing.expect(std.mem.find(u8, runtime.command_output_blocks.items[0].lines.items[5].text, "line-06") == null);
-    try std.testing.expect(transcript_store.retainedStructuredBytes(&runtime) <= runtime.max_retained_transcript_bytes);
+    try std.testing.expectEqual(@as(usize, 6), runtime.notebook.command_output_blocks.items[0].lines.items.len);
+    try std.testing.expectEqualStrings("line-00", runtime.notebook.command_output_blocks.items[0].lines.items[0].text);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.command_output_blocks.items[0].lines.items[5].text, "line-06") == null);
+    try std.testing.expect(command_output_runtime.commandOutputBlockRetainedBytes(runtime.notebook.command_output_blocks.items[0]) <= runtime.notebook.command_output_block_cap);
 
     var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
     try runtime.writeCommandOutputChunk(
@@ -9668,11 +9486,10 @@ test "hidden command output becomes count-only at the hard cap" {
     try std.testing.expectEqual(@as(usize, 0), failing.allocations);
 
     try runtime.flushCommandOutputSummary(alloc, &metrics, styles, true);
-    const block = runtime.command_output_blocks.items[0];
+    const block = runtime.notebook.command_output_blocks.items[0];
     try std.testing.expectEqual(@as(usize, 8), block.total_lines);
-    const expected_summary = try std.fmt.allocPrint(
-        alloc,
-        "│ … {d} lines more (ctrl o to view)",
+    const expected_summary = try alloc.print(
+        "│ … {d} lines more (ctrl+o to view)",
         .{block.total_lines - @min(@as(usize, 5), block.lines.items.len)},
     );
     defer alloc.free(expected_summary);
@@ -9689,18 +9506,18 @@ test "hidden command output becomes count-only at the hard cap" {
     try std.testing.expectEqual(retained_text_bytes, block.retained_text_bytes);
 
     _ = try runtime.streamAssistantChunk(alloc, &metrics, "assistant after cap");
-    try std.testing.expect(std.mem.find(u8, runtime.transcript.items, "assistant after cap") != null);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "assistant after cap") != null);
 }
 
 test "command output becomes count-only at the hard cap" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
-    const alloc = std.testing.allocator;
+    const alloc = testing_allocator.no_resize;
     var runtime = TranscriptRuntime{
         .stdout_file = sink,
         .layout = .{ .rows = 24, .cols = 80, .content_bottom = 21, .divider_top_row = 22, .input_row = 23, .divider_bottom_row = 24, .hint_row = 22 },
-        .max_transcript_bytes = 512,
+        .notebook = .{ .max_transcript_bytes = 512 },
     };
     defer runtime.deinit(alloc);
 
@@ -9709,7 +9526,7 @@ test "command output becomes count-only at the hard cap" {
     try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, "line-00\n", true);
     try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stderr, "line-01\n", true);
 
-    runtime.max_retained_transcript_bytes = transcript_store.retainedStructuredBytes(&runtime);
+    runtime.notebook.command_output_block_cap = command_output_runtime.commandOutputBlockRetainedBytes(runtime.notebook.command_output_blocks.items[0]);
     try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, "line-02\n", true);
 
     var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
@@ -9723,22 +9540,21 @@ test "command output becomes count-only at the hard cap" {
     );
 
     try std.testing.expectEqual(@as(usize, 0), failing.allocations);
-    const block = runtime.command_output_blocks.items[0];
+    const block = runtime.notebook.command_output_blocks.items[0];
     try std.testing.expectEqual(@as(usize, 4), block.total_lines);
     try std.testing.expect(block.lines.items.len < block.total_lines);
-    try std.testing.expect(transcript_store.retainedStructuredBytes(&runtime) <= runtime.max_retained_transcript_bytes);
+    try std.testing.expect(command_output_runtime.commandOutputBlockRetainedBytes(block) <= runtime.notebook.command_output_block_cap);
 }
 
 test "blank hidden command output becomes count-only at the hard cap" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
-    const alloc = std.testing.allocator;
+    const alloc = testing_allocator.no_resize;
     var runtime = TranscriptRuntime{
         .stdout_file = sink,
         .layout = .{ .rows = 24, .cols = 80, .content_bottom = 21, .divider_top_row = 22, .input_row = 23, .divider_bottom_row = 24, .hint_row = 22 },
-        .max_transcript_bytes = 256,
-        .max_retained_transcript_bytes = 64,
+        .notebook = .{ .max_transcript_bytes = 256, .command_output_block_cap = 64 },
     };
     defer runtime.deinit(alloc);
 
@@ -9748,11 +9564,11 @@ test "blank hidden command output becomes count-only at the hard cap" {
         try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, "\n", true);
     }
 
-    const block = &runtime.command_output_blocks.items[0];
+    const block = &runtime.notebook.command_output_blocks.items[0];
     try std.testing.expect(block.lines.items.len < block.total_lines);
     try std.testing.expectEqual(@as(usize, 8), block.total_lines);
     try std.testing.expectEqual(@as(usize, 0), block.retained_text_bytes);
-    try std.testing.expect(transcript_store.retainedStructuredBytes(&runtime) <= runtime.max_retained_transcript_bytes);
+    try std.testing.expect(command_output_runtime.commandOutputBlockRetainedBytes(block.*) <= runtime.notebook.command_output_block_cap);
 
     var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
     try runtime.writeCommandOutputChunk(
@@ -9767,117 +9583,15 @@ test "blank hidden command output becomes count-only at the hard cap" {
     try std.testing.expectEqual(@as(usize, 9), block.total_lines);
 }
 
-test "command output lines count toward structured retention" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+test "clearTranscript frees entries and command output blocks" {
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     const alloc = std.testing.allocator;
     var runtime = TranscriptRuntime{
         .stdout_file = sink,
         .layout = .{ .rows = 24, .cols = 80, .content_bottom = 21, .divider_top_row = 22, .input_row = 23, .divider_bottom_row = 24, .hint_row = 22 },
-        .max_transcript_bytes = 256,
-        .max_retained_transcript_bytes = 512,
-    };
-    defer runtime.deinit(alloc);
-
-    var metrics = Metrics{};
-    const styles: Styles = .{
-        .system_notice_label_style = "",
-        .system_notice_text_style = "",
-        .reset_style = "",
-        .dim_style = "",
-        .red_style = "",
-    };
-
-    var i: usize = 0;
-    while (i < 6) : (i += 1) {
-        try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, "hidden-command-line\n", true);
-    }
-    try runtime.flushCommandOutputSummary(alloc, &metrics, styles, true);
-
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items.len);
-    try std.testing.expect(runtime.command_output_blocks.items[0].entry_id != null);
-    try std.testing.expect(runtime.command_output_blocks.items[0].lines.items.len < 6);
-    try std.testing.expectEqual(@as(usize, 6), runtime.command_output_blocks.items[0].total_lines);
-    var retained_text_bytes: usize = 0;
-    for (runtime.command_output_blocks.items[0].lines.items) |line| retained_text_bytes += line.text.len;
-    try std.testing.expectEqual(retained_text_bytes, runtime.command_output_blocks.items[0].retained_text_bytes);
-    try std.testing.expect(transcript_store.retainedStructuredBytes(&runtime) <= runtime.max_retained_transcript_bytes);
-}
-
-test "structured retention prunes old command output block state" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
-    defer sink.close(io_mod.getIo());
-
-    const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{
-        .stdout_file = sink,
-        .layout = .{ .rows = 24, .cols = 80, .content_bottom = 21, .divider_top_row = 22, .input_row = 23, .divider_bottom_row = 24, .hint_row = 22 },
-        .max_transcript_bytes = 256,
-        .max_retained_transcript_bytes = 260,
-    };
-    defer runtime.deinit(alloc);
-
-    var metrics = Metrics{};
-    const styles = commandOutputTestStyles();
-
-    try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, "old-command-output-line-that-should-prune\n", true);
-    try runtime.flushCommandOutputSummary(alloc, &metrics, styles, true);
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items.len);
-
-    try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, "new-command-output-line-that-should-remain\n", true);
-    try runtime.flushCommandOutputSummary(alloc, &metrics, styles, true);
-
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items.len);
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items[0].lines.items.len);
-    try std.testing.expect(std.mem.find(u8, runtime.command_output_blocks.items[0].lines.items[0].text, "new-command-output") != null);
-    try std.testing.expect(std.mem.find(u8, runtime.transcript.items, "old-command-output") == null);
-    try std.testing.expect(transcript_store.retainedStructuredBytes(&runtime) <= runtime.max_retained_transcript_bytes);
-}
-
-test "resize preparation uses retained entries after pruning without rewriting cache" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
-    defer sink.close(io_mod.getIo());
-
-    const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{
-        .stdout_file = sink,
-        .layout = .{ .rows = 24, .cols = 80, .content_bottom = 21, .divider_top_row = 22, .input_row = 23, .divider_bottom_row = 24, .hint_row = 22 },
-        .max_transcript_bytes = 128,
-        .max_retained_transcript_bytes = 40,
-    };
-    defer runtime.deinit(alloc);
-    try runtime.enableShadowVt(alloc);
-
-    var metrics = Metrics{};
-    try runtime.initViewport(&metrics, 1);
-    try runtime.writeTranscript(alloc, &metrics, "old-entry-that-will-prune\n", true);
-    try runtime.writeTranscript(alloc, &metrics, "latest-entry-stays\n", true);
-
-    const cache_before = try alloc.dupe(u8, runtime.transcript.items);
-    defer alloc.free(cache_before);
-    const rendered_cols_before = runtime.last_rendered_cols;
-
-    runtime.layout.cols = 20;
-    var prepared = try runtime.prepareTranscriptSurfacePaint(alloc, &metrics, 0);
-    defer prepared.deinit(alloc);
-
-    try std.testing.expectEqual(rendered_cols_before, runtime.last_rendered_cols);
-    try std.testing.expectEqualStrings(cache_before, runtime.transcript.items);
-    try std.testing.expect(std.mem.indexOf(u8, prepared.bytes, "latest-entry-stays") != null);
-    try std.testing.expect(std.mem.indexOf(u8, prepared.bytes, "old-entry") == null);
-}
-
-test "clearTranscript after retention pruning frees retained entries and command output blocks" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
-    defer sink.close(io_mod.getIo());
-
-    const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{
-        .stdout_file = sink,
-        .layout = .{ .rows = 24, .cols = 80, .content_bottom = 21, .divider_top_row = 22, .input_row = 23, .divider_bottom_row = 24, .hint_row = 22 },
-        .max_transcript_bytes = 128,
-        .max_retained_transcript_bytes = 64,
+        .notebook = .{ .max_transcript_bytes = 128 },
     };
     defer runtime.deinit(alloc);
 
@@ -9894,13 +9608,14 @@ test "clearTranscript after retention pruning frees retained entries and command
     try runtime.writeTranscript(alloc, &metrics, "second-entry-to-keep\n", true);
     try runtime.writeCommandOutputChunk(alloc, &metrics, styles, .stdout, "hidden-command-line\n", true);
     try runtime.flushCommandOutputSummary(alloc, &metrics, styles, true);
-    try std.testing.expect(transcript_store.retainedStructuredBytes(&runtime) <= runtime.max_retained_transcript_bytes);
 
+    runtime.unpainted_resume_hold = true;
     runtime.clearTranscript(alloc);
 
-    try std.testing.expectEqual(@as(usize, 0), runtime.entries.items.len);
-    try std.testing.expectEqual(@as(usize, 0), runtime.folded_command_blocks.items.len);
-    try std.testing.expectEqual(@as(usize, 0), runtime.command_output_blocks.items.len);
+    try std.testing.expect(!runtime.unpainted_resume_hold);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.folded_command_blocks.items.len);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.command_output_blocks.items.len);
     try std.testing.expectEqual(@as(usize, 0), transcript_store.retainedStructuredBytes(&runtime));
 
     const after = try alloc.dupe(u8, "after-clear\n");
@@ -9922,7 +9637,7 @@ test "recomputeCursorFromTranscript respects resized width" {
     };
     defer runtime.deinit(std.testing.allocator);
 
-    try runtime.transcript.appendSlice(std.testing.allocator, "hello world\nabc");
+    try runtime.notebook.transcript.appendSlice(std.testing.allocator, "hello world\nabc");
     runtime.cursor_row = 99;
     runtime.cursor_col = 99;
 
@@ -9947,7 +9662,7 @@ test "recomputeCursorFromTranscript skips ANSI in styled rows" {
     defer runtime.deinit(std.testing.allocator);
 
     const bar_row = "\x1b[48;5;235m\x1b[39m❯ hello\x1b[0m";
-    try runtime.transcript.appendSlice(std.testing.allocator, bar_row);
+    try runtime.notebook.transcript.appendSlice(std.testing.allocator, bar_row);
 
     runtime.cursor_row = 99;
     runtime.cursor_col = 99;
@@ -9957,7 +9672,7 @@ test "recomputeCursorFromTranscript skips ANSI in styled rows" {
 }
 
 test "replaceTrailingTranscriptLine updates latest replaceable line" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     var runtime = TranscriptRuntime{
@@ -9978,11 +9693,11 @@ test "replaceTrailingTranscriptLine updates latest replaceable line" {
     try runtime.writeTranscript(std.testing.allocator, &metrics, "started\n", true);
     _ = try runtime.appendReplaceableTranscriptLine(std.testing.allocator, &metrics, "progress one\n");
     try std.testing.expect(try runtime.replaceTrailingTranscriptLine(std.testing.allocator, &metrics, "progress two\n"));
-    try std.testing.expectEqualStrings("started\nprogress two\n", runtime.transcript.items);
+    try std.testing.expectEqualStrings("started\nprogress two\n", runtime.notebook.transcript.items);
 }
 
 test "replaceable line with ansi wrapper does not accumulate historical entries" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     var runtime = TranscriptRuntime{
@@ -10003,11 +9718,11 @@ test "replaceable line with ansi wrapper does not accumulate historical entries"
     try runtime.writeTranscript(std.testing.allocator, &metrics, "start\n", true);
     _ = try runtime.appendReplaceableTranscriptLine(std.testing.allocator, &metrics, "\x1b[38;5;245mline one\n\x1b[0m");
     try std.testing.expect(try runtime.replaceTrailingTranscriptLine(std.testing.allocator, &metrics, "\x1b[38;5;245mline two\n\x1b[0m"));
-    try std.testing.expectEqualStrings("start\n\x1b[38;5;245mline two\n\x1b[0m", runtime.transcript.items);
+    try std.testing.expectEqualStrings("start\n\x1b[38;5;245mline two\n\x1b[0m", runtime.notebook.transcript.items);
 }
 
 test "updateExtraInputRows shrink preserves pre-fx scrollback" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     var runtime = TranscriptRuntime{
@@ -10081,7 +9796,7 @@ test "updateExtraInputRows after committed frame only records invalidation" {
 }
 
 test "resize reservation never moves viewport above launch-owned row" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     var runtime = TranscriptRuntime{
@@ -10118,7 +9833,7 @@ test "resize reservation never moves viewport above launch-owned row" {
 }
 
 test "clearTranscript preserves launch-owned row" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     var runtime = TranscriptRuntime{
@@ -10147,7 +9862,7 @@ test "clearTranscript preserves launch-owned row" {
 }
 
 test "writeTranscript overflow defers terminal scroll to frame selection delta" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     var runtime = TranscriptRuntime{
@@ -10187,9 +9902,9 @@ test "appendRawBytesEntry stamps monotonic ids from 1" {
 
     try std.testing.expectEqual(@as(u32, 1), id_a);
     try std.testing.expectEqual(@as(u32, 2), id_b);
-    try std.testing.expectEqual(@as(usize, 2), runtime.entries.items.len);
-    try std.testing.expectEqual(@as(u32, 1), runtime.entries.items[0].id());
-    try std.testing.expectEqualStrings("first", runtime.entries.items[0].raw_bytes.bytes);
+    try std.testing.expectEqual(@as(usize, 2), runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(@as(u32, 1), runtime.notebook.entries.items[0].id());
+    try std.testing.expectEqualStrings("first", runtime.notebook.entries.items[0].raw_bytes.bytes);
 }
 
 test "append helpers cover all three variants with unique ids" {
@@ -10210,7 +9925,7 @@ test "append helpers cover all three variants with unique ids" {
     try std.testing.expectEqual(@as(u32, 1), raw_id);
     try std.testing.expectEqual(@as(u32, 2), user_id);
     try std.testing.expectEqual(@as(u32, 3), assistant_id);
-    try std.testing.expectEqualStrings("streaming", runtime.entries.items[2].assistant_turn.segments.text.items);
+    try std.testing.expectEqualStrings("streaming", runtime.notebook.entries.items[2].assistant_turn.segments.text.items);
 }
 
 test "appendRawTranscriptEntryClassified stores raw entry class" {
@@ -10220,10 +9935,10 @@ test "appendRawTranscriptEntryClassified stores raw entry class" {
 
     const entry_id = try runtime.appendRawTranscriptEntryClassified(alloc, "running tests\n", .tool_status);
 
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-    try std.testing.expect(runtime.entries.items[0] == .raw_bytes);
-    try std.testing.expectEqual(entry_id, runtime.entries.items[0].raw_bytes.id);
-    try std.testing.expectEqual(RawEntryClass.tool_status, runtime.entries.items[0].raw_bytes.class);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+    try std.testing.expect(runtime.notebook.entries.items[0] == .raw_bytes);
+    try std.testing.expectEqual(entry_id, runtime.notebook.entries.items[0].raw_bytes.id);
+    try std.testing.expectEqual(RawEntryClass.tool_status, runtime.notebook.entries.items[0].raw_bytes.class);
     try std.testing.expectEqual(RawEntryClass.tool_status, runtime.rawEntryClass(entry_id).?);
 }
 
@@ -10246,7 +9961,7 @@ test "updateRawBytesEntry preserves raw entry class" {
     try std.testing.expect(try runtime.updateRawBytesEntry(alloc, entry_id, "done\n"));
 
     try std.testing.expectEqual(RawEntryClass.tool_status, runtime.rawEntryClass(entry_id).?);
-    try std.testing.expectEqualStrings("done\n", runtime.entries.items[0].raw_bytes.bytes);
+    try std.testing.expectEqualStrings("done\n", runtime.notebook.entries.items[0].raw_bytes.bytes);
 }
 
 test "setRawEntryClass updates only matching raw entry" {
@@ -10263,7 +9978,7 @@ test "setRawEntryClass updates only matching raw entry" {
 }
 
 test "streamAssistantChunk opens a new assistant_turn when there is no trailing one" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
     const alloc = std.testing.allocator;
 
@@ -10275,15 +9990,15 @@ test "streamAssistantChunk opens a new assistant_turn when there is no trailing 
 
     const id = try runtime.streamAssistantChunk(alloc, &metrics, "first chunk");
 
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-    try std.testing.expect(runtime.entries.items[0] == .assistant_turn);
-    try std.testing.expectEqual(id, runtime.entries.items[0].id());
-    try std.testing.expectEqualStrings("first chunk", runtime.entries.items[0].assistant_turn.segments.text.items);
-    try std.testing.expect(std.mem.indexOf(u8, runtime.transcript.items, "first chunk") != null);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+    try std.testing.expect(runtime.notebook.entries.items[0] == .assistant_turn);
+    try std.testing.expectEqual(id, runtime.notebook.entries.items[0].id());
+    try std.testing.expectEqualStrings("first chunk", runtime.notebook.entries.items[0].assistant_turn.segments.text.items);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "first chunk") != null);
 }
 
 test "streamAssistantChunk extends the trailing assistant_turn on subsequent chunks" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
     const alloc = std.testing.allocator;
 
@@ -10297,90 +10012,9 @@ test "streamAssistantChunk extends the trailing assistant_turn on subsequent chu
     const id_b = try runtime.streamAssistantChunk(alloc, &metrics, "beta");
 
     try std.testing.expectEqual(id_a, id_b);
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-    try std.testing.expect(runtime.entries.items[0] == .assistant_turn);
-    try std.testing.expectEqualStrings("alpha beta", runtime.entries.items[0].assistant_turn.segments.text.items);
-}
-
-test "recorded assistant stream slow path preserves a canonical anchor when retention rewrites its source" {
-    const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{
-        .layout = transcriptTestLayout(48, 12, 8),
-        .owned_top_row = 1,
-        .max_transcript_bytes = 64,
-    };
-    defer runtime.deinit(alloc);
-    try runtime.enableShadowVt(alloc);
-
-    const old_prefix = "old retained prefix\n";
-    _ = try runtime.appendRawTranscriptEntryClassified(
-        alloc,
-        old_prefix,
-        .subagent_status,
-    );
-    const long_prompt = try makeLongPastePrompt(alloc, 40);
-    defer alloc.free(long_prompt);
-    var metrics: Metrics = .{};
-    const user_id = try runtime.writeUserPromptCard(
-        alloc,
-        &metrics,
-        .{ .text = long_prompt, .images = &.{} },
-        false,
-        &.{},
-    );
-
-    var committed_source = try runtime.prepareTranscriptSource(alloc, null);
-    defer committed_source.deinit(alloc);
-    try std.testing.expect(committed_source.recorded_entries_authoritative);
-    try std.testing.expect(committed_source.bytes.len > runtime.transcript.items.len);
-    var committed_prepared = try runtime.prepareTranscriptSurfacePaintForArea(
-        alloc,
-        &metrics,
-        .{ .top = runtime.owned_top_row, .bottom = runtime.layout.content_bottom },
-    );
-    defer committed_prepared.deinit(alloc);
-    try installStableAnchorForTest(
-        &runtime,
-        alloc,
-        committed_source.bytes,
-        committed_prepared.selection,
-        preparedVisualOffsetForTest(&committed_prepared),
-        committed_prepared.cursor.cursor_row,
-        committed_prepared.cursor.cursor_col,
-        1,
-    );
-    const committed_history_visual_offset = try stableHistoryVisualOffsetForTest(&runtime);
-
-    const chunk = "trimmed assistant tail";
-    runtime.max_retained_transcript_bytes =
-        transcript_store.retainedStructuredBytes(&runtime) + chunk.len - old_prefix.len;
-    const assistant_id = try runtime.streamAssistantChunk(alloc, &metrics, chunk);
-
-    try expectStableNormalBufferRecoveryForTest(
-        &runtime,
-        committed_history_visual_offset,
-    );
-    try std.testing.expect(
-        transcript_store.retainedStructuredBytes(&runtime) <=
-            runtime.max_retained_transcript_bytes,
-    );
-    try std.testing.expect(runtime.lookupAssistantSegments(assistant_id) != null);
-    var appended_source = try runtime.prepareTranscriptSource(alloc, null);
-    defer appended_source.deinit(alloc);
-    try std.testing.expect(!std.mem.startsWith(
-        u8,
-        appended_source.bytes,
-        committed_source.bytes,
-    ));
-    try std.testing.expectEqual(
-        @as(usize, 0),
-        std.mem.count(u8, appended_source.bytes, old_prefix),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        std.mem.count(u8, appended_source.bytes, "LONG_PASTE_LAST_MARKER"),
-    );
-    try std.testing.expect(runtime.entries.items[0].id() == user_id);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+    try std.testing.expect(runtime.notebook.entries.items[0] == .assistant_turn);
+    try std.testing.expectEqualStrings("alpha beta", runtime.notebook.entries.items[0].assistant_turn.segments.text.items);
 }
 
 const AssistantStreamFastPathCase = enum {
@@ -10397,7 +10031,7 @@ fn checkOrdinaryAssistantStreamAllocationFailures(
     test_case: AssistantStreamFastPathCase,
     witness: *AssistantStreamFastPathFailureWitness,
 ) !void {
-    const continuation = [_]u8{'b'} ** 4096;
+    const continuation: [4096]u8 = @splat('b');
     const chunk: []const u8 = switch (test_case) {
         .opening => "first chunk",
         .continuation => &continuation,
@@ -10414,7 +10048,7 @@ fn checkOrdinaryAssistantStreamAllocationFailures(
     runtime.render_requests.clearReason(.transcript);
     runtime.transcript_band_dirty = false;
 
-    const transcript_before = try std.testing.allocator.dupe(u8, runtime.transcript.items);
+    const transcript_before = try std.testing.allocator.dupe(u8, runtime.notebook.transcript.items);
     defer std.testing.allocator.free(transcript_before);
     const assistant_before = if (existing_entry_id) |entry_id|
         try std.testing.allocator.dupe(
@@ -10424,20 +10058,16 @@ fn checkOrdinaryAssistantStreamAllocationFailures(
     else
         null;
     defer if (assistant_before) |text| std.testing.allocator.free(text);
-    const entry_count_before = runtime.entries.items.len;
-    const next_entry_id_before = runtime.next_entry_id;
+    const entry_count_before = runtime.notebook.entries.items.len;
+    const next_entry_id_before = runtime.notebook.next_entry_id;
     const cursor_row_before = runtime.cursor_row;
     const cursor_col_before = runtime.cursor_col;
     const retained_before = transcript_store.retainedStructuredBytes(&runtime);
-    const cache_origin_before = runtime.transcript_cache_origin_untrimmed;
+    const cache_origin_before = runtime.notebook.transcript_cache_origin_untrimmed;
     const repaint_count_before = runtime.render_requests.pendingReasonCount();
 
-    try std.testing.expect(retained_before <= runtime.max_retained_transcript_bytes);
     try std.testing.expect(
-        chunk.len <= runtime.max_retained_transcript_bytes - retained_before,
-    );
-    try std.testing.expect(
-        chunk.len > runtime.transcript.capacity - runtime.transcript.items.len,
+        chunk.len > runtime.notebook.transcript.capacity - runtime.notebook.transcript.items.len,
     );
     if (existing_entry_id) |entry_id| {
         const segments = runtime.lookupAssistantSegments(entry_id).?;
@@ -10445,24 +10075,24 @@ fn checkOrdinaryAssistantStreamAllocationFailures(
             chunk.len > segments.text.capacity - segments.text.items.len,
         );
     } else {
-        try std.testing.expectEqual(@as(usize, 0), runtime.entries.capacity);
+        try std.testing.expectEqual(@as(usize, 0), runtime.notebook.entries.capacity);
     }
 
     const entry_id = runtime.streamAssistantChunk(alloc, &metrics, chunk) catch |err| {
         witness.target_failures += 1;
-        try std.testing.expectEqualStrings(transcript_before, runtime.transcript.items);
+        try std.testing.expectEqualStrings(transcript_before, runtime.notebook.transcript.items);
         if (existing_entry_id) |prior_entry_id| {
             try std.testing.expectEqualStrings(
                 assistant_before.?,
                 runtime.lookupAssistantSegments(prior_entry_id).?.text.items,
             );
         }
-        try std.testing.expectEqual(entry_count_before, runtime.entries.items.len);
-        try std.testing.expectEqual(next_entry_id_before, runtime.next_entry_id);
+        try std.testing.expectEqual(entry_count_before, runtime.notebook.entries.items.len);
+        try std.testing.expectEqual(next_entry_id_before, runtime.notebook.next_entry_id);
         try std.testing.expectEqual(cursor_row_before, runtime.cursor_row);
         try std.testing.expectEqual(cursor_col_before, runtime.cursor_col);
         try std.testing.expectEqual(retained_before, transcript_store.retainedStructuredBytes(&runtime));
-        try std.testing.expectEqual(cache_origin_before, runtime.transcript_cache_origin_untrimmed);
+        try std.testing.expectEqual(cache_origin_before, runtime.notebook.transcript_cache_origin_untrimmed);
         try std.testing.expectEqual(repaint_count_before, runtime.render_requests.pendingReasonCount());
         try std.testing.expect(!runtime.render_requests.hasReason(.transcript));
         try std.testing.expect(!runtime.transcript_band_dirty);
@@ -10477,17 +10107,17 @@ fn checkOrdinaryAssistantStreamAllocationFailures(
     try std.testing.expectEqual(expected_entry_id, entry_id);
     try std.testing.expectEqual(
         next_entry_id_before +% @intFromBool(opened_new_turn),
-        runtime.next_entry_id,
+        runtime.notebook.next_entry_id,
     );
     try std.testing.expectEqual(
         entry_count_before + @intFromBool(opened_new_turn),
-        runtime.entries.items.len,
+        runtime.notebook.entries.items.len,
     );
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-    try std.testing.expect(runtime.entries.items[0] == .assistant_turn);
-    try std.testing.expectEqual(entry_id, runtime.entries.items[0].id());
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+    try std.testing.expect(runtime.notebook.entries.items[0] == .assistant_turn);
+    try std.testing.expectEqual(entry_id, runtime.notebook.entries.items[0].id());
 
-    const assistant_text = runtime.entries.items[0].assistant_turn.segments.text.items;
+    const assistant_text = runtime.notebook.entries.items[0].assistant_turn.segments.text.items;
     switch (test_case) {
         .opening => try std.testing.expectEqualStrings(chunk, assistant_text),
         .continuation => {
@@ -10496,7 +10126,7 @@ fn checkOrdinaryAssistantStreamAllocationFailures(
             try std.testing.expectEqualStrings(chunk, assistant_text[1..]);
         },
     }
-    try std.testing.expectEqualStrings(assistant_text, runtime.transcript.items);
+    try std.testing.expectEqualStrings(assistant_text, runtime.notebook.transcript.items);
     try std.testing.expectEqual(
         assistant_text.len,
         transcript_store.retainedStructuredBytes(&runtime),
@@ -10506,192 +10136,13 @@ fn checkOrdinaryAssistantStreamAllocationFailures(
     try std.testing.expect(runtime.transcript_band_dirty);
 }
 
-test "ordinary assistant stream admission is atomic across allocation failures" {
-    var opening_witness = AssistantStreamFastPathFailureWitness{};
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkOrdinaryAssistantStreamAllocationFailures,
-        .{ .opening, &opening_witness },
-    );
-    try std.testing.expectEqual(@as(usize, 3), opening_witness.target_failures);
-
-    var continuation_witness = AssistantStreamFastPathFailureWitness{};
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkOrdinaryAssistantStreamAllocationFailures,
-        .{ .continuation, &continuation_witness },
-    );
-    try std.testing.expectEqual(@as(usize, 2), continuation_witness.target_failures);
-}
-
-fn checkOpeningAssistantStreamAllocationFailures(alloc: Allocator) !void {
-    var runtime = TranscriptRuntime{ .layout = transcriptTestLayout(24, 12, 8) };
-    defer runtime.deinit(alloc);
-    var metrics = Metrics{};
-
-    try runtime.writeTranscript(alloc, &metrics, "older transcript row\n", true);
-    const prompt = try alloc.dupe(u8, "prompt");
-    _ = try runtime.appendUserTurnOwned(alloc, .{ .text = prompt, .images = &.{} });
-    runtime.max_retained_transcript_bytes = "prompt".len + "first chunk".len;
-    runtime.render_requests.clearReason(.transcript);
-    runtime.transcript_band_dirty = false;
-
-    const transcript_before = try std.testing.allocator.dupe(u8, runtime.transcript.items);
-    defer std.testing.allocator.free(transcript_before);
-    const entry_count_before = runtime.entries.items.len;
-    const next_entry_id_before = runtime.next_entry_id;
-    const cursor_row_before = runtime.cursor_row;
-    const cursor_col_before = runtime.cursor_col;
-    const retained_before = transcript_store.retainedStructuredBytes(&runtime);
-    const cache_origin_before = runtime.transcript_cache_origin_untrimmed;
-    const repaint_count_before = runtime.render_requests.pendingReasonCount();
-
-    const entry_id = runtime.streamAssistantChunk(
-        alloc,
-        &metrics,
-        "first chunk",
-    ) catch |err| {
-        try std.testing.expectEqualStrings(transcript_before, runtime.transcript.items);
-        try std.testing.expectEqual(entry_count_before, runtime.entries.items.len);
-        try std.testing.expectEqual(next_entry_id_before, runtime.next_entry_id);
-        try std.testing.expectEqual(cursor_row_before, runtime.cursor_row);
-        try std.testing.expectEqual(cursor_col_before, runtime.cursor_col);
-        try std.testing.expectEqual(retained_before, transcript_store.retainedStructuredBytes(&runtime));
-        try std.testing.expectEqual(cache_origin_before, runtime.transcript_cache_origin_untrimmed);
-        try std.testing.expectEqual(repaint_count_before, runtime.render_requests.pendingReasonCount());
-        try std.testing.expect(!runtime.render_requests.hasReason(.transcript));
-        try std.testing.expect(!runtime.transcript_band_dirty);
-        return switch (err) {
-            error.WriteFailed => error.OutOfMemory,
-            else => err,
-        };
-    };
-
-    try std.testing.expectEqual(next_entry_id_before, entry_id);
-    try std.testing.expectEqual(next_entry_id_before +% 1, runtime.next_entry_id);
-    try std.testing.expectEqual(entry_count_before, runtime.entries.items.len);
-    try std.testing.expect(runtime.entries.items[0] == .user_turn);
-    try std.testing.expect(runtime.entries.items[1] == .assistant_turn);
-    try std.testing.expectEqual(entry_id, runtime.entries.items[1].id());
-    try std.testing.expectEqualStrings(
-        "first chunk",
-        runtime.entries.items[1].assistant_turn.segments.text.items,
-    );
-    try std.testing.expectEqual(
-        runtime.max_retained_transcript_bytes,
-        transcript_store.retainedStructuredBytes(&runtime),
-    );
-    const rendered = try renderEntriesToBytes(
-        std.testing.allocator,
-        runtime.entries.items,
-        runtime.layout.cols,
-    );
-    defer std.testing.allocator.free(rendered);
-    try std.testing.expectEqualStrings(rendered, runtime.transcript.items);
-    try std.testing.expectEqual(repaint_count_before + 1, runtime.render_requests.pendingReasonCount());
-    try std.testing.expect(runtime.render_requests.hasReason(.transcript));
-    try std.testing.expect(runtime.transcript_band_dirty);
-}
-
-test "opening a recorded assistant stream is atomic across allocation failures" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkOpeningAssistantStreamAllocationFailures,
-        .{},
-    );
-}
-
-fn checkExtendingAssistantStreamAllocationFailures(alloc: Allocator) !void {
-    var runtime = TranscriptRuntime{ .layout = transcriptTestLayout(24, 12, 8) };
-    defer runtime.deinit(alloc);
-    var metrics = Metrics{};
-
-    try runtime.writeTranscript(alloc, &metrics, "older transcript row\n", true);
-    const entry_id = try runtime.streamAssistantChunk(alloc, &metrics, "alpha ");
-    runtime.max_retained_transcript_bytes = "alpha beta".len;
-    runtime.render_requests.clearReason(.transcript);
-    runtime.transcript_band_dirty = false;
-
-    const transcript_before = try std.testing.allocator.dupe(u8, runtime.transcript.items);
-    defer std.testing.allocator.free(transcript_before);
-    const assistant_before = try std.testing.allocator.dupe(
-        u8,
-        runtime.lookupAssistantSegments(entry_id).?.text.items,
-    );
-    defer std.testing.allocator.free(assistant_before);
-    const entry_count_before = runtime.entries.items.len;
-    const next_entry_id_before = runtime.next_entry_id;
-    const cursor_row_before = runtime.cursor_row;
-    const cursor_col_before = runtime.cursor_col;
-    const retained_before = transcript_store.retainedStructuredBytes(&runtime);
-    const cache_origin_before = runtime.transcript_cache_origin_untrimmed;
-    const repaint_count_before = runtime.render_requests.pendingReasonCount();
-
-    const continued_id = runtime.streamAssistantChunk(
-        alloc,
-        &metrics,
-        "beta",
-    ) catch |err| {
-        try std.testing.expectEqualStrings(transcript_before, runtime.transcript.items);
-        try std.testing.expectEqualStrings(
-            assistant_before,
-            runtime.lookupAssistantSegments(entry_id).?.text.items,
-        );
-        try std.testing.expectEqual(entry_count_before, runtime.entries.items.len);
-        try std.testing.expectEqual(next_entry_id_before, runtime.next_entry_id);
-        try std.testing.expectEqual(cursor_row_before, runtime.cursor_row);
-        try std.testing.expectEqual(cursor_col_before, runtime.cursor_col);
-        try std.testing.expectEqual(retained_before, transcript_store.retainedStructuredBytes(&runtime));
-        try std.testing.expectEqual(cache_origin_before, runtime.transcript_cache_origin_untrimmed);
-        try std.testing.expectEqual(repaint_count_before, runtime.render_requests.pendingReasonCount());
-        try std.testing.expect(!runtime.render_requests.hasReason(.transcript));
-        try std.testing.expect(!runtime.transcript_band_dirty);
-        return switch (err) {
-            error.WriteFailed => error.OutOfMemory,
-            else => err,
-        };
-    };
-
-    try std.testing.expectEqual(entry_id, continued_id);
-    try std.testing.expectEqual(entry_count_before - 1, runtime.entries.items.len);
-    try std.testing.expectEqual(next_entry_id_before, runtime.next_entry_id);
-    try std.testing.expect(runtime.entries.items[0] == .assistant_turn);
-    try std.testing.expectEqual(entry_id, runtime.entries.items[0].id());
-    try std.testing.expectEqualStrings(
-        "alpha beta",
-        runtime.entries.items[0].assistant_turn.segments.text.items,
-    );
-    try std.testing.expectEqual(
-        runtime.max_retained_transcript_bytes,
-        transcript_store.retainedStructuredBytes(&runtime),
-    );
-    const rendered = try renderEntriesToBytes(
-        std.testing.allocator,
-        runtime.entries.items,
-        runtime.layout.cols,
-    );
-    defer std.testing.allocator.free(rendered);
-    try std.testing.expectEqualStrings(rendered, runtime.transcript.items);
-    try std.testing.expectEqual(repaint_count_before + 1, runtime.render_requests.pendingReasonCount());
-    try std.testing.expect(runtime.render_requests.hasReason(.transcript));
-    try std.testing.expect(runtime.transcript_band_dirty);
-}
-
-test "extending a recorded assistant stream is atomic across allocation failures" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkExtendingAssistantStreamAllocationFailures,
-        .{},
-    );
-}
-
 test "paced assistant continuations do not clone retained history per chunk" {
-    const backing = std.testing.allocator;
+    const backing = testing_allocator.no_resize;
     var counted = std.testing.FailingAllocator.init(backing, .{});
     const alloc = counted.allocator();
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(80, 24, 20),
-        .max_transcript_bytes = 4096,
+        .notebook = .{ .max_transcript_bytes = 4096 },
     };
     defer runtime.deinit(alloc);
     try runtime.initBacking(alloc);
@@ -10715,12 +10166,12 @@ test "paced assistant continuations do not clone retained history per chunk" {
     }
 
     try std.testing.expect(counted.allocations - allocations_before <= 8);
-    try std.testing.expectEqual(@as(usize, 49), runtime.entries.items.len);
+    try std.testing.expectEqual(@as(usize, 49), runtime.notebook.entries.items.len);
     try std.testing.expectEqual(@as(usize, 257), runtime.lookupAssistantSegments(entry_id).?.text.items.len);
 }
 
 test "streamAssistantChunk opens a new assistant_turn after a user_turn" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
     const alloc = std.testing.allocator;
 
@@ -10735,16 +10186,16 @@ test "streamAssistantChunk opens a new assistant_turn after a user_turn" {
     _ = try runtime.appendUserTurnOwned(alloc, .{ .text = user_text, .images = &.{} });
     const id_after = try runtime.streamAssistantChunk(alloc, &metrics, "assistant B");
 
-    try std.testing.expectEqual(@as(usize, 3), runtime.entries.items.len);
-    try std.testing.expect(runtime.entries.items[0] == .assistant_turn);
-    try std.testing.expect(runtime.entries.items[1] == .user_turn);
-    try std.testing.expect(runtime.entries.items[2] == .assistant_turn);
-    try std.testing.expectEqual(id_after, runtime.entries.items[2].id());
-    try std.testing.expectEqualStrings("assistant B", runtime.entries.items[2].assistant_turn.segments.text.items);
+    try std.testing.expectEqual(@as(usize, 3), runtime.notebook.entries.items.len);
+    try std.testing.expect(runtime.notebook.entries.items[0] == .assistant_turn);
+    try std.testing.expect(runtime.notebook.entries.items[1] == .user_turn);
+    try std.testing.expect(runtime.notebook.entries.items[2] == .assistant_turn);
+    try std.testing.expectEqual(id_after, runtime.notebook.entries.items[2].id());
+    try std.testing.expectEqualStrings("assistant B", runtime.notebook.entries.items[2].assistant_turn.segments.text.items);
 }
 
 test "appendUserTurnOwned frees text, images, and image slices when entries.append OOMs" {
-    const base = std.testing.allocator;
+    const base = testing_allocator.no_resize;
     // Fail after all transferred slices exist, when the entries list first grows.
     var failing = std.testing.FailingAllocator.init(base, .{ .fail_index = 4 });
     const alloc = failing.allocator();
@@ -10764,7 +10215,7 @@ test "appendUserTurnOwned frees text, images, and image slices when entries.appe
         runtime.appendUserTurnOwned(alloc, .{ .text = text, .images = images }),
     );
 
-    try std.testing.expectEqual(@as(usize, 0), runtime.entries.items.len);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.entries.items.len);
     try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
 }
 
@@ -10788,15 +10239,15 @@ test "appendUserTurnOwnedWithSkillTokens stores selected skill metadata for refl
     _ = try runtime.appendUserTurnOwnedWithSkillTokens(alloc, .{ .text = prompt, .images = &.{} }, &tokens);
     handed_off = true;
 
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items[0].user_turn.skill_tokens.len);
-    try std.testing.expectEqualStrings("review", runtime.entries.items[0].user_turn.skill_tokens[0].name);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items[0].user_turn.skill_tokens.len);
+    try std.testing.expectEqualStrings("review", runtime.notebook.entries.items[0].user_turn.skill_tokens[0].name);
     try std.testing.expectEqual(
         @as(usize, prompt_text.len + "review".len + "/tmp/review".len),
         transcript_store.retainedStructuredBytes(&runtime),
     );
 
-    const rendered = try renderEntriesToBytes(alloc, runtime.entries.items, 80);
+    const rendered = try renderEntriesToBytes(alloc, runtime.notebook.entries.items, 80);
     defer alloc.free(rendered);
     try std.testing.expect(std.mem.find(u8, rendered, "$review then ") != null);
     try std.testing.expect(std.mem.find(u8, rendered, "\x1b[38;5;252mreview") != null);
@@ -10830,11 +10281,11 @@ fn setup_user_prompt_card_admission_runtime(
         .text_with_separator => 5,
         .image_with_skill_token => 1,
     };
-    runtime.replaceable_last_line = true;
-    runtime.replaceable_start = 1;
+    runtime.notebook.replaceable_last_line = true;
+    runtime.notebook.replaceable_start = 1;
     runtime.replaceable_row = 2;
-    runtime.transcript_cache_origin_untrimmed = true;
-    runtime.full_transcript.depth = .review;
+    runtime.notebook.transcript_cache_origin_untrimmed = true;
+    runtime.full_transcript.depth = .full;
     runtime.full_transcript.scroll_rows = 3;
     runtime.full_transcript.follow_tail = false;
     runtime.full_transcript.anchor_entry_id = seed_id;
@@ -10891,14 +10342,12 @@ fn check_user_prompt_card_admission_success(
     );
     defer alloc.free(card);
     const separator = if (input.has_prior_turns) "" else "\n";
-    const expected_transcript = try std.fmt.allocPrint(
-        alloc,
+    const expected_transcript = try alloc.print(
         "seed{s}{s}",
         .{ separator, card },
     );
     defer alloc.free(expected_transcript);
-    const expected_reconstructed = try std.fmt.allocPrint(
-        alloc,
+    const expected_reconstructed = try alloc.print(
         "seed\n\n{s}",
         .{card},
     );
@@ -10915,12 +10364,12 @@ fn check_user_prompt_card_admission_success(
 
     const expected_id = seed_id + @as(u32, if (input.has_prior_turns) 1 else 2);
     try std.testing.expectEqual(expected_id, actual_id);
-    try std.testing.expectEqualStrings(expected_transcript, actual.transcript.items);
+    try std.testing.expectEqualStrings(expected_transcript, actual.notebook.transcript.items);
     try std.testing.expectEqual(
         @as(usize, if (input.has_prior_turns) 2 else 3),
-        actual.entries.items.len,
+        actual.notebook.entries.items.len,
     );
-    try std.testing.expectEqual(expected_id +% 1, actual.next_entry_id);
+    try std.testing.expectEqual(expected_id +% 1, actual.notebook.next_entry_id);
     var expected_cursor = TranscriptRuntime{
         .layout = layout,
         .cursor_row = 2,
@@ -10932,10 +10381,10 @@ fn check_user_prompt_card_admission_success(
     _ = expected_cursor.advanceCursor(expected_transcript["seed".len..]);
     try std.testing.expectEqual(expected_cursor.cursor_row, actual.cursor_row);
     try std.testing.expectEqual(expected_cursor.cursor_col, actual.cursor_col);
-    try std.testing.expect(!actual.replaceable_last_line);
-    try std.testing.expectEqual(@as(usize, 0), actual.replaceable_start);
+    try std.testing.expect(!actual.notebook.replaceable_last_line);
+    try std.testing.expectEqual(@as(usize, 0), actual.notebook.replaceable_start);
     try std.testing.expectEqual(@as(u16, 2), actual.replaceable_row);
-    try std.testing.expect(!actual.transcript_cache_origin_untrimmed);
+    try std.testing.expect(!actual.notebook.transcript_cache_origin_untrimmed);
     try std.testing.expect(actual.render_requests.hasReason(.transcript));
     try std.testing.expectEqual(@as(usize, 1), actual.render_requests.pendingReasonCount());
     try std.testing.expectEqual(@as(u32, 3), actual.full_transcript.scroll_rows);
@@ -10945,7 +10394,7 @@ fn check_user_prompt_card_admission_success(
 
     const actual_reconstructed = try renderEntriesToBytes(
         alloc,
-        actual.entries.items,
+        actual.notebook.entries.items,
         actual.layout.cols,
     );
     defer alloc.free(actual_reconstructed);
@@ -10961,7 +10410,7 @@ fn check_user_prompt_card_admission_success(
         expected_retained_bytes,
         transcript_store.retainedStructuredBytes(&actual),
     );
-    try std.testing.expectEqualStrings(input.user.text, actual.entries.items[actual.entries.items.len - 1].user_turn.turn.text);
+    try std.testing.expectEqualStrings(input.user.text, actual.notebook.entries.items[actual.notebook.entries.items.len - 1].user_turn.turn.text);
     try std.testing.expectEqual(input_images_ptr, input.user.images.ptr);
 }
 
@@ -10975,7 +10424,7 @@ test "recorded user prompt card admission preserves an authoritative committed a
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(48, 12, 8),
         .owned_top_row = 1,
-        .max_transcript_bytes = 256,
+        .notebook = .{ .max_transcript_bytes = 256 },
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
@@ -10987,13 +10436,13 @@ test "recorded user prompt card admission preserves an authoritative committed a
         long_tail,
         .subagent_status,
     );
-    try std.testing.expect(!runtime.transcript_cache_origin_untrimmed);
+    try std.testing.expect(!runtime.notebook.transcript_cache_origin_untrimmed);
 
     var metrics = Metrics{};
     var committed_source = try runtime.prepareTranscriptSource(alloc, null);
     defer committed_source.deinit(alloc);
     try std.testing.expect(committed_source.recorded_entries_authoritative);
-    try std.testing.expect(committed_source.bytes.len > runtime.transcript.items.len);
+    try std.testing.expect(committed_source.bytes.len > runtime.notebook.transcript.items.len);
     var committed_prepared = try runtime.prepareTranscriptSurfacePaintForArea(
         alloc,
         &metrics,
@@ -11114,7 +10563,7 @@ test "recorded user prompt card preserves a committed anchor after a non-prefix 
         &metrics,
         "alpha beta gamma delta epsilon zeta eta theta",
     );
-    const committed_flow = try alloc.dupe(u8, runtime.transcript.items);
+    const committed_flow = try alloc.dupe(u8, runtime.notebook.transcript.items);
     defer alloc.free(committed_flow);
     try installStableAnchorForTest(
         &runtime,
@@ -11164,59 +10613,78 @@ test "recorded user prompt card preserves a committed anchor after a non-prefix 
     );
 }
 
-test "recorded user prompt card preserves an anchor when retention prunes its source" {
+test "a frame between the on-screen history offset and the logical offset commits without a rewind" {
     const alloc = std.testing.allocator;
+    // A footer shrink leaves the committed anchor at logical offset 30 while
+    // the screen shows 27. The 38-row flow tails into this 10-row area, so the
+    // next frame's target is 28: between the two offsets.
     var runtime = TranscriptRuntime{
-        .layout = transcriptTestLayout(40, 8, 4),
+        .layout = transcriptTestLayout(60, 14, 10),
         .owned_top_row = 1,
     };
     defer runtime.deinit(alloc);
-    try runtime.enableShadowVt(alloc);
 
-    _ = try runtime.appendRawTranscriptEntryClassified(
-        alloc,
-        "anchored transcript\n",
-        .subagent_status,
-    );
-    var committed_source = try runtime.prepareTranscriptSource(alloc, null);
-    defer committed_source.deinit(alloc);
-    try installStableAnchorForTest(
-        &runtime,
-        alloc,
-        committed_source.bytes,
-        testSelection(0),
+    const flow = try makeLongPastePrompt(alloc, 36);
+    defer alloc.free(flow);
+    try installStableAnchorForTest(&runtime, alloc, flow, testSelection(30), 30, 12, 1, 73);
+    switch (runtime.transcript_commit_state) {
+        .stable => |*anchor| {
+            anchor.history_visual_offset = 27;
+            anchor.total_visual_rows = 38;
+            anchor.normal_buffer_recovery_pending = true;
+        },
+        .invalid, .recovering => return error.TestExpectedStableTranscript,
+    }
+    try expectStableNormalBufferRecoveryForTest(&runtime, 27);
+
+    var source = try testSource(alloc, flow, runtime.layout.cols);
+    defer source.deinit(alloc);
+    var prepared = try prepareTestSourceForCurrentArea(&runtime, alloc, &source);
+    defer prepared.deinit(alloc);
+    const facts = runtime.planTranscriptScrollForFrame(&prepared, false, false);
+    try std.testing.expect(facts.source_compatible);
+    try std.testing.expect(!facts.geometry_rebase);
+    try std.testing.expectEqual(@as(u32, 28), facts.target_visual_offset);
+
+    const scroll_plan = render_engine.frame_scroll_plan.merge(
+        runtime.layout.rows,
+        runtime.owned_top_row,
         0,
-        4,
-        1,
-        1,
+        facts.planned_rows,
     );
-    const committed_history_visual_offset = try stableHistoryVisualOffsetForTest(&runtime);
-
-    const prompt = "retained prompt";
-    runtime.max_retained_transcript_bytes = prompt.len;
-    var metrics = Metrics{};
-    _ = try runtime.writeUserPromptCard(
+    var plan = testPaintPlan(&runtime, prepared.selection);
+    var transition = try runtime.finalizeTranscriptTransitionForFrame(
         alloc,
-        &metrics,
-        .{ .text = @constCast(prompt), .images = &.{} },
-        true,
-        &.{},
+        &source,
+        &prepared,
+        render_engine.frame_layout.CommittedLayoutSnapshot.fromPaintPlan(plan),
+        &plan,
+        scroll_plan,
+        false,
+        false,
     );
+    defer transition.deinit(alloc);
+    runtime.consumeFrameScrollCommit(alloc, scroll_plan, .{
+        .bytes_written = 1,
+        .changed_cells = 1,
+        .full_repaint = true,
+        .terminal_scroll_rows_committed = scroll_plan.terminal_scroll_rows,
+        .document_append_committed = !transition.document_append.isEmpty(),
+        .committed_cursor_row = transition.cursor_row,
+        .committed_cursor_col = transition.cursor_col,
+        .shadow_state = .committed,
+        .next_invalidation = render_engine.paint_plan.FrameInvalidationSet.empty(),
+    }, &transition);
 
-    try expectStableNormalBufferRecoveryForTest(
-        &runtime,
-        committed_history_visual_offset,
-    );
-    var retained_source = try runtime.prepareTranscriptSource(alloc, null);
-    defer retained_source.deinit(alloc);
     try std.testing.expectEqual(
-        @as(usize, 0),
-        std.mem.count(u8, retained_source.bytes, "anchored transcript"),
+        transcript_runtime.TranscriptCommitDiagnosticState.stable,
+        runtime.transcriptCommitDiagnostic().state,
     );
     try std.testing.expectEqual(
-        @as(usize, 1),
-        std.mem.count(u8, retained_source.bytes, prompt),
+        @as(u32, 28),
+        try stableHistoryVisualOffsetForTest(&runtime),
     );
+    try std.testing.expect(!runtime.normalBufferRecoveryPending());
 }
 
 test "recorded transcript append preserves an authoritative committed anchor" {
@@ -11224,7 +10692,7 @@ test "recorded transcript append preserves an authoritative committed anchor" {
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(48, 12, 8),
         .owned_top_row = 1,
-        .max_transcript_bytes = 64,
+        .notebook = .{ .max_transcript_bytes = 64 },
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
@@ -11241,7 +10709,7 @@ test "recorded transcript append preserves an authoritative committed anchor" {
     var committed_source = try runtime.prepareTranscriptSource(alloc, null);
     defer committed_source.deinit(alloc);
     try std.testing.expect(committed_source.recorded_entries_authoritative);
-    try std.testing.expect(committed_source.bytes.len > runtime.transcript.items.len);
+    try std.testing.expect(committed_source.bytes.len > runtime.notebook.transcript.items.len);
     var committed_prepared = try runtime.prepareTranscriptSurfacePaintForArea(
         alloc,
         &metrics,
@@ -11315,7 +10783,7 @@ test "theme retint preserves a capped canonical anchor and visual geometry" {
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(48, 12, 8),
         .owned_top_row = 1,
-        .max_transcript_bytes = 64,
+        .notebook = .{ .max_transcript_bytes = 64 },
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
@@ -11337,7 +10805,7 @@ test "theme retint preserves a capped canonical anchor and visual geometry" {
     var committed_source = try runtime.prepareTranscriptSource(alloc, null);
     defer committed_source.deinit(alloc);
     try std.testing.expect(committed_source.recorded_entries_authoritative);
-    try std.testing.expect(committed_source.bytes.len > runtime.transcript.items.len);
+    try std.testing.expect(committed_source.bytes.len > runtime.notebook.transcript.items.len);
     var committed_prepared = try runtime.prepareTranscriptSurfacePaintForArea(
         alloc,
         &metrics,
@@ -11356,7 +10824,7 @@ test "theme retint preserves a capped canonical anchor and visual geometry" {
     );
     const committed_diagnostic = runtime.transcriptCommitDiagnostic();
 
-    try runtime.retintEntriesForTheme(alloc, false, true);
+    try runtime.retintEntriesForTheme(alloc, shared_theme.fx_dark, shared_theme.fx_light);
 
     try std.testing.expectEqualDeep(
         committed_diagnostic,
@@ -11414,7 +10882,7 @@ test "theme retint preserves a capped canonical anchor and visual geometry" {
     const retinted_diagnostic = runtime.transcriptCommitDiagnostic();
     const retinted_bytes = try alloc.dupe(u8, retinted_source.bytes);
     defer alloc.free(retinted_bytes);
-    try runtime.retintEntriesForTheme(alloc, true, true);
+    try runtime.retintEntriesForTheme(alloc, shared_theme.fx_light, shared_theme.fx_light);
     var unchanged_source = try runtime.prepareTranscriptSource(alloc, null);
     defer unchanged_source.deinit(alloc);
     try std.testing.expectEqualStrings(retinted_bytes, unchanged_source.bytes);
@@ -11443,7 +10911,7 @@ test "light to dark theme retint preserves retention with equal-width tokens" {
         "\x1b[38;5;238mRETINT_GROWTH_MARKER\x1b[39m\n",
         .subagent_status,
     );
-    runtime.max_retained_transcript_bytes = transcript_store.retainedStructuredBytes(&runtime);
+    const retained_before_retint = transcript_store.retainedStructuredBytes(&runtime);
     var committed_source = try runtime.prepareTranscriptSource(alloc, null);
     defer committed_source.deinit(alloc);
     try installStableAnchorForTest(
@@ -11457,15 +10925,14 @@ test "light to dark theme retint preserves retention with equal-width tokens" {
         1,
     );
 
-    try runtime.retintEntriesForTheme(alloc, true, false);
+    try runtime.retintEntriesForTheme(alloc, shared_theme.fx_light, shared_theme.fx_dark);
 
     try std.testing.expectEqual(
         transcript_runtime.TranscriptCommitDiagnosticState.stable,
         runtime.transcriptCommitDiagnostic().state,
     );
-    try std.testing.expect(
-        transcript_store.retainedStructuredBytes(&runtime) <= runtime.max_retained_transcript_bytes,
-    );
+    // Equal-width tokens: the retint does not grow what is held.
+    try std.testing.expect(transcript_store.retainedStructuredBytes(&runtime) <= retained_before_retint);
     var source = try runtime.prepareTranscriptSource(alloc, null);
     defer source.deinit(alloc);
     try std.testing.expect(std.mem.find(
@@ -11483,7 +10950,7 @@ fn checkThemeRetintAllocationFailures(alloc: Allocator) !void {
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(48, 12, 8),
         .owned_top_row = 1,
-        .max_transcript_bytes = 64,
+        .notebook = .{ .max_transcript_bytes = 64 },
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
@@ -11511,19 +10978,19 @@ fn checkThemeRetintAllocationFailures(alloc: Allocator) !void {
 
     var source_before = try runtime.prepareTranscriptSource(std.testing.allocator, null);
     defer source_before.deinit(std.testing.allocator);
-    const cache_before = try std.testing.allocator.dupe(u8, runtime.transcript.items);
+    const cache_before = try std.testing.allocator.dupe(u8, runtime.notebook.transcript.items);
     defer std.testing.allocator.free(cache_before);
     const diagnostic_before = runtime.transcriptCommitDiagnostic();
     const cursor_row_before = runtime.cursor_row;
     const cursor_col_before = runtime.cursor_col;
     const pending_repaints_before = runtime.render_requests.pendingReasonCount();
-    const cache_origin_before = runtime.transcript_cache_origin_untrimmed;
+    const cache_origin_before = runtime.notebook.transcript_cache_origin_untrimmed;
 
-    runtime.retintEntriesForTheme(alloc, false, true) catch |err| {
+    runtime.retintEntriesForTheme(alloc, shared_theme.fx_dark, shared_theme.fx_light) catch |err| {
         var source_after = try runtime.prepareTranscriptSource(std.testing.allocator, null);
         defer source_after.deinit(std.testing.allocator);
         try std.testing.expectEqualStrings(source_before.bytes, source_after.bytes);
-        try std.testing.expectEqualStrings(cache_before, runtime.transcript.items);
+        try std.testing.expectEqualStrings(cache_before, runtime.notebook.transcript.items);
         try std.testing.expectEqualDeep(
             diagnostic_before,
             runtime.transcriptCommitDiagnostic(),
@@ -11536,7 +11003,7 @@ fn checkThemeRetintAllocationFailures(alloc: Allocator) !void {
         );
         try std.testing.expectEqual(
             cache_origin_before,
-            runtime.transcript_cache_origin_untrimmed,
+            runtime.notebook.transcript_cache_origin_untrimmed,
         );
         return switch (err) {
             error.WriteFailed => error.OutOfMemory,
@@ -11559,64 +11026,9 @@ fn checkThemeRetintAllocationFailures(alloc: Allocator) !void {
 
 test "theme retint is atomic across allocation failures" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         checkThemeRetintAllocationFailures,
         .{},
-    );
-}
-
-test "recorded transcript append preserves an anchor when retention prunes its source" {
-    const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{
-        .layout = transcriptTestLayout(40, 8, 4),
-        .owned_top_row = 1,
-    };
-    defer runtime.deinit(alloc);
-    try runtime.enableShadowVt(alloc);
-
-    _ = try runtime.appendRawTranscriptEntryClassified(
-        alloc,
-        "anchored transcript\n",
-        .subagent_status,
-    );
-    var committed_source = try runtime.prepareTranscriptSource(alloc, null);
-    defer committed_source.deinit(alloc);
-    try installStableAnchorForTest(
-        &runtime,
-        alloc,
-        committed_source.bytes,
-        testSelection(0),
-        0,
-        4,
-        1,
-        1,
-    );
-    const committed_history_visual_offset = try stableHistoryVisualOffsetForTest(&runtime);
-
-    const notice = "permission accepted\n";
-    runtime.max_retained_transcript_bytes = notice.len;
-    var metrics = Metrics{};
-    try runtime.writeTranscriptClassified(
-        alloc,
-        &metrics,
-        notice,
-        true,
-        .subagent_status,
-    );
-
-    try expectStableNormalBufferRecoveryForTest(
-        &runtime,
-        committed_history_visual_offset,
-    );
-    var retained_source = try runtime.prepareTranscriptSource(alloc, null);
-    defer retained_source.deinit(alloc);
-    try std.testing.expectEqual(
-        @as(usize, 0),
-        std.mem.count(u8, retained_source.bytes, "anchored transcript"),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        std.mem.count(u8, retained_source.bytes, "permission accepted"),
     );
 }
 
@@ -11635,23 +11047,23 @@ fn check_user_prompt_card_admission_allocation_failures(
     }};
     const input = user_prompt_card_admission_input(test_case, &images);
     const input_images_ptr = input.user.images.ptr;
-    const transcript_before = try std.testing.allocator.dupe(u8, runtime.transcript.items);
+    const transcript_before = try std.testing.allocator.dupe(u8, runtime.notebook.transcript.items);
     defer std.testing.allocator.free(transcript_before);
     const reconstructed_before = try renderEntriesToBytes(
         std.testing.allocator,
-        runtime.entries.items,
+        runtime.notebook.entries.items,
         runtime.layout.cols,
     );
     defer std.testing.allocator.free(reconstructed_before);
-    const entry_count_before = runtime.entries.items.len;
-    const next_entry_id_before = runtime.next_entry_id;
+    const entry_count_before = runtime.notebook.entries.items.len;
+    const next_entry_id_before = runtime.notebook.next_entry_id;
     const cursor_row_before = runtime.cursor_row;
     const cursor_col_before = runtime.cursor_col;
     const retained_before = transcript_store.retainedStructuredBytes(&runtime);
-    const replaceable_before = runtime.replaceable_last_line;
-    const replaceable_start_before = runtime.replaceable_start;
+    const replaceable_before = runtime.notebook.replaceable_last_line;
+    const replaceable_start_before = runtime.notebook.replaceable_start;
     const replaceable_row_before = runtime.replaceable_row;
-    const cache_origin_before = runtime.transcript_cache_origin_untrimmed;
+    const cache_origin_before = runtime.notebook.transcript_cache_origin_untrimmed;
     const repaint_count_before = runtime.render_requests.pendingReasonCount();
     var committed_source = try runtime.prepareTranscriptSource(alloc, null);
     defer committed_source.deinit(alloc);
@@ -11679,24 +11091,24 @@ fn check_user_prompt_card_admission_allocation_failures(
         input.has_prior_turns,
         input.skill_tokens,
     ) catch |err| {
-        try std.testing.expectEqual(entry_count_before, runtime.entries.items.len);
-        try std.testing.expectEqual(seed_id, runtime.entries.items[0].id());
-        try std.testing.expectEqualStrings(transcript_before, runtime.transcript.items);
+        try std.testing.expectEqual(entry_count_before, runtime.notebook.entries.items.len);
+        try std.testing.expectEqual(seed_id, runtime.notebook.entries.items[0].id());
+        try std.testing.expectEqualStrings(transcript_before, runtime.notebook.transcript.items);
         const reconstructed_after = try renderEntriesToBytes(
             std.testing.allocator,
-            runtime.entries.items,
+            runtime.notebook.entries.items,
             runtime.layout.cols,
         );
         defer std.testing.allocator.free(reconstructed_after);
         try std.testing.expectEqualStrings(reconstructed_before, reconstructed_after);
-        try std.testing.expectEqual(next_entry_id_before, runtime.next_entry_id);
+        try std.testing.expectEqual(next_entry_id_before, runtime.notebook.next_entry_id);
         try std.testing.expectEqual(cursor_row_before, runtime.cursor_row);
         try std.testing.expectEqual(cursor_col_before, runtime.cursor_col);
         try std.testing.expectEqual(retained_before, transcript_store.retainedStructuredBytes(&runtime));
-        try std.testing.expectEqual(replaceable_before, runtime.replaceable_last_line);
-        try std.testing.expectEqual(replaceable_start_before, runtime.replaceable_start);
+        try std.testing.expectEqual(replaceable_before, runtime.notebook.replaceable_last_line);
+        try std.testing.expectEqual(replaceable_start_before, runtime.notebook.replaceable_start);
         try std.testing.expectEqual(replaceable_row_before, runtime.replaceable_row);
-        try std.testing.expectEqual(cache_origin_before, runtime.transcript_cache_origin_untrimmed);
+        try std.testing.expectEqual(cache_origin_before, runtime.notebook.transcript_cache_origin_untrimmed);
         try std.testing.expectEqual(repaint_count_before, runtime.render_requests.pendingReasonCount());
         try std.testing.expect(!runtime.render_requests.hasReason(.transcript));
         try std.testing.expect(!runtime.transcript_band_dirty);
@@ -11722,18 +11134,18 @@ fn check_user_prompt_card_admission_allocation_failures(
 
     try std.testing.expect(runtime.render_requests.hasReason(.transcript));
     try std.testing.expectEqual(repaint_count_before + 1, runtime.render_requests.pendingReasonCount());
-    try std.testing.expectEqualStrings(input.user.text, runtime.entries.items[runtime.entries.items.len - 1].user_turn.turn.text);
+    try std.testing.expectEqualStrings(input.user.text, runtime.notebook.entries.items[runtime.notebook.entries.items.len - 1].user_turn.turn.text);
     try std.testing.expectEqual(input_images_ptr, input.user.images.ptr);
 }
 
 test "recorded user prompt card admission is atomic across allocation failures" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         check_user_prompt_card_admission_allocation_failures,
         .{UserPromptCardAdmissionCase.text_with_separator},
     );
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         check_user_prompt_card_admission_allocation_failures,
         .{UserPromptCardAdmissionCase.image_with_skill_token},
     );
@@ -11798,7 +11210,7 @@ test "clearTranscript drops entries but preserves next_entry_id" {
     _ = try runtime.appendRawBytesEntry(alloc, second);
 
     runtime.clearTranscript(alloc);
-    try std.testing.expectEqual(@as(usize, 0), runtime.entries.items.len);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.entries.items.len);
 
     const after = try alloc.dupe(u8, "after-clear");
     const id_after = try runtime.appendRawBytesEntry(alloc, after);
@@ -11806,7 +11218,7 @@ test "clearTranscript drops entries but preserves next_entry_id" {
 }
 
 test "writeTranscript auto-mirrors a raw_bytes entry" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
     const alloc = std.testing.allocator;
 
@@ -11817,9 +11229,9 @@ test "writeTranscript auto-mirrors a raw_bytes entry" {
     try runtime.initViewport(&metrics, 5);
     try runtime.writeTranscript(alloc, &metrics, "banner line\n", true);
 
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-    try std.testing.expect(runtime.entries.items[0] == .raw_bytes);
-    try std.testing.expectEqualStrings("banner line\n", runtime.entries.items[0].raw_bytes.bytes);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+    try std.testing.expect(runtime.notebook.entries.items[0] == .raw_bytes);
+    try std.testing.expectEqualStrings("banner line\n", runtime.notebook.entries.items[0].raw_bytes.bytes);
 }
 
 test "writeTranscriptClassified records raw entry class" {
@@ -11830,8 +11242,8 @@ test "writeTranscriptClassified records raw entry class" {
 
     try runtime.writeTranscriptClassified(alloc, &metrics, "cancelled\n", true, .question_resolution);
 
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-    try std.testing.expectEqual(RawEntryClass.question_resolution, runtime.entries.items[0].raw_bytes.class);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(RawEntryClass.question_resolution, runtime.notebook.entries.items[0].raw_bytes.class);
 }
 
 const RecordedWriteToolDetailFixture = struct {
@@ -11865,7 +11277,7 @@ fn appendRecordedWriteToolDetailFixture(
         .call_id = lifecycle_call_id,
     };
     detail.command_output_entry_id = fixture.command_output_entry_id;
-    try runtime.tool_details.append(alloc, detail);
+    try runtime.notebook.tool_details.append(alloc, detail);
 }
 
 fn expectRecordedWriteToolDetailFixture(
@@ -11895,7 +11307,7 @@ fn appendOwnedToolDetail(
         .tool_name = try alloc.dupe(u8, tool_name),
     };
     errdefer detail.deinit(alloc);
-    try runtime.tool_details.append(alloc, detail);
+    try runtime.notebook.tool_details.append(alloc, detail);
 }
 
 test "historical tool detail insertion preserves entry id order" {
@@ -11924,10 +11336,10 @@ test "historical tool detail insertion preserves entry id order" {
         );
     }
 
-    try std.testing.expectEqual(@as(usize, 3), runtime.tool_details.items.len);
-    try std.testing.expectEqual(@as(u32, 10), runtime.tool_details.items[0].entry_id);
-    try std.testing.expectEqual(@as(u32, 20), runtime.tool_details.items[1].entry_id);
-    try std.testing.expectEqual(@as(u32, 30), runtime.tool_details.items[2].entry_id);
+    try std.testing.expectEqual(@as(usize, 3), runtime.notebook.tool_details.items.len);
+    try std.testing.expectEqual(@as(u32, 10), runtime.notebook.tool_details.items[0].entry_id);
+    try std.testing.expectEqual(@as(u32, 20), runtime.notebook.tool_details.items[1].entry_id);
+    try std.testing.expectEqual(@as(u32, 30), runtime.notebook.tool_details.items[2].entry_id);
     try std.testing.expect(runtime.toolDetailForEntry(9) == null);
     try std.testing.expectEqual(@as(u32, 10), runtime.toolDetailForEntry(10).?.entry_id);
     try std.testing.expectEqual(@as(u32, 20), runtime.toolDetailForEntry(20).?.entry_id);
@@ -11939,22 +11351,22 @@ test "historical tool detail insertion preserves entry id order" {
         20,
         .{
             .id = "updated-call",
-            .name = "list_files",
+            .name = "glob_files",
             .arguments_json = "{\"path\":\"src\"}",
         },
         .list,
         .{
             .tool_call_id = @constCast("updated-call"),
-            .tool_name = @constCast("list_files"),
+            .tool_name = @constCast("glob_files"),
             .status = .success,
             .output = @constCast("updated result"),
             .output_bytes = 14,
             .stored_output_bytes = 14,
         },
     );
-    try std.testing.expectEqual(@as(usize, 3), runtime.tool_details.items.len);
+    try std.testing.expectEqual(@as(usize, 3), runtime.notebook.tool_details.items.len);
     const updated = runtime.toolDetailForEntry(20).?;
-    try std.testing.expectEqualStrings("list_files", updated.tool_name);
+    try std.testing.expectEqualStrings("glob_files", updated.tool_name);
     try std.testing.expectEqualStrings("{\"path\":\"src\"}", updated.arguments_json.?);
     try std.testing.expectEqualStrings("updated result", updated.result.?);
 }
@@ -11969,7 +11381,7 @@ test "tool detail pruning preserves retained payload order and capacity" {
     try appendOwnedToolDetail(&runtime, alloc, 3, "third");
     try appendOwnedToolDetail(&runtime, alloc, 4, "fourth");
     try appendOwnedToolDetail(&runtime, alloc, 5, "fifth");
-    const initial_capacity = runtime.tool_details.capacity;
+    const initial_capacity = runtime.notebook.tool_details.capacity;
 
     var retained_entry_ids: transcript_store.EntryIdSet = .empty;
     defer retained_entry_ids.deinit(alloc);
@@ -11978,12 +11390,12 @@ test "tool detail pruning preserves retained payload order and capacity" {
 
     runtime.pruneToolDetailsForRetainedEntries(alloc, &retained_entry_ids);
 
-    try std.testing.expectEqual(@as(usize, 2), runtime.tool_details.items.len);
-    try std.testing.expectEqual(initial_capacity, runtime.tool_details.capacity);
-    try std.testing.expectEqual(@as(u32, 2), runtime.tool_details.items[0].entry_id);
-    try std.testing.expectEqualStrings("second", runtime.tool_details.items[0].tool_name);
-    try std.testing.expectEqual(@as(u32, 4), runtime.tool_details.items[1].entry_id);
-    try std.testing.expectEqualStrings("fourth", runtime.tool_details.items[1].tool_name);
+    try std.testing.expectEqual(@as(usize, 2), runtime.notebook.tool_details.items.len);
+    try std.testing.expectEqual(initial_capacity, runtime.notebook.tool_details.capacity);
+    try std.testing.expectEqual(@as(u32, 2), runtime.notebook.tool_details.items[0].entry_id);
+    try std.testing.expectEqualStrings("second", runtime.notebook.tool_details.items[0].tool_name);
+    try std.testing.expectEqual(@as(u32, 4), runtime.notebook.tool_details.items[1].entry_id);
+    try std.testing.expectEqualStrings("fourth", runtime.notebook.tool_details.items[1].tool_name);
 }
 
 test "tool detail pruning stays bounded at fifty thousand records" {
@@ -11992,7 +11404,7 @@ test "tool detail pruning stays bounded at fifty thousand records" {
     defer runtime.deinit(alloc);
 
     const detail_count = 50_000;
-    try runtime.tool_details.ensureTotalCapacity(alloc, detail_count);
+    try runtime.notebook.tool_details.ensureTotalCapacity(alloc, detail_count);
 
     var retained_entry_ids: transcript_store.EntryIdSet = .empty;
     defer retained_entry_ids.deinit(alloc);
@@ -12026,8 +11438,8 @@ test "tool detail pruning stays bounded at fifty thousand records" {
     ).raw.toMilliseconds();
 
     try std.testing.expect(elapsed_ms < 1_000);
-    try std.testing.expectEqual(detail_count / 2, runtime.tool_details.items.len);
-    for (runtime.tool_details.items, 0..) |detail, index| {
+    try std.testing.expectEqual(detail_count / 2, runtime.notebook.tool_details.items.len);
+    for (runtime.notebook.tool_details.items, 0..) |detail, index| {
         try std.testing.expectEqual(@as(u32, @intCast(index * 2 + 1)), detail.entry_id);
         try std.testing.expectEqualStrings("read_file", detail.tool_name);
     }
@@ -12045,7 +11457,7 @@ fn appendRecordedWriteCommandOutputFixture(
     alloc: Allocator,
     fixture: RecordedWriteCommandOutputFixture,
 ) !void {
-    const Block = @TypeOf(runtime.command_output_blocks.items[0]);
+    const Block = @TypeOf(runtime.notebook.command_output_blocks.items[0]);
     var block: Block = .{
         .entry_id = fixture.entry_id,
         .lifecycle_id = .{
@@ -12064,15 +11476,15 @@ fn appendRecordedWriteCommandOutputFixture(
     };
     block.total_lines = 1;
     block.retained_text_bytes = line.len;
-    try runtime.command_output_blocks.append(alloc, block);
+    try runtime.notebook.command_output_blocks.append(alloc, block);
 }
 
 fn expectRecordedWriteCommandOutputFixture(
     runtime: *const TranscriptRuntime,
     fixture: RecordedWriteCommandOutputFixture,
 ) !void {
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items.len);
-    const block = runtime.command_output_blocks.items[0];
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.command_output_blocks.items.len);
+    const block = runtime.notebook.command_output_blocks.items[0];
     try std.testing.expectEqual(fixture.entry_id, block.entry_id.?);
     try std.testing.expect(block.lifecycle_id != null);
     try std.testing.expectEqual(fixture.turn_id, block.lifecycle_id.?.turn_id);
@@ -12080,177 +11492,6 @@ fn expectRecordedWriteCommandOutputFixture(
     try std.testing.expectEqual(@as(usize, 1), block.lines.items.len);
     try std.testing.expectEqual(command_output_content.Stream.stdout, block.lines.items[0].stream);
     try std.testing.expectEqualStrings(fixture.line, block.lines.items[0].text);
-}
-
-test "command output retention preserves its artifact detail owner" {
-    const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{ .max_retained_transcript_bytes = 128 };
-    defer runtime.deinit(alloc);
-
-    const detail_entry_id = try runtime.appendRawTranscriptEntryClassified(
-        alloc,
-        "● Ran command\n",
-        .tool_status,
-    );
-    const command_entry_id = try runtime.appendRawTranscriptEntryClassified(
-        alloc,
-        "│ ... command lines folded\n",
-        .command_output,
-    );
-    const detail: RecordedWriteToolDetailFixture = .{
-        .entry_id = detail_entry_id,
-        .tool_name = "run_command",
-        .arguments_json = "{\"command\":\"generate output\"}",
-        .result = "output_file=/tmp/fx-command-retained.log\n",
-        .result_handle = "result-run-command.txt",
-        .turn_id = 1,
-        .call_id = "retained-command",
-        .command_output_entry_id = command_entry_id,
-    };
-    try appendRecordedWriteToolDetailFixture(&runtime, alloc, detail);
-    try appendRecordedWriteCommandOutputFixture(&runtime, alloc, .{
-        .entry_id = command_entry_id,
-        .turn_id = 1,
-        .call_id = "retained-command",
-        .line = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
-    });
-    runtime.command_output_blocks.items[0].total_lines = 2;
-
-    try transcript_store.enforceStructuredRetention(&runtime, alloc, command_entry_id);
-
-    try std.testing.expect(runtime.toolDetailForEntry(detail_entry_id) != null);
-    try std.testing.expect(runtime.rawEntryClass(detail_entry_id) == .tool_status);
-    try std.testing.expect(runtime.rawEntryClass(command_entry_id) == .command_output);
-    try std.testing.expectEqual(@as(usize, 2), runtime.command_output_blocks.items[0].total_lines);
-    try std.testing.expectEqual(@as(usize, 0), runtime.command_output_blocks.items[0].lines.items.len);
-    try std.testing.expectEqual(@as(usize, 0), runtime.command_output_blocks.items[0].retained_text_bytes);
-    try std.testing.expect(transcript_store.retainedStructuredBytes(&runtime) <= runtime.max_retained_transcript_bytes);
-}
-
-fn checkRecordedTranscriptWriteAllocationFailures(alloc: Allocator) !void {
-    var runtime = TranscriptRuntime{
-        .layout = transcriptTestLayout(20, 8, 4),
-        .owned_top_row = 1,
-        .viewport_top_row = 1,
-        .cursor_row = 2,
-        .cursor_col = 4,
-        .max_transcript_bytes = 8,
-        .max_retained_transcript_bytes = 19 + @sizeOf(command_output_runtime.CommandOutputLine),
-        .command_output_render = .{},
-    };
-    defer runtime.deinit(alloc);
-
-    const existing_id = try runtime.appendRawTranscriptEntryClassified(
-        alloc,
-        "old\n",
-        .subagent_status,
-    );
-    const replaceable_id = try runtime.appendRawTranscriptEntryClassified(
-        alloc,
-        "tail\n",
-        .subagent_status,
-    );
-    const pruned_detail: RecordedWriteToolDetailFixture = .{
-        .entry_id = existing_id,
-        .tool_name = "read_file",
-        .arguments_json = "{\"path\":\"old\"}",
-        .result = "old result",
-        .result_handle = "old-result.txt",
-        .turn_id = 1,
-        .call_id = "call-old",
-        .command_output_entry_id = existing_id,
-    };
-    const retained_detail: RecordedWriteToolDetailFixture = .{
-        .entry_id = replaceable_id,
-        .tool_name = "write_file",
-        .arguments_json = "{\"path\":\"tail\"}",
-        .result = "tail result",
-        .result_handle = "tail-result.txt",
-        .turn_id = 2,
-        .call_id = "call-tail",
-        .command_output_entry_id = replaceable_id,
-    };
-    const retained_command_output: RecordedWriteCommandOutputFixture = .{
-        .entry_id = replaceable_id,
-        .turn_id = 3,
-        .call_id = "call-command-tail",
-        .line = "x",
-    };
-    try appendRecordedWriteToolDetailFixture(&runtime, alloc, pruned_detail);
-    try appendRecordedWriteToolDetailFixture(&runtime, alloc, retained_detail);
-    try appendRecordedWriteCommandOutputFixture(&runtime, alloc, retained_command_output);
-    runtime.cursor_row = 2;
-    runtime.cursor_col = 4;
-    runtime.replaceable_last_line = true;
-    runtime.replaceable_start = 0;
-    runtime.render_requests.clearReason(.transcript);
-    runtime.transcript_band_dirty = false;
-
-    const entry_count_before = runtime.entries.items.len;
-    const next_entry_id_before = runtime.next_entry_id;
-    const cursor_row_before = runtime.cursor_row;
-    const cursor_col_before = runtime.cursor_col;
-    const replaceable_before = runtime.replaceable_last_line;
-    const replaceable_start_before = runtime.replaceable_start;
-    const repaint_count_before = runtime.render_requests.pendingReasonCount();
-    const transcript_before = "tail\n";
-    try std.testing.expectEqualStrings(transcript_before, runtime.transcript.items);
-
-    var metrics = Metrics{};
-    const entry_id = transcript_writer.writeTranscriptReturningEntryIdClassified(
-        &runtime,
-        alloc,
-        &metrics,
-        "first\nsecond\n",
-        true,
-        .question_resolution,
-    ) catch |err| {
-        try std.testing.expectEqual(entry_count_before, runtime.entries.items.len);
-        try std.testing.expectEqual(existing_id, runtime.entries.items[0].id());
-        try std.testing.expectEqualStrings("old\n", runtime.entries.items[0].raw_bytes.bytes);
-        try std.testing.expectEqual(replaceable_id, runtime.entries.items[1].id());
-        try std.testing.expectEqualStrings("tail\n", runtime.entries.items[1].raw_bytes.bytes);
-        try std.testing.expectEqualStrings(transcript_before, runtime.transcript.items);
-        try std.testing.expectEqual(next_entry_id_before, runtime.next_entry_id);
-        try std.testing.expectEqual(cursor_row_before, runtime.cursor_row);
-        try std.testing.expectEqual(cursor_col_before, runtime.cursor_col);
-        try std.testing.expectEqual(replaceable_before, runtime.replaceable_last_line);
-        try std.testing.expectEqual(replaceable_start_before, runtime.replaceable_start);
-        try std.testing.expectEqual(@as(usize, 2), runtime.tool_details.items.len);
-        try expectRecordedWriteToolDetailFixture(&runtime, pruned_detail);
-        try expectRecordedWriteToolDetailFixture(&runtime, retained_detail);
-        try expectRecordedWriteCommandOutputFixture(&runtime, retained_command_output);
-        try std.testing.expectEqual(repaint_count_before, runtime.render_requests.pendingReasonCount());
-        try std.testing.expect(!runtime.render_requests.hasReason(.transcript));
-        try std.testing.expect(!runtime.transcript_band_dirty);
-        return err;
-    };
-
-    try std.testing.expectEqual(@as(u32, 3), entry_id);
-    try std.testing.expectEqual(@as(u32, 4), runtime.next_entry_id);
-    try std.testing.expectEqual(@as(usize, 2), runtime.entries.items.len);
-    try std.testing.expectEqual(replaceable_id, runtime.entries.items[0].id());
-    try std.testing.expectEqual(entry_id, runtime.entries.items[1].id());
-    try std.testing.expectEqual(RawEntryClass.question_resolution, runtime.entries.items[1].raw_bytes.class);
-    try std.testing.expectEqualStrings("first\nsecond\n", runtime.entries.items[1].raw_bytes.bytes);
-    try std.testing.expectEqualStrings("second\n", runtime.transcript.items);
-    try std.testing.expect(!runtime.replaceable_last_line);
-    try std.testing.expectEqual(@as(usize, 0), runtime.replaceable_start);
-    try std.testing.expectEqual(@as(usize, 1), runtime.tool_details.items.len);
-    try std.testing.expect(runtime.toolDetailForEntry(existing_id) == null);
-    try expectRecordedWriteToolDetailFixture(&runtime, retained_detail);
-    try expectRecordedWriteCommandOutputFixture(&runtime, retained_command_output);
-    try std.testing.expectEqual(@as(usize, 1), runtime.render_requests.pendingReasonCount());
-    try std.testing.expect(runtime.render_requests.hasReason(.transcript));
-    try std.testing.expect(runtime.transcript_band_dirty);
-}
-
-test "recorded transcript write is atomic across entry cache and retention allocation failures" {
-    try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
-        checkRecordedTranscriptWriteAllocationFailures,
-        .{},
-    );
 }
 
 test "context notices stay canonical and ordered across compact and full projections" {
@@ -12263,18 +11504,18 @@ test "context notices stay canonical and ordered across compact and full project
         .body = "context-first",
         .visibility = .full_only,
     });
-    try std.testing.expectEqualStrings("", runtime.transcript.items);
+    try std.testing.expectEqualStrings("", runtime.notebook.transcript.items);
     _ = try runtime.appendSemanticNotice(alloc, .{
         .topic = "system",
         .tone = .information,
         .body = "ordinary-system",
     });
-    const compact_before_open = try alloc.dupe(u8, runtime.transcript.items);
+    const compact_before_open = try alloc.dupe(u8, runtime.notebook.transcript.items);
     defer alloc.free(compact_before_open);
     try std.testing.expect(std.mem.find(u8, compact_before_open, "context-first") == null);
     try std.testing.expect(std.mem.find(u8, compact_before_open, "ordinary-system") != null);
 
-    try std.testing.expect(try runtime.setTranscriptPresentationDepth(alloc, .review));
+    try std.testing.expect(try runtime.setTranscriptPresentationDepth(alloc, .full));
     _ = try runtime.appendSemanticNotice(alloc, .{
         .topic = "context",
         .tone = .warning,
@@ -12286,25 +11527,25 @@ test "context notices stay canonical and ordered across compact and full project
         .tone = .@"error",
         .body = "ordinary-error",
     });
-    try std.testing.expect(std.mem.find(u8, runtime.transcript.items, "context-first") == null);
-    try std.testing.expect(std.mem.find(u8, runtime.transcript.items, "context-second") == null);
-    try std.testing.expect(std.mem.find(u8, runtime.transcript.items, "ordinary-system") != null);
-    try std.testing.expect(std.mem.find(u8, runtime.transcript.items, "ordinary-error") != null);
-    const compact_while_open = try alloc.dupe(u8, runtime.transcript.items);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "context-first") == null);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "context-second") == null);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "ordinary-system") != null);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "ordinary-error") != null);
+    const compact_while_open = try alloc.dupe(u8, runtime.notebook.transcript.items);
     defer alloc.free(compact_while_open);
 
-    try std.testing.expectEqual(@as(usize, 4), runtime.entries.items.len);
-    try std.testing.expect(runtime.entries.items[0] == .semantic_notice);
-    try std.testing.expectEqual(types.NoticeVisibility.full_only, runtime.entries.items[0].semantic_notice.visibility);
-    try std.testing.expectEqualStrings("context-first", runtime.entries.items[0].semantic_notice.body);
-    try std.testing.expect(runtime.entries.items[1] == .semantic_notice);
-    try std.testing.expectEqual(types.NoticeVisibility.compact_and_full, runtime.entries.items[1].semantic_notice.visibility);
-    try std.testing.expectEqualStrings("ordinary-system", runtime.entries.items[1].semantic_notice.body);
-    try std.testing.expect(runtime.entries.items[2] == .semantic_notice);
-    try std.testing.expectEqual(types.NoticeVisibility.full_only, runtime.entries.items[2].semantic_notice.visibility);
-    try std.testing.expectEqualStrings("context-second", runtime.entries.items[2].semantic_notice.body);
-    try std.testing.expect(runtime.entries.items[3] == .semantic_notice);
-    try std.testing.expectEqual(types.NoticeTone.@"error", runtime.entries.items[3].semantic_notice.tone);
+    try std.testing.expectEqual(@as(usize, 4), runtime.notebook.entries.items.len);
+    try std.testing.expect(runtime.notebook.entries.items[0] == .semantic_notice);
+    try std.testing.expectEqual(types.NoticeVisibility.full_only, runtime.notebook.entries.items[0].semantic_notice.visibility);
+    try std.testing.expectEqualStrings("context-first", runtime.notebook.entries.items[0].semantic_notice.body);
+    try std.testing.expect(runtime.notebook.entries.items[1] == .semantic_notice);
+    try std.testing.expectEqual(types.NoticeVisibility.compact_and_full, runtime.notebook.entries.items[1].semantic_notice.visibility);
+    try std.testing.expectEqualStrings("ordinary-system", runtime.notebook.entries.items[1].semantic_notice.body);
+    try std.testing.expect(runtime.notebook.entries.items[2] == .semantic_notice);
+    try std.testing.expectEqual(types.NoticeVisibility.full_only, runtime.notebook.entries.items[2].semantic_notice.visibility);
+    try std.testing.expectEqualStrings("context-second", runtime.notebook.entries.items[2].semantic_notice.body);
+    try std.testing.expect(runtime.notebook.entries.items[3] == .semantic_notice);
+    try std.testing.expectEqual(types.NoticeTone.@"error", runtime.notebook.entries.items[3].semantic_notice.tone);
 
     var projection = try runtime.buildFullTranscriptProjection(alloc, null);
     defer projection.deinit(alloc);
@@ -12332,9 +11573,9 @@ test "context notices stay canonical and ordered across compact and full project
 
     try std.testing.expect(try runtime.setTranscriptPresentationDepth(alloc, .inline_mode));
     try std.testing.expect(!runtime.fullTranscriptActive());
-    try std.testing.expectEqualStrings(compact_while_open, runtime.transcript.items);
-    try std.testing.expect(std.mem.find(u8, runtime.transcript.items, "context-first") == null);
-    try std.testing.expect(std.mem.find(u8, runtime.transcript.items, "context-second") == null);
+    try std.testing.expectEqualStrings(compact_while_open, runtime.notebook.transcript.items);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "context-first") == null);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "context-second") == null);
 }
 
 fn checkContextNoticeAllocationFailures(alloc: Allocator) !void {
@@ -12348,7 +11589,7 @@ fn checkContextNoticeAllocationFailures(alloc: Allocator) !void {
     runtime.render_requests.clearReason(.transcript);
     runtime.transcript_band_dirty = false;
 
-    const next_entry_id_before = runtime.next_entry_id;
+    const next_entry_id_before = runtime.notebook.next_entry_id;
     const cursor_row_before = runtime.cursor_row;
     const cursor_col_before = runtime.cursor_col;
     _ = transcript_store.appendSemanticNoticeAtomic(
@@ -12361,11 +11602,11 @@ fn checkContextNoticeAllocationFailures(alloc: Allocator) !void {
             .visibility = .full_only,
         },
     ) catch |err| {
-        try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-        try std.testing.expectEqual(RawEntryClass.subagent_status, runtime.entries.items[0].raw_bytes.class);
-        try std.testing.expectEqualStrings("visible-before\n", runtime.entries.items[0].raw_bytes.bytes);
-        try std.testing.expectEqualStrings("visible-before\n", runtime.transcript.items);
-        try std.testing.expectEqual(next_entry_id_before, runtime.next_entry_id);
+        try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+        try std.testing.expectEqual(RawEntryClass.subagent_status, runtime.notebook.entries.items[0].raw_bytes.class);
+        try std.testing.expectEqualStrings("visible-before\n", runtime.notebook.entries.items[0].raw_bytes.bytes);
+        try std.testing.expectEqualStrings("visible-before\n", runtime.notebook.transcript.items);
+        try std.testing.expectEqual(next_entry_id_before, runtime.notebook.next_entry_id);
         try std.testing.expectEqual(cursor_row_before, runtime.cursor_row);
         try std.testing.expectEqual(cursor_col_before, runtime.cursor_col);
         try std.testing.expect(!runtime.render_requests.hasReason(.transcript));
@@ -12373,19 +11614,19 @@ fn checkContextNoticeAllocationFailures(alloc: Allocator) !void {
         return err;
     };
 
-    try std.testing.expectEqual(@as(usize, 2), runtime.entries.items.len);
-    try std.testing.expect(runtime.entries.items[1] == .semantic_notice);
-    try std.testing.expectEqualStrings("context", runtime.entries.items[1].semantic_notice.topic);
-    try std.testing.expectEqualStrings("hidden-context", runtime.entries.items[1].semantic_notice.body);
-    try std.testing.expectEqual(types.NoticeVisibility.full_only, runtime.entries.items[1].semantic_notice.visibility);
-    try std.testing.expectEqualStrings("visible-before\n", runtime.transcript.items);
+    try std.testing.expectEqual(@as(usize, 2), runtime.notebook.entries.items.len);
+    try std.testing.expect(runtime.notebook.entries.items[1] == .semantic_notice);
+    try std.testing.expectEqualStrings("context", runtime.notebook.entries.items[1].semantic_notice.topic);
+    try std.testing.expectEqualStrings("hidden-context", runtime.notebook.entries.items[1].semantic_notice.body);
+    try std.testing.expectEqual(types.NoticeVisibility.full_only, runtime.notebook.entries.items[1].semantic_notice.visibility);
+    try std.testing.expectEqualStrings("visible-before\n", runtime.notebook.transcript.items);
     try std.testing.expect(runtime.render_requests.hasReason(.transcript));
     try std.testing.expect(runtime.transcript_band_dirty);
 }
 
 test "context notice admission is atomic across entry cache and retention allocation failures" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         checkContextNoticeAllocationFailures,
         .{},
     );
@@ -12407,7 +11648,7 @@ test "repeated recorded mutations keep tool detail capacity bounded" {
         .command_output_entry_id = 1,
     };
     try appendRecordedWriteToolDetailFixture(&runtime, alloc, fixture);
-    const initial_capacity = runtime.tool_details.capacity;
+    const initial_capacity = runtime.notebook.tool_details.capacity;
     var metrics = Metrics{};
 
     for (0..4) |_| {
@@ -12420,7 +11661,7 @@ test "repeated recorded mutations keep tool detail capacity bounded" {
         );
     }
 
-    try std.testing.expect(runtime.tool_details.capacity <= initial_capacity);
+    try std.testing.expect(runtime.notebook.tool_details.capacity <= initial_capacity);
     try expectRecordedWriteToolDetailFixture(&runtime, fixture);
 }
 
@@ -12445,7 +11686,7 @@ fn setupRecordedCommandOutputAtomicFixture(
         .arguments_json = "{\"command\":\"printf atomic\"}",
     } });
     const status_entry_id = runtime.toolActivityRecord(lifecycle_id).?.entry_id;
-    runtime.full_transcript.depth = .review;
+    runtime.full_transcript.depth = .full;
     runtime.full_transcript.scroll_rows = 3;
     runtime.full_transcript.follow_tail = false;
     runtime.full_transcript.anchor_entry_id = status_entry_id;
@@ -12474,7 +11715,7 @@ test "visible recorded command output preserves a capped canonical anchor withou
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(48, 12, 8),
         .owned_top_row = 1,
-        .max_transcript_bytes = 64,
+        .notebook = .{ .max_transcript_bytes = 64 },
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
@@ -12488,7 +11729,7 @@ test "visible recorded command output preserves a capped canonical anchor withou
     var committed_source = try runtime.prepareTranscriptSource(alloc, null);
     defer committed_source.deinit(alloc);
     try std.testing.expect(committed_source.recorded_entries_authoritative);
-    try std.testing.expect(committed_source.bytes.len > runtime.transcript.items.len);
+    try std.testing.expect(committed_source.bytes.len > runtime.notebook.transcript.items.len);
     var committed_prepared = try runtime.prepareTranscriptSurfacePaintForArea(
         alloc,
         &metrics,
@@ -12508,8 +11749,6 @@ test "visible recorded command output preserves a capped canonical anchor withou
     const committed_diagnostic = runtime.transcriptCommitDiagnostic();
 
     const styles = commandOutputAnsiTestStyles();
-    const retained_before = transcript_store.retainedStructuredBytes(&runtime);
-    runtime.max_retained_transcript_bytes = retained_before + 512;
 
     try runtime.writeCommandOutputChunk(
         alloc,
@@ -12524,23 +11763,20 @@ test "visible recorded command output preserves a capped canonical anchor withou
         committed_diagnostic,
         runtime.transcriptCommitDiagnostic(),
     );
-    try std.testing.expectEqual(@as(usize, 2), runtime.entries.items.len);
-    try std.testing.expectEqual(status_entry_id, runtime.entries.items[0].id());
-    try std.testing.expect(runtime.entries.items[0].raw_bytes.lifecycle_pinned);
-    try std.testing.expectEqual(RawEntryClass.command_output, runtime.entries.items[1].raw_bytes.class);
+    try std.testing.expectEqual(@as(usize, 2), runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(status_entry_id, runtime.notebook.entries.items[0].id());
+    try std.testing.expect(runtime.notebook.entries.items[0].raw_bytes.lifecycle_pinned);
+    try std.testing.expectEqual(RawEntryClass.command_output, runtime.notebook.entries.items[1].raw_bytes.class);
     try std.testing.expectEqualStrings(
         "\x1b[2m│ visible\x1b[0m",
-        runtime.entries.items[1].raw_bytes.bytes,
+        runtime.notebook.entries.items[1].raw_bytes.bytes,
     );
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items.len);
-    const block = runtime.command_output_blocks.items[0];
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.command_output_blocks.items.len);
+    const block = runtime.notebook.command_output_blocks.items[0];
     try std.testing.expectEqual(@as(usize, 1), block.total_lines);
     try std.testing.expectEqual(@as(usize, 1), block.lines.items.len);
     try std.testing.expectEqual(@as(usize, 1), block.live_entry_ids.items.len);
-    try std.testing.expectEqual(runtime.entries.items[1].id(), block.live_entry_ids.items[0]);
-    try std.testing.expect(
-        transcript_store.retainedStructuredBytes(&runtime) <= runtime.max_retained_transcript_bytes,
-    );
+    try std.testing.expectEqual(runtime.notebook.entries.items[1].id(), block.live_entry_ids.items[0]);
     var appended_source = try runtime.prepareTranscriptSource(alloc, null);
     defer appended_source.deinit(alloc);
     try std.testing.expect(std.mem.startsWith(
@@ -12555,15 +11791,13 @@ test "visible recorded command output survives consolidation" {
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(48, 12, 8),
         .owned_top_row = 1,
-        .max_transcript_bytes = 64,
+        .notebook = .{ .max_transcript_bytes = 64 },
     };
     defer runtime.deinit(alloc);
 
     const fixture = try setupRecordedCommandOutputAtomicFixture(&runtime, alloc);
     var metrics: Metrics = .{};
     const styles = commandOutputAnsiTestStyles();
-    const retained_before = transcript_store.retainedStructuredBytes(&runtime);
-    runtime.max_retained_transcript_bytes = retained_before + 512;
 
     try runtime.writeCommandOutputChunkForLifecycle(
         alloc,
@@ -12574,9 +11808,9 @@ test "visible recorded command output survives consolidation" {
         "visible\n",
         true,
     );
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items[0].lines.items.len);
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items[0].live_entry_ids.items.len);
-    const live_entry_id = runtime.command_output_blocks.items[0].live_entry_ids.items[0];
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.command_output_blocks.items[0].lines.items.len);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.command_output_blocks.items[0].live_entry_ids.items.len);
+    const live_entry_id = runtime.notebook.command_output_blocks.items[0].live_entry_ids.items[0];
     runtime.full_transcript.anchor_entry_id = live_entry_id;
 
     try runtime.flushCommandOutputSummaryForLifecycle(
@@ -12587,7 +11821,7 @@ test "visible recorded command output survives consolidation" {
         true,
     );
 
-    const block = runtime.command_output_blocks.items[0];
+    const block = runtime.notebook.command_output_blocks.items[0];
     try std.testing.expectEqual(@as(usize, 0), block.live_entry_ids.items.len);
     try std.testing.expectEqualSlices(u32, &.{live_entry_id}, block.source_entry_ids.items);
     try std.testing.expectEqual(live_entry_id, block.entry_id.?);
@@ -12647,11 +11881,11 @@ test "retention capped command output retargets a missing source anchor" {
         "│ retained\n",
         .command_output,
     );
-    try runtime.command_output_blocks.append(alloc, .{ .total_lines = 2 });
-    try runtime.command_output_blocks.items[0].live_entry_ids.append(alloc, missing_entry_id);
-    try runtime.command_output_blocks.items[0].live_entry_ids.append(alloc, retained_entry_id);
-    runtime.command_output_display.open_command_block = 0;
-    runtime.full_transcript.depth = .review;
+    try runtime.notebook.command_output_blocks.append(alloc, .{ .total_lines = 2 });
+    try runtime.notebook.command_output_blocks.items[0].live_entry_ids.append(alloc, missing_entry_id);
+    try runtime.notebook.command_output_blocks.items[0].live_entry_ids.append(alloc, retained_entry_id);
+    runtime.notebook.command_output_display.open_command_block = 0;
+    runtime.full_transcript.depth = .full;
     runtime.full_transcript.anchor_entry_id = missing_entry_id;
     try removeRawEntriesForTest(&runtime, alloc, &.{missing_entry_id});
 
@@ -12659,7 +11893,7 @@ test "retention capped command output retargets a missing source anchor" {
     const styles = commandOutputAnsiTestStyles();
     try runtime.flushCommandOutputSummary(alloc, &metrics, styles, true);
 
-    try std.testing.expectEqual(retained_entry_id, runtime.command_output_blocks.items[0].entry_id.?);
+    try std.testing.expectEqual(retained_entry_id, runtime.notebook.command_output_blocks.items[0].entry_id.?);
     try std.testing.expectEqual(retained_entry_id, runtime.fullTranscriptAnchorEntryId().?);
     var projection = try runtime.buildFullTranscriptProjection(alloc, null);
     defer projection.deinit(alloc);
@@ -12680,10 +11914,10 @@ fn checkVisibleRecordedCommandOutputAllocationFailuresImpl(alloc: Allocator) !vo
     defer runtime.deinit(alloc);
     const fixture = try setupRecordedCommandOutputAtomicFixture(&runtime, alloc);
 
-    const transcript_before = try std.testing.allocator.dupe(u8, runtime.transcript.items);
+    const transcript_before = try std.testing.allocator.dupe(u8, runtime.notebook.transcript.items);
     defer std.testing.allocator.free(transcript_before);
-    const entry_count_before = runtime.entries.items.len;
-    const next_entry_id_before = runtime.next_entry_id;
+    const entry_count_before = runtime.notebook.entries.items.len;
+    const next_entry_id_before = runtime.notebook.next_entry_id;
     const cursor_row_before = runtime.cursor_row;
     const cursor_col_before = runtime.cursor_col;
     const retained_before = transcript_store.retainedStructuredBytes(&runtime);
@@ -12700,12 +11934,12 @@ fn checkVisibleRecordedCommandOutputAllocationFailuresImpl(alloc: Allocator) !vo
         "visible\n",
         true,
     ) catch |err| {
-        try std.testing.expectEqual(entry_count_before, runtime.entries.items.len);
-        try std.testing.expectEqual(next_entry_id_before, runtime.next_entry_id);
-        try std.testing.expectEqual(@as(usize, 0), runtime.command_output_blocks.items.len);
-        try std.testing.expect(runtime.command_output_display.open_command_block == null);
+        try std.testing.expectEqual(entry_count_before, runtime.notebook.entries.items.len);
+        try std.testing.expectEqual(next_entry_id_before, runtime.notebook.next_entry_id);
+        try std.testing.expectEqual(@as(usize, 0), runtime.notebook.command_output_blocks.items.len);
+        try std.testing.expect(runtime.notebook.command_output_display.open_command_block == null);
         try std.testing.expectEqualDeep(command_output_runtime.CommandOutputRenderPolicy{}, runtime.command_output_render);
-        try std.testing.expectEqualStrings(transcript_before, runtime.transcript.items);
+        try std.testing.expectEqualStrings(transcript_before, runtime.notebook.transcript.items);
         try std.testing.expectEqual(cursor_row_before, runtime.cursor_row);
         try std.testing.expectEqual(cursor_col_before, runtime.cursor_col);
         try std.testing.expectEqual(retained_before, transcript_store.retainedStructuredBytes(&runtime));
@@ -12720,20 +11954,20 @@ fn checkVisibleRecordedCommandOutputAllocationFailuresImpl(alloc: Allocator) !vo
         };
     };
 
-    try std.testing.expectEqual(entry_count_before + 1, runtime.entries.items.len);
-    try std.testing.expectEqual(next_entry_id_before +% 1, runtime.next_entry_id);
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items.len);
-    const block = runtime.command_output_blocks.items[0];
+    try std.testing.expectEqual(entry_count_before + 1, runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(next_entry_id_before +% 1, runtime.notebook.next_entry_id);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.command_output_blocks.items.len);
+    const block = runtime.notebook.command_output_blocks.items[0];
     try std.testing.expect(command_output_runtime.sameLifecycleId(block.lifecycle_id, fixture.lifecycle_id));
     try std.testing.expectEqual(@as(usize, 1), block.lines.items.len);
     try std.testing.expectEqual(command_output_content.Stream.stdout, block.lines.items[0].stream);
     try std.testing.expectEqualStrings("visible", block.lines.items[0].text);
     try std.testing.expectEqual(@as(usize, 1), block.live_entry_ids.items.len);
-    try std.testing.expectEqual(runtime.entries.items[entry_count_before].id(), block.live_entry_ids.items[0]);
-    try std.testing.expectEqual(RawEntryClass.command_output, runtime.entries.items[entry_count_before].raw_bytes.class);
-    try std.testing.expectEqualStrings("\x1b[2m│ visible\x1b[0m", runtime.entries.items[entry_count_before].raw_bytes.bytes);
+    try std.testing.expectEqual(runtime.notebook.entries.items[entry_count_before].id(), block.live_entry_ids.items[0]);
+    try std.testing.expectEqual(RawEntryClass.command_output, runtime.notebook.entries.items[entry_count_before].raw_bytes.class);
+    try std.testing.expectEqualStrings("\x1b[2m│ visible\x1b[0m", runtime.notebook.entries.items[entry_count_before].raw_bytes.bytes);
     try std.testing.expectEqualDeep(styles, runtime.command_output_render.styles);
-    try std.testing.expectEqual(@as(?usize, 0), runtime.command_output_display.open_command_block);
+    try std.testing.expectEqual(@as(?usize, 0), runtime.notebook.command_output_display.open_command_block);
     try std.testing.expect(runtime.toolDetailForEntry(fixture.status_entry_id).?.command_output_entry_id == null);
     try expectRecordedCommandOutputAnchor(&runtime, fixture.status_entry_id);
     try std.testing.expectEqual(@as(usize, 1), runtime.render_requests.pendingReasonCount());
@@ -12750,7 +11984,7 @@ fn checkVisibleRecordedCommandOutputAllocationFailures(alloc: Allocator) !void {
 
 test "visible recorded command output admission is atomic across allocation failures" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         checkVisibleRecordedCommandOutputAllocationFailures,
         .{},
     );
@@ -12790,16 +12024,16 @@ fn checkRecordedCommandOutputConsolidationAllocationFailuresImpl(alloc: Allocato
         else => err,
     };
 
-    const first_live_entry_id = runtime.command_output_blocks.items[0].live_entry_ids.items[0];
+    const first_live_entry_id = runtime.notebook.command_output_blocks.items[0].live_entry_ids.items[0];
     runtime.full_transcript.anchor_entry_id = first_live_entry_id;
     runtime.render_requests.clearReason(.transcript);
     runtime.transcript_band_dirty = false;
-    const rendered_before = try renderEntriesToBytes(std.testing.allocator, runtime.entries.items, 80);
+    const rendered_before = try renderEntriesToBytes(std.testing.allocator, runtime.notebook.entries.items, 80);
     defer std.testing.allocator.free(rendered_before);
-    const transcript_before = try std.testing.allocator.dupe(u8, runtime.transcript.items);
+    const transcript_before = try std.testing.allocator.dupe(u8, runtime.notebook.transcript.items);
     defer std.testing.allocator.free(transcript_before);
-    const entry_count_before = runtime.entries.items.len;
-    const next_entry_id_before = runtime.next_entry_id;
+    const entry_count_before = runtime.notebook.entries.items.len;
+    const next_entry_id_before = runtime.notebook.next_entry_id;
     const cursor_row_before = runtime.cursor_row;
     const cursor_col_before = runtime.cursor_col;
     const retained_before = transcript_store.retainedStructuredBytes(&runtime);
@@ -12814,23 +12048,23 @@ fn checkRecordedCommandOutputConsolidationAllocationFailuresImpl(alloc: Allocato
     ) catch |err| {
         const rendered_after_failure = try renderEntriesToBytes(
             std.testing.allocator,
-            runtime.entries.items,
+            runtime.notebook.entries.items,
             80,
         );
         defer std.testing.allocator.free(rendered_after_failure);
         try std.testing.expectEqualStrings(rendered_before, rendered_after_failure);
-        try std.testing.expectEqualStrings(transcript_before, runtime.transcript.items);
-        try std.testing.expectEqual(entry_count_before, runtime.entries.items.len);
-        try std.testing.expectEqual(next_entry_id_before, runtime.next_entry_id);
+        try std.testing.expectEqualStrings(transcript_before, runtime.notebook.transcript.items);
+        try std.testing.expectEqual(entry_count_before, runtime.notebook.entries.items.len);
+        try std.testing.expectEqual(next_entry_id_before, runtime.notebook.next_entry_id);
         try std.testing.expectEqual(cursor_row_before, runtime.cursor_row);
         try std.testing.expectEqual(cursor_col_before, runtime.cursor_col);
         try std.testing.expectEqual(retained_before, transcript_store.retainedStructuredBytes(&runtime));
-        try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items.len);
-        const block = runtime.command_output_blocks.items[0];
+        try std.testing.expectEqual(@as(usize, 1), runtime.notebook.command_output_blocks.items.len);
+        const block = runtime.notebook.command_output_blocks.items[0];
         try std.testing.expect(block.entry_id == null);
         try std.testing.expectEqual(@as(usize, 2), block.live_entry_ids.items.len);
         try std.testing.expectEqual(@as(usize, 0), block.source_entry_ids.items.len);
-        try std.testing.expectEqual(@as(?usize, 0), runtime.command_output_display.open_command_block);
+        try std.testing.expectEqual(@as(?usize, 0), runtime.notebook.command_output_display.open_command_block);
         try std.testing.expect(runtime.toolDetailForEntry(fixture.status_entry_id).?.command_output_entry_id == null);
         try expectRecordedCommandOutputAnchor(&runtime, first_live_entry_id);
         try std.testing.expectEqual(repaint_count_before, runtime.render_requests.pendingReasonCount());
@@ -12842,20 +12076,20 @@ fn checkRecordedCommandOutputConsolidationAllocationFailuresImpl(alloc: Allocato
         };
     };
 
-    const rendered_after = try renderEntriesToBytes(std.testing.allocator, runtime.entries.items, 80);
+    const rendered_after = try renderEntriesToBytes(std.testing.allocator, runtime.notebook.entries.items, 80);
     defer std.testing.allocator.free(rendered_after);
     try std.testing.expectEqualStrings(rendered_before, rendered_after);
-    try std.testing.expectEqual(entry_count_before, runtime.entries.items.len);
-    try std.testing.expectEqual(next_entry_id_before, runtime.next_entry_id);
+    try std.testing.expectEqual(entry_count_before, runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(next_entry_id_before, runtime.notebook.next_entry_id);
     try std.testing.expectEqual(retained_before, transcript_store.retainedStructuredBytes(&runtime));
-    try std.testing.expectEqual(@as(usize, 1), runtime.command_output_blocks.items.len);
-    const block = runtime.command_output_blocks.items[0];
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.command_output_blocks.items.len);
+    const block = runtime.notebook.command_output_blocks.items[0];
     try std.testing.expect(block.entry_id != null);
     try std.testing.expectEqual(@as(usize, 0), block.live_entry_ids.items.len);
     try std.testing.expectEqual(@as(usize, 2), block.source_entry_ids.items.len);
     try std.testing.expectEqualStrings("one", block.lines.items[0].text);
     try std.testing.expectEqualStrings("two", block.lines.items[1].text);
-    try std.testing.expect(runtime.command_output_display.open_command_block == null);
+    try std.testing.expect(runtime.notebook.command_output_display.open_command_block == null);
     try std.testing.expectEqual(block.entry_id, runtime.toolDetailForEntry(fixture.status_entry_id).?.command_output_entry_id);
     try expectRecordedCommandOutputAnchor(&runtime, first_live_entry_id);
     try std.testing.expectEqual(@as(usize, 1), runtime.render_requests.pendingReasonCount());
@@ -12872,7 +12106,7 @@ fn checkRecordedCommandOutputConsolidationAllocationFailures(alloc: Allocator) !
 
 test "recorded command output consolidation is atomic across allocation failures" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         checkRecordedCommandOutputConsolidationAllocationFailures,
         .{},
     );
@@ -12883,7 +12117,7 @@ test "recorded command output consolidation preserves a capped canonical anchor 
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(48, 12, 8),
         .owned_top_row = 1,
-        .max_transcript_bytes = 64,
+        .notebook = .{ .max_transcript_bytes = 64 },
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
@@ -12919,7 +12153,7 @@ test "recorded command output consolidation preserves a capped canonical anchor 
     var committed_source = try runtime.prepareTranscriptSource(alloc, null);
     defer committed_source.deinit(alloc);
     try std.testing.expect(committed_source.recorded_entries_authoritative);
-    try std.testing.expect(committed_source.bytes.len > runtime.transcript.items.len);
+    try std.testing.expect(committed_source.bytes.len > runtime.notebook.transcript.items.len);
     var committed_prepared = try runtime.prepareTranscriptSurfacePaintForArea(
         alloc,
         &metrics,
@@ -12955,7 +12189,7 @@ test "recorded command output consolidation preserves a capped canonical anchor 
         retained_before,
         transcript_store.retainedStructuredBytes(&runtime),
     );
-    try std.testing.expectEqual(@as(usize, 2), runtime.command_output_blocks.items[0].lines.items.len);
+    try std.testing.expectEqual(@as(usize, 2), runtime.notebook.command_output_blocks.items[0].lines.items.len);
     var consolidated_source = try runtime.prepareTranscriptSource(alloc, null);
     defer consolidated_source.deinit(alloc);
     try std.testing.expectEqualStrings(committed_source.bytes, consolidated_source.bytes);
@@ -12966,7 +12200,7 @@ test "recorded command output consolidation preserves a capped canonical anchor 
 }
 
 test "recorded command output completion does not allocate without a matching block" {
-    const alloc = std.testing.allocator;
+    const alloc = testing_allocator.no_resize;
     var runtime = TranscriptRuntime{ .layout = transcriptTestLayout(80, 12, 8) };
     defer runtime.deinit(alloc);
     var metrics = Metrics{};
@@ -12985,7 +12219,7 @@ test "recorded command output completion does not allocate without a matching bl
         true,
     );
     try std.testing.expectEqualDeep(styles, runtime.command_output_render.styles);
-    try std.testing.expect(runtime.command_output_display.open_command_block == null);
+    try std.testing.expect(runtime.notebook.command_output_display.open_command_block == null);
 
     const open_id = types.ToolLifecycleId{ .turn_id = 81, .call_id = "open-command" };
     try runtime.writeCommandOutputChunkForLifecycle(
@@ -12997,9 +12231,9 @@ test "recorded command output completion does not allocate without a matching bl
         "open\n",
         true,
     );
-    const entry_count_before = runtime.entries.items.len;
-    const next_entry_id_before = runtime.next_entry_id;
-    const display_before = runtime.command_output_display;
+    const entry_count_before = runtime.notebook.entries.items.len;
+    const next_entry_id_before = runtime.notebook.next_entry_id;
+    const display_before = runtime.notebook.command_output_display;
     const mismatch_id = types.ToolLifecycleId{ .turn_id = 82, .call_id = "other-command" };
     var mismatch_failing = std.testing.FailingAllocator.init(
         alloc,
@@ -13014,74 +12248,13 @@ test "recorded command output completion does not allocate without a matching bl
     );
 
     try std.testing.expectEqualDeep(styles, runtime.command_output_render.styles);
-    try std.testing.expectEqual(entry_count_before, runtime.entries.items.len);
-    try std.testing.expectEqual(next_entry_id_before, runtime.next_entry_id);
-    try std.testing.expectEqual(display_before.open_command_block, runtime.command_output_display.open_command_block);
-}
-
-test "recorded command output consolidation preserves its anchor when retention changes" {
-    const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{ .layout = transcriptTestLayout(80, 12, 8) };
-    defer runtime.deinit(alloc);
-    const fixture = try setupRecordedCommandOutputAtomicFixture(&runtime, alloc);
-    var metrics = Metrics{};
-    const styles = commandOutputAnsiTestStyles();
-
-    try runtime.writeCommandOutputChunkForLifecycle(
-        alloc,
-        &metrics,
-        styles,
-        fixture.lifecycle_id,
-        .stdout,
-        "one\n",
-        true,
-    );
-    try runtime.writeCommandOutputChunkForLifecycle(
-        alloc,
-        &metrics,
-        styles,
-        fixture.lifecycle_id,
-        .stdout,
-        "two\n",
-        true,
-    );
-    const retained_before = transcript_store.retainedStructuredBytes(&runtime);
-    runtime.max_retained_transcript_bytes = retained_before - 1;
-    try runtime.enableShadowVt(alloc);
-    try installStableAnchorForTest(
-        &runtime,
-        alloc,
-        "pre-retention source\n",
-        testSelection(0),
-        0,
-        3,
-        1,
-        91,
-    );
-    try std.testing.expectEqual(
-        transcript_runtime.TranscriptCommitDiagnosticState.stable,
-        runtime.transcriptCommitDiagnostic().state,
-    );
-    const committed_history_visual_offset = try stableHistoryVisualOffsetForTest(&runtime);
-
-    try runtime.flushCommandOutputSummaryForLifecycle(
-        alloc,
-        &metrics,
-        styles,
-        fixture.lifecycle_id,
-        true,
-    );
-
-    try std.testing.expect(transcript_store.retainedStructuredBytes(&runtime) <= runtime.max_retained_transcript_bytes);
-    try std.testing.expect(runtime.command_output_blocks.items[0].lines.items.len < 2);
-    try expectStableNormalBufferRecoveryForTest(
-        &runtime,
-        committed_history_visual_offset,
-    );
+    try std.testing.expectEqual(entry_count_before, runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(next_entry_id_before, runtime.notebook.next_entry_id);
+    try std.testing.expectEqual(display_before.open_command_block, runtime.notebook.command_output_display.open_command_block);
 }
 
 test "writeTranscriptBytes does NOT append an entry" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
     const alloc = std.testing.allocator;
 
@@ -13092,8 +12265,8 @@ test "writeTranscriptBytes does NOT append an entry" {
     try runtime.initViewport(&metrics, 5);
     try runtime.writeTranscriptBytes(alloc, &metrics, "structured writer bytes\n", true);
 
-    try std.testing.expectEqual(@as(usize, 0), runtime.entries.items.len);
-    try std.testing.expect(std.mem.indexOf(u8, runtime.transcript.items, "structured writer bytes") != null);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.entries.items.len);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "structured writer bytes") != null);
 }
 
 test "appendReplaceableTranscriptLineSilent mirrors a raw_bytes entry" {
@@ -13102,10 +12275,10 @@ test "appendReplaceableTranscriptLineSilent mirrors a raw_bytes entry" {
     defer runtime.deinit(alloc);
 
     _ = try runtime.appendReplaceableTranscriptLineSilent(alloc, "Thinking...\n");
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-    try std.testing.expect(runtime.entries.items[0] == .raw_bytes);
-    try std.testing.expectEqualStrings("Thinking...\n", runtime.entries.items[0].raw_bytes.bytes);
-    try std.testing.expect(runtime.replaceable_last_line);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+    try std.testing.expect(runtime.notebook.entries.items[0] == .raw_bytes);
+    try std.testing.expectEqualStrings("Thinking...\n", runtime.notebook.entries.items[0].raw_bytes.bytes);
+    try std.testing.expect(runtime.notebook.replaceable_last_line);
 }
 
 test "classified replaceable append stores raw entry class" {
@@ -13124,13 +12297,13 @@ test "replaceTrailingTranscriptLineSilent swaps the trailing entry's bytes in pl
     defer runtime.deinit(alloc);
 
     _ = try runtime.appendReplaceableTranscriptLineSilent(alloc, "Thinking...\n");
-    const initial_id = runtime.entries.items[0].id();
+    const initial_id = runtime.notebook.entries.items[0].id();
 
     const replaced = try runtime.replaceTrailingTranscriptLineSilent(alloc, "Thinking... done\n");
     try std.testing.expect(replaced);
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-    try std.testing.expectEqual(initial_id, runtime.entries.items[0].id());
-    try std.testing.expectEqualStrings("Thinking... done\n", runtime.entries.items[0].raw_bytes.bytes);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(initial_id, runtime.notebook.entries.items[0].id());
+    try std.testing.expectEqualStrings("Thinking... done\n", runtime.notebook.entries.items[0].raw_bytes.bytes);
 }
 
 test "updateRawBytesEntry swaps bytes when entry is trailing" {
@@ -13140,14 +12313,14 @@ test "updateRawBytesEntry swaps bytes when entry is trailing" {
 
     const entry_id = try runtime.appendReplaceableTranscriptLineSilent(alloc, "modal v1\n");
     try std.testing.expect(entry_id != 0);
-    try std.testing.expectEqualStrings("modal v1\n", runtime.entries.items[0].raw_bytes.bytes);
+    try std.testing.expectEqualStrings("modal v1\n", runtime.notebook.entries.items[0].raw_bytes.bytes);
 
     const ok = try runtime.updateRawBytesEntry(alloc, entry_id, "modal v2\n");
     try std.testing.expect(ok);
-    try std.testing.expectEqualStrings("modal v2\n", runtime.entries.items[0].raw_bytes.bytes);
-    try std.testing.expectEqualStrings("modal v2\n", runtime.transcript.items);
-    try std.testing.expect(runtime.replaceable_last_line);
-    try std.testing.expectEqual(runtime.transcript.items.len - "modal v2\n".len, runtime.replaceable_start);
+    try std.testing.expectEqualStrings("modal v2\n", runtime.notebook.entries.items[0].raw_bytes.bytes);
+    try std.testing.expectEqualStrings("modal v2\n", runtime.notebook.transcript.items);
+    try std.testing.expect(runtime.notebook.replaceable_last_line);
+    try std.testing.expectEqual(runtime.notebook.transcript.items.len - "modal v2\n".len, runtime.notebook.replaceable_start);
 }
 
 test "updateRawBytesEntry swaps bytes when entry is in middle" {
@@ -13158,16 +12331,16 @@ test "updateRawBytesEntry swaps bytes when entry is in middle" {
     const id_a = try runtime.appendReplaceableTranscriptLineSilent(alloc, "block A\n");
     const dup_b = try alloc.dupe(u8, "block B\n");
     _ = try runtime.appendRawBytesEntry(alloc, dup_b);
-    try runtime.transcript.appendSlice(alloc, "block B\n");
+    try runtime.notebook.transcript.appendSlice(alloc, "block B\n");
 
     const ok = try runtime.updateRawBytesEntry(alloc, id_a, "block A updated\n");
     try std.testing.expect(ok);
-    try std.testing.expectEqualStrings("block A updated\n", runtime.entries.items[0].raw_bytes.bytes);
-    try std.testing.expect(runtime.entries.items[1] == .raw_bytes);
-    try std.testing.expectEqualStrings("block B\n", runtime.entries.items[1].raw_bytes.bytes);
-    try std.testing.expect(std.mem.indexOf(u8, runtime.transcript.items, "block A updated\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, runtime.transcript.items, "block B\n") != null);
-    try std.testing.expect(!runtime.replaceable_last_line);
+    try std.testing.expectEqualStrings("block A updated\n", runtime.notebook.entries.items[0].raw_bytes.bytes);
+    try std.testing.expect(runtime.notebook.entries.items[1] == .raw_bytes);
+    try std.testing.expectEqualStrings("block B\n", runtime.notebook.entries.items[1].raw_bytes.bytes);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "block A updated\n") != null);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "block B\n") != null);
+    try std.testing.expect(!runtime.notebook.replaceable_last_line);
 }
 
 test "updateRawBytesEntry returns false for unknown id" {
@@ -13178,7 +12351,7 @@ test "updateRawBytesEntry returns false for unknown id" {
     _ = try runtime.appendReplaceableTranscriptLineSilent(alloc, "existing\n");
     const ok = try runtime.updateRawBytesEntry(alloc, 9999, "nope\n");
     try std.testing.expect(!ok);
-    try std.testing.expectEqualStrings("existing\n", runtime.entries.items[0].raw_bytes.bytes);
+    try std.testing.expectEqualStrings("existing\n", runtime.notebook.entries.items[0].raw_bytes.bytes);
 }
 
 test "updateRawBytesEntry returns false for non-raw_bytes entry" {
@@ -13200,20 +12373,28 @@ test "updateRawBytesEntry updates modal entry in place after intervening append"
     const modal_id = try runtime.appendReplaceableTranscriptLineSilent(alloc, "modal v1\n");
     const stream_dup = try alloc.dupe(u8, "stream chunk\n");
     _ = try runtime.appendRawBytesEntry(alloc, stream_dup);
-    try runtime.transcript.appendSlice(alloc, "stream chunk\n");
+    try runtime.notebook.transcript.appendSlice(alloc, "stream chunk\n");
 
     const ok = try runtime.updateRawBytesEntry(alloc, modal_id, "modal v2\n");
     try std.testing.expect(ok);
-    try std.testing.expectEqual(@as(usize, 2), runtime.entries.items.len);
-    try std.testing.expectEqualStrings("modal v2\n", runtime.entries.items[0].raw_bytes.bytes);
-    try std.testing.expect(std.mem.indexOf(u8, runtime.transcript.items, "modal v2\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, runtime.transcript.items, "stream chunk\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, runtime.transcript.items, "modal v1") == null);
+    try std.testing.expectEqual(@as(usize, 2), runtime.notebook.entries.items.len);
+    try std.testing.expectEqualStrings("modal v2\n", runtime.notebook.entries.items[0].raw_bytes.bytes);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "modal v2\n") != null);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "stream chunk\n") != null);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "modal v1") == null);
 }
 
 test "tool status raw entry updates after command output appends" {
     const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{};
+    var runtime = TranscriptRuntime{ .layout = .{
+        .rows = 24,
+        .cols = 80,
+        .content_bottom = 21,
+        .divider_top_row = 22,
+        .input_row = 23,
+        .divider_bottom_row = 24,
+        .hint_row = 22,
+    } };
     defer runtime.deinit(alloc);
     var metrics = Metrics{};
 
@@ -13230,13 +12411,29 @@ test "tool status raw entry updates after command output appends" {
     try std.testing.expect(updated);
     var source = try runtime.prepareTranscriptSource(alloc, null);
     defer source.deinit(alloc);
-    try std.testing.expect(std.mem.indexOf(u8, source.bytes, "Ran npm test") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source.bytes, "│ ok") != null);
-    try std.testing.expect(std.mem.indexOf(u8, source.bytes, "Running npm test") == null);
+    try std.testing.expect(std.mem.find(u8, source.bytes, "Ran npm test") != null);
+    try std.testing.expect(std.mem.find(u8, source.bytes, "│ ok") == null);
+    try std.testing.expect(std.mem.find(u8, source.bytes, "Running npm test") == null);
+
+    runtime.full_transcript.depth = .full;
+    var projection = try runtime.buildFullTranscriptProjection(alloc, null);
+    defer projection.deinit(alloc);
+    const full = try full_transcript_screen.renderProjectionViewportSourceInterruptible(
+        alloc,
+        &projection,
+        null,
+        runtime.layout.cols,
+        64,
+        0,
+        null,
+    );
+    defer alloc.free(full);
+    try std.testing.expect(std.mem.find(u8, full, "    ok") != null);
+    try std.testing.expect(std.mem.find(u8, full, "Running npm test") == null);
 }
 
 test "advanceCursor row advance matches visualRowsForLine - 1 for wrap-exact content" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     var runtime = TranscriptRuntime{
@@ -13263,7 +12460,7 @@ test "advanceCursor row advance matches visualRowsForLine - 1 for wrap-exact con
 }
 
 test "advanceCursor row advance matches visualRowsForLine - 1 across hard newlines" {
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     var runtime = TranscriptRuntime{
@@ -13291,7 +12488,7 @@ test "advanceCursor row advance matches visualRowsForLine - 1 across hard newlin
 
 test "writeTranscriptBytes mid-row continuation defers scroll after first paint" {
     const alloc = std.testing.allocator;
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     var runtime = TranscriptRuntime{
@@ -13326,7 +12523,7 @@ test "writeTranscriptBytes mid-row continuation defers scroll after first paint"
 
 test "appendReplaceableTranscriptLine does not emit scroll (buffer-only)" {
     const alloc = std.testing.allocator;
-    var sink = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink = try testSink();
     defer sink.close(io_mod.getIo());
 
     var runtime = TranscriptRuntime{
@@ -13365,9 +12562,9 @@ test "appendReplaceableTranscriptLine does not emit scroll (buffer-only)" {
 test "streamed chunk-split produces same viewport as single emission" {
     const alloc = std.testing.allocator;
 
-    var sink1 = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink1 = try testSink();
     defer sink1.close(io_mod.getIo());
-    var sink2 = try io_mod.openNullDevice(io_mod.getIo(), .{ .mode = .write_only });
+    var sink2 = try testSink();
     defer sink2.close(io_mod.getIo());
 
     const layout: Layout = .{
@@ -13413,12 +12610,8 @@ test "streamed chunk-split produces same viewport as single emission" {
     try std.testing.expectEqual(single.cursor_col, split.cursor_col);
 }
 
-fn lifecycleTestRuntime(max_retained_bytes: ?usize) TranscriptRuntime {
-    var runtime = TranscriptRuntime{
-        .layout = transcriptTestLayout(80, 24, 20),
-    };
-    if (max_retained_bytes) |value| runtime.max_retained_transcript_bytes = value;
-    return runtime;
+fn lifecycleTestRuntime() TranscriptRuntime {
+    return .{ .layout = transcriptTestLayout(80, 24, 20) };
 }
 
 fn lifecycleId(turn_id: u64, call_id: []const u8) types.ToolLifecycleId {
@@ -13444,7 +12637,7 @@ test "current compact projection groups tool rows without mutating entries" {
     const alloc = std.testing.allocator;
     defer user_message_card.setStyle(false, null);
     user_message_card.setStyle(false, null);
-    var runtime = lifecycleTestRuntime(null);
+    var runtime = lifecycleTestRuntime();
     defer runtime.deinit(alloc);
 
     const read_id = lifecycleId(1, "read");
@@ -13471,17 +12664,19 @@ test "current compact projection groups tool rows without mutating entries" {
         .outcome = .{ .kind = .failed, .summary = "Edit failed" },
     } });
 
-    const entry_count = runtime.entries.items.len;
+    const entry_count = runtime.notebook.entries.items.len;
     var compact = try runtime.prepareTranscriptSource(alloc, null);
     defer compact.deinit(alloc);
+    // The failed edit is not a command, so its row says only that it failed,
+    // in the failure style, and the header does not count it.
     try std.testing.expect(std.mem.find(
         u8,
         compact.bytes,
-        "\x1b[38;5;255m●\x1b[0m \x1b[38;5;245m2 tool calls · 1 read · 1 edit · 1 failed\x1b[0m\n" ++
+        "\x1b[38;5;255m●\x1b[0m \x1b[38;5;245mRead a file\x1b[0m\n" ++
             "\x1b[38;5;245m├ Read file\x1b[0m\n" ++
-            "\x1b[38;5;245m└ Edit failed\x1b[0m",
+            "\x1b[38;5;245m└ \x1b[38;5;245mEdit failed\x1b[0m\x1b[38;5;245m\x1b[0m",
     ) != null);
-    try std.testing.expectEqual(entry_count, runtime.entries.items.len);
+    try std.testing.expectEqual(entry_count, runtime.notebook.entries.items.len);
 }
 
 test "current compact projection finalizes tool groups from turn finished fallbacks" {
@@ -13494,14 +12689,14 @@ test "current compact projection finalizes tool groups from turn finished fallba
         fallback_disposition: ?transcript_blocks.ToolFallbackDisposition,
         summary_text: []const u8,
     }{
-        .{ .call_id = "unreported", .provisional = false, .turn_outcome = .completed, .detail_outcome = .completed, .fallback_disposition = .completion_unreported, .summary_text = "1 tool call · 1 read · 1 unreported" },
-        .{ .call_id = "not-executed", .provisional = true, .turn_outcome = .completed, .detail_outcome = .completed, .fallback_disposition = .not_executed, .summary_text = "1 tool call · 1 read · 1 not executed" },
-        .{ .call_id = "interrupted", .provisional = false, .turn_outcome = .interrupted, .detail_outcome = .cancelled, .fallback_disposition = null, .summary_text = "1 cancelled" },
+        .{ .call_id = "unreported", .provisional = false, .turn_outcome = .completed, .detail_outcome = .completed, .fallback_disposition = .completion_unreported, .summary_text = "Tool completion was not reported" },
+        .{ .call_id = "not-executed", .provisional = true, .turn_outcome = .completed, .detail_outcome = .completed, .fallback_disposition = .not_executed, .summary_text = "Tool was not executed" },
+        .{ .call_id = "interrupted", .provisional = false, .turn_outcome = .interrupted, .detail_outcome = .cancelled, .fallback_disposition = null, .summary_text = "Tool cancelled" },
         .{ .call_id = "failed", .provisional = false, .turn_outcome = .failed, .detail_outcome = .failed, .fallback_disposition = null, .summary_text = "Tool failed" },
     };
 
     for (cases) |case| {
-        var runtime = lifecycleTestRuntime(null);
+        var runtime = lifecycleTestRuntime();
         defer runtime.deinit(alloc);
 
         const id = lifecycleId(1, case.call_id);
@@ -13542,7 +12737,7 @@ test "current compact projection finalizes tool groups from turn finished fallba
 }
 
 fn checkCompactParallelFallbackAllocationFailuresImpl(alloc: Allocator) !void {
-    var runtime = lifecycleTestRuntime(null);
+    var runtime = lifecycleTestRuntime();
     defer runtime.deinit(alloc);
     const ids = [_]types.ToolLifecycleId{
         lifecycleId(1, "provisional-a"),
@@ -13602,7 +12797,7 @@ fn checkCompactParallelFallbackAllocationFailures(alloc: Allocator) !void {
 
 test "compact parallel fallbacks are atomic across allocation failures" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         checkCompactParallelFallbackAllocationFailures,
         .{},
     );
@@ -13619,7 +12814,7 @@ fn prepareTurnFinishedAnchor(runtime: *TranscriptRuntime, alloc: Allocator) !voi
     try installStableAnchorForTest(
         runtime,
         alloc,
-        runtime.transcript.items,
+        runtime.notebook.transcript.items,
         testSelection(0),
         0,
         4,
@@ -13655,7 +12850,7 @@ test "preserving batch lifecycle rewrite keeps a capped canonical anchor" {
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(48, 12, 8),
         .owned_top_row = 1,
-        .max_transcript_bytes = 64,
+        .notebook = .{ .max_transcript_bytes = 64 },
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
@@ -13674,7 +12869,7 @@ test "preserving batch lifecycle rewrite keeps a capped canonical anchor" {
     var committed_source = try runtime.prepareTranscriptSource(alloc, null);
     defer committed_source.deinit(alloc);
     try std.testing.expect(committed_source.recorded_entries_authoritative);
-    try std.testing.expect(committed_source.bytes.len > runtime.transcript.items.len);
+    try std.testing.expect(committed_source.bytes.len > runtime.notebook.transcript.items.len);
     var committed_prepared = try runtime.prepareTranscriptSurfacePaintForArea(
         alloc,
         &metrics,
@@ -13716,28 +12911,6 @@ test "preserving batch lifecycle rewrite keeps a capped canonical anchor" {
     ) != null);
 }
 
-test "turn finished anchor preservation keeps a same-epoch retention rewrite" {
-    const alloc = std.testing.allocator;
-
-    var runtime = TranscriptRuntime{
-        .layout = transcriptTestLayout(40, 8, 4),
-        .owned_top_row = 1,
-    };
-    defer runtime.deinit(alloc);
-    try prepareTurnFinishedAnchor(&runtime, alloc);
-    const committed_history_visual_offset = try stableHistoryVisualOffsetForTest(&runtime);
-    runtime.max_retained_transcript_bytes = 0;
-
-    _ = try runtime.applyToolLifecyclePreservingNormalBufferAnchor(alloc, .{
-        .turn_finished = .{ .turn_id = 1, .outcome = .interrupted },
-    });
-
-    try expectStableNormalBufferRecoveryForTest(
-        &runtime,
-        committed_history_visual_offset,
-    );
-}
-
 test "turn finished anchor preservation falls back for strict mode or geometry blocker" {
     const alloc = std.testing.allocator;
 
@@ -13748,7 +12921,7 @@ test "turn finished anchor preservation falls back for strict mode or geometry b
         };
         defer runtime.deinit(alloc);
         try prepareTurnFinishedAnchor(&runtime, alloc);
-        runtime.max_transcript_bytes = 1;
+        runtime.notebook.max_transcript_bytes = 1;
 
         _ = try runtime.applyToolLifecycle(alloc, .{
             .turn_finished = .{ .turn_id = 1, .outcome = .interrupted },
@@ -13802,7 +12975,7 @@ test "untrimmed pinned status replacement preserves anchor through scroll transi
     try installStableAnchorForTest(
         &runtime,
         alloc,
-        runtime.transcript.items,
+        runtime.notebook.transcript.items,
         testSelection(0),
         0,
         4,
@@ -13868,7 +13041,7 @@ test "untrimmed pinned status replacement preserves anchor through scroll transi
         transcript_runtime.TranscriptCommitDiagnosticState.stable,
         runtime.transcriptCommitDiagnostic().state,
     );
-    try std.testing.expect(runtime.transcript_cache_origin_untrimmed);
+    try std.testing.expect(runtime.notebook.transcript_cache_origin_untrimmed);
 
     var next_source = try runtime.prepareTranscriptSource(alloc, null);
     defer next_source.deinit(alloc);
@@ -13879,7 +13052,7 @@ test "untrimmed pinned status replacement preserves anchor through scroll transi
 
 test "command terminal replacement preserves committed scrollback anchor" {
     const alloc = std.testing.allocator;
-    var runtime = lifecycleTestRuntime(null);
+    var runtime = lifecycleTestRuntime();
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
 
@@ -13899,7 +13072,7 @@ test "command terminal replacement preserves committed scrollback anchor" {
     try installStableAnchorForTest(
         &runtime,
         alloc,
-        runtime.transcript.items,
+        runtime.notebook.transcript.items,
         testSelection(0),
         0,
         4,
@@ -13931,7 +13104,7 @@ test "pinned status admission preserves an authoritative committed anchor" {
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(40, 8, 4),
         .owned_top_row = 1,
-        .max_transcript_bytes = 64,
+        .notebook = .{ .max_transcript_bytes = 64 },
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
@@ -13951,7 +13124,7 @@ test "pinned status admission preserves an authoritative committed anchor" {
     var committed_source = try runtime.prepareTranscriptSource(alloc, null);
     defer committed_source.deinit(alloc);
     try std.testing.expect(committed_source.recorded_entries_authoritative);
-    try std.testing.expect(committed_source.bytes.len > runtime.transcript.items.len);
+    try std.testing.expect(committed_source.bytes.len > runtime.notebook.transcript.items.len);
     try installStableAnchorForTest(
         &runtime,
         alloc,
@@ -13995,96 +13168,8 @@ test "pinned status admission preserves an authoritative committed anchor" {
     try std.testing.expectEqual(@as(usize, 2), runtime.lifecyclePinCount());
 }
 
-test "pinned status admission preserves an anchor when retention prunes its source" {
+test "pinned status replacement preserves authoritative cache changes and rebases geometry" {
     const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{
-        .layout = transcriptTestLayout(40, 8, 4),
-        .owned_top_row = 1,
-    };
-    defer runtime.deinit(alloc);
-    try runtime.enableShadowVt(alloc);
-
-    _ = try runtime.appendRawTranscriptEntryClassified(
-        alloc,
-        "anchored transcript\n",
-        .subagent_status,
-    );
-    var committed_source = try runtime.prepareTranscriptSource(alloc, null);
-    defer committed_source.deinit(alloc);
-    try installStableAnchorForTest(
-        &runtime,
-        alloc,
-        committed_source.bytes,
-        testSelection(0),
-        0,
-        4,
-        1,
-        1,
-    );
-    const committed_history_visual_offset = try stableHistoryVisualOffsetForTest(&runtime);
-    runtime.max_retained_transcript_bytes = "pending\n".len;
-
-    _ = try transcript_store.appendPinnedToolStatusAtomic(
-        &runtime,
-        alloc,
-        "pending\n",
-    );
-
-    try expectStableNormalBufferRecoveryForTest(
-        &runtime,
-        committed_history_visual_offset,
-    );
-    var retained_source = try runtime.prepareTranscriptSource(alloc, null);
-    defer retained_source.deinit(alloc);
-    try std.testing.expectEqual(
-        @as(usize, 0),
-        std.mem.count(u8, retained_source.bytes, "anchored transcript"),
-    );
-    try std.testing.expectEqual(@as(usize, 1), runtime.lifecyclePinCount());
-}
-
-test "pinned status replacement preserves authoritative cache changes and rebases retention or geometry" {
-    const alloc = std.testing.allocator;
-
-    {
-        var runtime = TranscriptRuntime{
-            .layout = transcriptTestLayout(40, 8, 4),
-            .owned_top_row = 1,
-        };
-        defer runtime.deinit(alloc);
-        try runtime.enableShadowVt(alloc);
-        _ = try runtime.appendRawTranscriptEntryClassified(
-            alloc,
-            "ordinary retained entry\n",
-            .subagent_status,
-        );
-        const entry_id = try transcript_store.appendPinnedToolStatusAtomic(
-            &runtime,
-            alloc,
-            "pending\n",
-        );
-        runtime.max_retained_transcript_bytes = transcript_store.retainedStructuredBytes(&runtime);
-        try installStableAnchorForTest(
-            &runtime,
-            alloc,
-            runtime.transcript.items,
-            testSelection(0),
-            0,
-            4,
-            1,
-            1,
-        );
-        try std.testing.expect(try transcript_store.replacePinnedToolStatusAtomic(
-            &runtime,
-            alloc,
-            entry_id,
-            "replacement that requires structured retention\n",
-        ));
-        try std.testing.expectEqual(
-            transcript_runtime.TranscriptCommitDiagnosticState.invalid,
-            runtime.transcriptCommitDiagnostic().state,
-        );
-    }
 
     {
         var runtime = TranscriptRuntime{
@@ -14098,11 +13183,11 @@ test "pinned status replacement preserves authoritative cache changes and rebase
             alloc,
             "old\n",
         );
-        runtime.max_transcript_bytes = runtime.transcript.items.len;
+        runtime.notebook.max_transcript_bytes = runtime.notebook.transcript.items.len;
         try installStableAnchorForTest(
             &runtime,
             alloc,
-            runtime.transcript.items,
+            runtime.notebook.transcript.items,
             testSelection(0),
             0,
             4,
@@ -14127,7 +13212,7 @@ test "pinned status replacement preserves authoritative cache changes and rebase
         var runtime = TranscriptRuntime{
             .layout = transcriptTestLayout(40, 8, 4),
             .owned_top_row = 1,
-            .max_transcript_bytes = 5,
+            .notebook = .{ .max_transcript_bytes = 5 },
         };
         defer runtime.deinit(alloc);
         try runtime.enableShadowVt(alloc);
@@ -14136,11 +13221,11 @@ test "pinned status replacement preserves authoritative cache changes and rebase
             alloc,
             "old\npinned\nstatus",
         );
-        try std.testing.expect(runtime.transcript.items.len <= runtime.max_transcript_bytes);
+        try std.testing.expect(runtime.notebook.transcript.items.len <= runtime.notebook.max_transcript_bytes);
         var committed_source = try runtime.prepareTranscriptSource(alloc, null);
         defer committed_source.deinit(alloc);
         try std.testing.expect(committed_source.recorded_entries_authoritative);
-        try std.testing.expect(committed_source.bytes.len > runtime.transcript.items.len);
+        try std.testing.expect(committed_source.bytes.len > runtime.notebook.transcript.items.len);
         try installStableAnchorForTest(
             &runtime,
             alloc,
@@ -14180,7 +13265,7 @@ test "pinned status replacement preserves authoritative cache changes and rebase
         try installStableAnchorForTest(
             &runtime,
             alloc,
-            runtime.transcript.items,
+            runtime.notebook.transcript.items,
             testSelection(0),
             0,
             4,
@@ -14202,18 +13287,185 @@ test "pinned status replacement preserves authoritative cache changes and rebase
     }
 }
 
-test "visual epoch replaces ordinary entries and preserves live tool identities" {
+test "visual epoch retains full history across repeated clears and compact rebuilds" {
     const alloc = std.testing.allocator;
-    var runtime = lifecycleTestRuntime(null);
+    var runtime = lifecycleTestRuntime();
     defer runtime.deinit(alloc);
 
+    _ = try runtime.appendRawTranscriptEntryClassified(alloc, "old welcome\n", .welcome);
+    const old_id = try runtime.appendRawTranscriptEntryClassified(alloc, "retained answer\n", .subagent_status);
+    _ = try runtime.appendSemanticNotice(alloc, .{
+        .topic = "history",
+        .tone = .information,
+        .body = "retained notice",
+    });
+    const retained_bytes = runtime.notebook.entries.items[1].raw_bytes.bytes.ptr;
+
+    for (0..3) |_| {
+        try runtime.resetVisualEpoch(alloc, "current welcome\n");
+        try std.testing.expectEqual(@as(usize, 3), runtime.notebook.entries.items.len);
+        try std.testing.expectEqual(old_id, runtime.notebook.entries.items[1].id());
+        try std.testing.expectEqual(retained_bytes, runtime.notebook.entries.items[1].raw_bytes.bytes.ptr);
+        try std.testing.expect(runtime.notebook.entries.items[1].raw_bytes.inline_hidden);
+        try std.testing.expect(runtime.notebook.entries.items[2].semantic_notice.inline_hidden);
+        try std.testing.expectEqualStrings("current welcome\n", runtime.notebook.transcript.items);
+
+        var compact = try runtime.prepareTranscriptSource(alloc, null);
+        defer compact.deinit(alloc);
+        try std.testing.expect(std.mem.find(u8, compact.bytes, "retained") == null);
+
+        var projection = try runtime.buildFullTranscriptProjection(alloc, null);
+        defer projection.deinit(alloc);
+        const full = try full_transcript_screen.renderProjectionViewportSourceInterruptible(
+            alloc,
+            &projection,
+            null,
+            runtime.layout.cols,
+            64,
+            0,
+            null,
+        );
+        defer alloc.free(full);
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, full, "retained answer"));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, full, "retained notice"));
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, full, "current welcome"));
+        try std.testing.expect(std.mem.find(u8, full, "old welcome") == null);
+    }
+
+    _ = try runtime.appendRawTranscriptEntryClassified(alloc, "new answer\n", .subagent_status);
+    var compact = try runtime.prepareTranscriptSource(alloc, null);
+    defer compact.deinit(alloc);
+    try std.testing.expect(std.mem.find(u8, compact.bytes, "new answer") != null);
+    try std.testing.expect(std.mem.find(u8, compact.bytes, "retained") == null);
+
+    runtime.clearTranscript(alloc);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.transcript.items.len);
+}
+
+test "visual epoch preserves monotonic entry IDs across repeated clears" {
+    const alloc = std.testing.allocator;
+    for ([_]bool{ true, false }) |has_original_welcome| {
+        var runtime = lifecycleTestRuntime();
+        defer runtime.deinit(alloc);
+        if (has_original_welcome) {
+            _ = try runtime.appendRawTranscriptEntryClassified(alloc, "original welcome\n", .welcome);
+            runtime.notebook.entries.items[0].raw_bytes.created_at_ms = 1234;
+        }
+        var ordinary_ids: [300]u32 = undefined;
+        for (&ordinary_ids) |*id| {
+            id.* = try runtime.appendRawTranscriptEntryClassified(alloc, "retained answer\n", .subagent_status);
+        }
+        const welcome_index: usize = if (has_original_welcome) 0 else ordinary_ids.len;
+        const welcome_id = if (has_original_welcome) runtime.notebook.entries.items[0].id() else runtime.notebook.next_entry_id;
+        var welcome_created_at: ?i64 = if (has_original_welcome) 1234 else null;
+        const expected_next_id = runtime.notebook.next_entry_id + @as(u32, if (has_original_welcome) 0 else 1);
+
+        for (0..3) |_| {
+            try runtime.resetVisualEpoch(alloc, "current welcome\n");
+            try std.testing.expectEqual(@as(usize, ordinary_ids.len + 1), runtime.notebook.entries.items.len);
+            try std.testing.expectEqual(expected_next_id, runtime.notebook.next_entry_id);
+            const welcome_entry = runtime.notebook.entries.items[welcome_index].raw_bytes;
+            try std.testing.expectEqual(welcome_id, welcome_entry.id);
+            try std.testing.expectEqualStrings("current welcome\n", welcome_entry.bytes);
+            if (welcome_created_at) |created_at| {
+                try std.testing.expectEqual(created_at, welcome_entry.created_at_ms);
+            } else {
+                welcome_created_at = welcome_entry.created_at_ms;
+            }
+            var welcome_count: usize = 0;
+            var ordinary_index: usize = 0;
+            for (runtime.notebook.entries.items, 0..) |entry, index| {
+                if (index > 0) try std.testing.expect(runtime.notebook.entries.items[index - 1].id() < entry.id());
+                if (entry == .raw_bytes and entry.raw_bytes.class == .welcome) {
+                    welcome_count += 1;
+                } else {
+                    try std.testing.expectEqual(ordinary_ids[ordinary_index], entry.id());
+                    try std.testing.expect(entry.raw_bytes.inline_hidden);
+                    ordinary_index += 1;
+                }
+            }
+            try std.testing.expectEqual(@as(usize, 1), welcome_count);
+            try std.testing.expectEqual(ordinary_ids.len, ordinary_index);
+            try std.testing.expectEqualStrings("current welcome\n", runtime.notebook.transcript.items);
+        }
+    }
+}
+
+fn checkVisualEpochAllocationFailuresImpl(alloc: Allocator) !void {
+    var runtime = lifecycleTestRuntime();
+    defer runtime.deinit(alloc);
+    _ = try runtime.appendRawTranscriptEntryClassified(alloc, "original welcome\n", .welcome);
+    const old_id = try runtime.appendRawTranscriptEntryClassified(alloc, "borrowed answer\n", .subagent_status);
+    const pinned_id = try transcript_store.appendPinnedToolStatusAtomic(&runtime, alloc, "running\n");
+    const old_entries = runtime.notebook.entries.items.ptr;
+    const old_payload = runtime.notebook.entries.items[1].raw_bytes.bytes.ptr;
+    const old_next_id = runtime.notebook.next_entry_id;
+    const before = try std.testing.allocator.dupe(u8, runtime.notebook.transcript.items);
+    defer std.testing.allocator.free(before);
+
+    runtime.resetVisualEpoch(alloc, "replacement welcome\n") catch |err| {
+        try std.testing.expectEqual(old_entries, runtime.notebook.entries.items.ptr);
+        try std.testing.expectEqual(@as(usize, 3), runtime.notebook.entries.items.len);
+        try std.testing.expectEqual(old_next_id, runtime.notebook.next_entry_id);
+        try std.testing.expectEqualStrings(before, runtime.notebook.transcript.items);
+        try std.testing.expectEqual(old_payload, runtime.notebook.entries.items[1].raw_bytes.bytes.ptr);
+        try std.testing.expect(!runtime.notebook.entries.items[1].raw_bytes.inline_hidden);
+        try std.testing.expectEqualStrings("borrowed answer\n", runtime.notebook.entries.items[1].raw_bytes.bytes);
+        try std.testing.expect(runtime.isLifecyclePinned(pinned_id));
+        return err;
+    };
+    try std.testing.expectEqual(old_id, runtime.notebook.entries.items[1].id());
+    try std.testing.expectEqual(old_payload, runtime.notebook.entries.items[1].raw_bytes.bytes.ptr);
+    try std.testing.expect(runtime.notebook.entries.items[1].raw_bytes.inline_hidden);
+    try std.testing.expect(runtime.isLifecyclePinned(pinned_id));
+}
+
+fn checkVisualEpochAllocationFailures(alloc: Allocator) !void {
+    return checkVisualEpochAllocationFailuresImpl(alloc) catch |err| switch (err) {
+        error.WriteFailed => error.OutOfMemory,
+        else => err,
+    };
+}
+
+test "visual epoch starts a visible assistant tail without resurrecting cleared text" {
+    const alloc = std.testing.allocator;
+    var runtime = lifecycleTestRuntime();
+    defer runtime.deinit(alloc);
+    var metrics = Metrics{};
+    _ = try runtime.appendRawTranscriptEntryClassified(alloc, "welcome\n", .welcome);
+    const before_id = try runtime.streamAssistantChunk(alloc, &metrics, "before clear");
+    try runtime.resetVisualEpoch(alloc, "welcome\n");
+    const after_id = try runtime.streamAssistantChunk(alloc, &metrics, "after clear");
+    try std.testing.expect(before_id != after_id);
+    try std.testing.expectEqualStrings("before clear", runtime.lookupAssistantSegments(before_id).?.text.items);
+    var compact = try runtime.prepareTranscriptSource(alloc, null);
+    defer compact.deinit(alloc);
+    try std.testing.expect(std.mem.find(u8, compact.bytes, "before clear") == null);
+    try std.testing.expect(std.mem.find(u8, compact.bytes, "after clear") != null);
+}
+
+test "visual epoch reset is atomic across allocation failures" {
+    try std.testing.checkAllAllocationFailures(
+        testing_allocator.no_resize,
+        checkVisualEpochAllocationFailures,
+        .{},
+    );
+}
+
+test "visual epoch hides ordinary entries and preserves live tool identities through settlement" {
+    const alloc = std.testing.allocator;
+    var runtime = lifecycleTestRuntime();
+    defer runtime.deinit(alloc);
+
+    _ = try runtime.appendRawTranscriptEntryClassified(alloc, "original welcome\n", .welcome);
     _ = try runtime.appendRawTranscriptEntryClassified(alloc, "old transcript\n", .subagent_status);
     const entry_id = try startLifecycle(&runtime, alloc, 7, "call-7");
 
     try runtime.resetVisualEpoch(alloc, "welcome\n");
 
-    try std.testing.expect(std.mem.startsWith(u8, runtime.transcript.items, "welcome\n"));
-    try std.testing.expect(std.mem.find(u8, runtime.transcript.items, "old transcript") == null);
+    try std.testing.expect(std.mem.startsWith(u8, runtime.notebook.transcript.items, "welcome\n"));
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "old transcript") == null);
     try std.testing.expectEqual(entry_id, runtime.toolActivityRecord(lifecycleId(7, "call-7")).?.entry_id);
     try std.testing.expect(runtime.isLifecyclePinned(entry_id));
 
@@ -14225,12 +13477,106 @@ test "visual epoch replaces ordinary entries and preserves live tool identities"
         .id = lifecycleId(7, "call-7"),
         .outcome = .{ .kind = .completed, .summary = "finished" },
     } });
-    try std.testing.expect(std.mem.find(u8, runtime.transcript.items, "finished") != null);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "finished") != null);
+    try std.testing.expectEqual(@as(usize, 3), runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(entry_id, runtime.notebook.entries.items[2].id());
+    try std.testing.expect(!runtime.notebook.entries.items[2].raw_bytes.inline_hidden);
+
+    _ = try runtime.applyToolLifecycle(alloc, .{ .turn_finished = .{
+        .turn_id = 7,
+        .outcome = .completed,
+    } });
+    try runtime.finishLifecycleBatch(alloc);
+    try std.testing.expect(!runtime.isLifecyclePinned(entry_id));
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "finished") != null);
+    try runtime.resetVisualEpoch(alloc, "welcome again\n");
+    try std.testing.expectEqual(@as(usize, 3), runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(entry_id, runtime.notebook.entries.items[2].id());
+    try std.testing.expect(runtime.notebook.entries.items[2].raw_bytes.inline_hidden);
+    try std.testing.expectEqualStrings("welcome again\n", runtime.notebook.transcript.items);
+
+    var projection = try runtime.buildFullTranscriptProjection(alloc, null);
+    defer projection.deinit(alloc);
+    const full = try full_transcript_screen.renderProjectionViewportSourceInterruptible(
+        alloc,
+        &projection,
+        null,
+        runtime.layout.cols,
+        64,
+        0,
+        null,
+    );
+    defer alloc.free(full);
+    try std.testing.expect(std.mem.find(u8, full, "old transcript") != null);
+    try std.testing.expect(std.mem.find(u8, full, "finished") != null);
+}
+
+test "visual epoch retains command output blocks and detail associations" {
+    const alloc = std.testing.allocator;
+    var sink = try testSink();
+    defer sink.close(io_mod.getIo());
+    var runtime = commandOutputTestRuntime(sink);
+    defer runtime.deinit(alloc);
+    var metrics = Metrics{};
+    const styles = commandOutputTestStyles();
+    const id = lifecycleId(1, "retained-command");
+    _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
+        .id = id,
+        .reconciles_provisional_call_id = null,
+        .tool_name = "shell",
+        .activity_kind = .command,
+        .arguments_json = "{\"request\":{\"action\":\"run\",\"command\":\"true\"}}",
+    } });
+    const entry_id = runtime.toolActivityRecord(id).?.entry_id;
+    try runtime.writeCommandOutputChunkForLifecycle(alloc, &metrics, styles, id, .stdout, "retained command result\n", true);
+    try runtime.flushCommandOutputSummaryForLifecycle(alloc, &metrics, styles, id, true);
+    _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
+        .id = id,
+        .outcome = .{ .kind = .completed, .summary = "Ran true" },
+        .result = "retained command result\n",
+        .result_memory = .{ .command_process_presentation = .{ .exit_code = 0 } },
+    } });
+    _ = try runtime.applyToolLifecycle(alloc, .{ .turn_finished = .{
+        .turn_id = 1,
+        .outcome = .completed,
+    } });
+    try runtime.finishLifecycleBatch(alloc);
+    const output_id = runtime.toolDetailForEntry(entry_id).?.command_output_entry_id.?;
+    const block_count = runtime.notebook.command_output_blocks.items.len;
+    try std.testing.expect(block_count > 0);
+    const blocks_ptr = runtime.notebook.command_output_blocks.items.ptr;
+
+    for (0..2) |_| {
+        try runtime.resetVisualEpoch(alloc, "welcome\n");
+        try std.testing.expectEqual(block_count, runtime.notebook.command_output_blocks.items.len);
+        try std.testing.expectEqual(blocks_ptr, runtime.notebook.command_output_blocks.items.ptr);
+        try std.testing.expectEqual(output_id, runtime.toolDetailForEntry(entry_id).?.command_output_entry_id.?);
+        try std.testing.expect(transcriptContainsEntry(&runtime, output_id));
+        try std.testing.expectEqualStrings("welcome\n", runtime.notebook.transcript.items);
+        var projection = try runtime.buildFullTranscriptProjection(alloc, null);
+        defer projection.deinit(alloc);
+        const full = try full_transcript_screen.renderProjectionViewportSourceInterruptible(
+            alloc,
+            &projection,
+            null,
+            runtime.layout.cols,
+            64,
+            0,
+            null,
+        );
+        defer alloc.free(full);
+        // The row renders styled; assert on the command text inside it.
+        try std.testing.expect(std.mem.find(u8, full, "true") != null);
+        try std.testing.expect(std.mem.find(u8, full, "retained command result") != null);
+    }
+    runtime.clearTranscript(alloc);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.command_output_blocks.items.len);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.tool_details.items.len);
 }
 
 test "transcript lifecycle identity updates are idempotent and atomic" {
     const alloc = std.testing.allocator;
-    var runtime = lifecycleTestRuntime(null);
+    var runtime = lifecycleTestRuntime();
     defer runtime.deinit(alloc);
 
     for ([_]?[]const u8{ null, "read_file", "read_file" }) |tool_name| {
@@ -14255,8 +13601,8 @@ test "transcript lifecycle identity updates are idempotent and atomic" {
             .activity_kind = .read,
         } });
     }
-    const authoritative_id = lifecycleId(1, "authoritative-" ++ ("x" ** 800));
-    const record_capacity_before = runtime.lifecycle_state.records.capacity();
+    const authoritative_id = lifecycleId(1, "authoritative-" ++ text_utils.repeat("x", 800));
+    const record_capacity_before = runtime.notebook.lifecycle_state.records.capacity();
     _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
         .id = authoritative_id,
         .presentation_group_id = .{ .turn_id = 1, .anchor_step_id = 12 },
@@ -14264,7 +13610,7 @@ test "transcript lifecycle identity updates are idempotent and atomic" {
         .tool_name = "read_file",
         .activity_kind = .read,
     } });
-    try std.testing.expect(runtime.lifecycle_state.records.capacity() > record_capacity_before);
+    try std.testing.expect(runtime.notebook.lifecycle_state.records.capacity() > record_capacity_before);
     try std.testing.expect(runtime.toolActivityRecord(provisional_id) == null);
     try std.testing.expectEqual(
         entry_id,
@@ -14281,7 +13627,7 @@ test "transcript lifecycle identity updates are idempotent and atomic" {
         runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
             .id = lifecycleId(1, "target"),
             .reconciles_provisional_call_id = "alias",
-            .tool_name = "list_files",
+            .tool_name = "glob_files",
             .activity_kind = .list,
         } }),
     );
@@ -14306,12 +13652,12 @@ test "transcript lifecycle identity updates are idempotent and atomic" {
     runtime.clearTranscript(alloc);
     try std.testing.expectEqual(@as(usize, 0), runtime.toolActivityRecordCount());
     try std.testing.expectEqual(@as(usize, 0), runtime.lifecyclePinCount());
-    try std.testing.expectEqual(@as(usize, 0), runtime.entries.items.len);
+    try std.testing.expectEqual(@as(usize, 0), runtime.notebook.entries.items.len);
 }
 
 test "authoritative lifecycle can place a provisional row after the latest transcript entry" {
     const alloc = std.testing.allocator;
-    var runtime = lifecycleTestRuntime(null);
+    var runtime = lifecycleTestRuntime();
     defer runtime.deinit(alloc);
 
     const id = lifecycleId(1, "command");
@@ -14348,8 +13694,8 @@ test "authoritative lifecycle can place a provisional row after the latest trans
         .outcome = .{ .kind = .completed, .summary = "Ran printf approved" },
     } });
 
-    try std.testing.expect(std.mem.find(u8, runtime.transcript.items, "Auto agent approved") == null);
-    try std.testing.expect(std.mem.find(u8, runtime.transcript.items, "Ran printf approved") != null);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "Auto agent approved") == null);
+    try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "Ran printf approved") != null);
 
     var projection = try runtime.buildFullTranscriptProjection(alloc, null);
     defer projection.deinit(alloc);
@@ -14363,9 +13709,28 @@ test "authoritative lifecycle can place a provisional row after the latest trans
         null,
     );
     defer alloc.free(full);
-    const notice_index = std.mem.find(u8, full, "Auto agent approved").?;
-    const completed_index = std.mem.find(u8, full, "Ran printf approved").?;
+    // Tool rows style the command verb; compare against plain text.
+    const plain = try plainTextForTest(alloc, full);
+    defer alloc.free(plain);
+    const notice_index = std.mem.find(u8, plain, "Auto agent approved").?;
+    const completed_index = std.mem.find(u8, plain, "Ran printf approved").?;
     try std.testing.expect(notice_index < completed_index);
+}
+
+fn plainTextForTest(alloc: std.mem.Allocator, styled: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    var i: usize = 0;
+    while (i < styled.len) {
+        const next = display_width.ansiSequenceEnd(styled, i);
+        if (next != i) {
+            i = next;
+            continue;
+        }
+        try out.append(alloc, styled[i]);
+        i += 1;
+    }
+    return out.toOwnedSlice(alloc);
 }
 
 test "coalesced approval lifecycle reposition preserves an authoritative committed anchor" {
@@ -14373,7 +13738,7 @@ test "coalesced approval lifecycle reposition preserves an authoritative committ
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(48, 12, 8),
         .owned_top_row = 1,
-        .max_transcript_bytes = 64,
+        .notebook = .{ .max_transcript_bytes = 64 },
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
@@ -14390,7 +13755,7 @@ test "coalesced approval lifecycle reposition preserves an authoritative committ
     var committed_source = try runtime.prepareTranscriptSource(alloc, null);
     defer committed_source.deinit(alloc);
     try std.testing.expect(committed_source.recorded_entries_authoritative);
-    try std.testing.expect(committed_source.bytes.len > runtime.transcript.items.len);
+    try std.testing.expect(committed_source.bytes.len > runtime.notebook.transcript.items.len);
     var committed_prepared = try runtime.prepareTranscriptSurfacePaintForArea(
         alloc,
         &metrics,
@@ -14430,6 +13795,8 @@ test "coalesced approval lifecycle reposition preserves an authoritative committ
         .arguments_json = "{\"command\":\"seq 1 1\"}",
         .place_after_current_transcript = true,
     } });
+    // Core names the call right after it starts; until then it has no row.
+    _ = try runtime.applyToolLifecycle(alloc, .{ .progress = .{ .id = id, .text = "● Running seq 1 1" } });
 
     try std.testing.expectEqualDeep(
         committed_diagnostic,
@@ -14441,7 +13808,7 @@ test "coalesced approval lifecycle reposition preserves an authoritative committ
     try std.testing.expect(std.mem.find(
         u8,
         repositioned_source.bytes,
-        "run_command",
+        "Running",
     ) != null);
     var projection = try runtime.buildFullTranscriptProjection(alloc, null);
     defer projection.deinit(alloc);
@@ -14457,7 +13824,7 @@ test "coalesced approval lifecycle reposition preserves an authoritative committ
     defer alloc.free(full);
     const notice_index = std.mem.find(u8, full, "Auto agent approved") orelse
         return error.TestExpectedEqual;
-    const full_status_index = std.mem.find(u8, full, "run_command") orelse
+    const full_status_index = std.mem.find(u8, full, "Running") orelse
         return error.TestExpectedEqual;
     try std.testing.expect(notice_index < full_status_index);
 
@@ -14473,98 +13840,9 @@ test "coalesced approval lifecycle reposition preserves an authoritative committ
     try std.testing.expectEqual(committed_offset, facts.source_visual_offset);
 }
 
-test "coalesced approval lifecycle reposition preserves its anchor when retention prunes its source" {
-    const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{
-        .layout = transcriptTestLayout(48, 12, 8),
-        .owned_top_row = 1,
-        .max_transcript_bytes = 64,
-    };
-    defer runtime.deinit(alloc);
-    try runtime.enableShadowVt(alloc);
-
-    const anchored = "anchored transcript\n";
-    _ = try runtime.appendRawTranscriptEntryClassified(
-        alloc,
-        anchored,
-        .subagent_status,
-    );
-    var committed_source = try runtime.prepareTranscriptSource(alloc, null);
-    defer committed_source.deinit(alloc);
-    try installStableAnchorForTest(
-        &runtime,
-        alloc,
-        committed_source.bytes,
-        testSelection(0),
-        0,
-        4,
-        1,
-        1,
-    );
-    const committed_history_visual_offset = try stableHistoryVisualOffsetForTest(&runtime);
-
-    const id = lifecycleId(92, "retained-command");
-    _ = try runtime.applyToolLifecycle(alloc, .{ .provisional = .{
-        .id = id,
-        .tool_name = "run_command",
-        .activity_kind = .command,
-    } });
-    _ = try runtime.appendSemanticNotice(alloc, .{
-        .topic = "permissions",
-        .tone = .success,
-        .body = "Auto agent approved this request: Running command.",
-        .visibility = .full_only,
-    });
-    runtime.max_retained_transcript_bytes =
-        transcript_store.retainedStructuredBytes(&runtime) - anchored.len;
-
-    _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
-        .id = id,
-        .reconciles_provisional_call_id = null,
-        .tool_name = "run_command",
-        .activity_kind = .command,
-        .arguments_json = "{\"command\":\"seq 1 1\"}",
-        .place_after_current_transcript = true,
-    } });
-
-    try expectStableNormalBufferRecoveryForTest(
-        &runtime,
-        committed_history_visual_offset,
-    );
-    var retained_source = try runtime.prepareTranscriptSource(alloc, null);
-    defer retained_source.deinit(alloc);
-    try std.testing.expectEqual(
-        @as(usize, 0),
-        std.mem.count(u8, retained_source.bytes, "anchored transcript"),
-    );
-    try std.testing.expect(std.mem.find(u8, retained_source.bytes, "Auto agent approved") == null);
-    try std.testing.expect(std.mem.find(
-        u8,
-        retained_source.bytes,
-        "run_command",
-    ) != null);
-    var projection = try runtime.buildFullTranscriptProjection(alloc, null);
-    defer projection.deinit(alloc);
-    const full = try full_transcript_screen.renderProjectionViewportSourceInterruptible(
-        alloc,
-        &projection,
-        null,
-        runtime.layout.cols,
-        64,
-        0,
-        null,
-    );
-    defer alloc.free(full);
-    const notice_index = std.mem.find(u8, full, "Auto agent approved") orelse
-        return error.TestExpectedEqual;
-    const status_index = std.mem.find(u8, full, "run_command") orelse
-        return error.TestExpectedEqual;
-    try std.testing.expect(notice_index < status_index);
-}
-
 test "transcript lifecycle preserves caller resolved activity metadata" {
     const alloc = std.testing.allocator;
-    var runtime = lifecycleTestRuntime(null);
+    var runtime = lifecycleTestRuntime();
     defer runtime.deinit(alloc);
 
     const id = lifecycleId(1, "custom-browser");
@@ -14586,7 +13864,7 @@ test "transcript lifecycle preserves caller resolved activity metadata" {
 
 test "transcript lifecycle terminal and finalization transitions stay batch safe" {
     const alloc = std.testing.allocator;
-    var runtime = lifecycleTestRuntime(null);
+    var runtime = lifecycleTestRuntime();
     defer runtime.deinit(alloc);
 
     const cases = [_]struct {
@@ -14598,7 +13876,7 @@ test "transcript lifecycle terminal and finalization transitions stay batch safe
     }{
         .{ .call_id = "completed", .kind = .completed, .summary = "completed", .marker_style = ui_render.system_notice_text_style, .marker = "●" },
         .{ .call_id = "denied", .kind = .denied, .summary = "denied", .marker_style = ui_render.red_style, .marker = "⊘" },
-        .{ .call_id = "cancelled", .kind = .cancelled, .summary = "cancelled", .marker_style = ui_render.warning_style, .marker = "■" },
+        .{ .call_id = "cancelled", .kind = .cancelled, .summary = "cancelled", .marker_style = ui_render.warning_style, .marker = "▪" },
         .{ .call_id = "failed", .kind = .failed, .summary = "failed", .marker_style = ui_render.red_style, .marker = "●" },
     };
     for (cases) |case| {
@@ -14610,7 +13888,7 @@ test "transcript lifecycle terminal and finalization transitions stay batch safe
         } });
         var expected: [128]u8 = undefined;
         const expected_line = if (case.kind == .cancelled)
-            try std.fmt.bufPrint(
+            try std.mem.print(
                 &expected,
                 "{s}{s}{s} {s}{s}{s} · What can fx do differently?\n",
                 .{
@@ -14623,7 +13901,7 @@ test "transcript lifecycle terminal and finalization transitions stay batch safe
                 },
             )
         else
-            try std.fmt.bufPrint(
+            try std.mem.print(
                 &expected,
                 "{s}{s}{s} {s}\n",
                 .{ case.marker_style, case.marker, ui_render.reset_style, case.summary },
@@ -14652,7 +13930,7 @@ test "transcript lifecycle terminal and finalization transitions stay batch safe
         .outcome = .{ .kind = .completed, .summary = "● Late completion" },
     } });
     var late_completion_expected: [128]u8 = undefined;
-    try expectRawEntryBytes(&runtime, old_entry_id, try std.fmt.bufPrint(
+    try expectRawEntryBytes(&runtime, old_entry_id, try std.mem.print(
         &late_completion_expected,
         "{s}●{s} Late completion\n",
         .{ ui_render.system_notice_text_style, ui_render.reset_style },
@@ -14680,7 +13958,7 @@ test "transcript lifecycle terminal and finalization transitions stay batch safe
 
 test "completed tool status projection keeps lifecycle styling without activity state" {
     const alloc = std.testing.allocator;
-    var runtime = lifecycleTestRuntime(null);
+    var runtime = lifecycleTestRuntime();
     defer runtime.deinit(alloc);
     var metrics: Metrics = .{};
 
@@ -14692,11 +13970,11 @@ test "completed tool status projection keeps lifecycle styling without activity 
         true,
     );
 
-    try std.testing.expectEqual(@as(usize, 1), runtime.entries.items.len);
-    try std.testing.expectEqual(RawEntryClass.tool_status, runtime.entries.items[0].raw_bytes.class);
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(RawEntryClass.tool_status, runtime.notebook.entries.items[0].raw_bytes.class);
     try expectRawEntryBytes(
         &runtime,
-        runtime.entries.items[0].raw_bytes.id,
+        runtime.notebook.entries.items[0].raw_bytes.id,
         "\x1b[38;5;250m●\x1b[0m Ran pwd\x1b[0m \x1b[38;5;245mpwd\x1b[0m\n",
     );
     try std.testing.expect(runtime.activityProjection() == .none);
@@ -14705,7 +13983,7 @@ test "completed tool status projection keeps lifecycle styling without activity 
 
 test "transcript lifecycle terminal markers preserve ANSI summaries and normalize markerless failures" {
     const alloc = std.testing.allocator;
-    var runtime = lifecycleTestRuntime(null);
+    var runtime = lifecycleTestRuntime();
     defer runtime.deinit(alloc);
 
     const styled_entry_id = try startLifecycle(&runtime, alloc, 1, "styled");
@@ -14717,7 +13995,7 @@ test "transcript lifecycle terminal markers preserve ANSI summaries and normaliz
         },
     } });
     var styled_expected: [128]u8 = undefined;
-    try expectRawEntryBytes(&runtime, styled_entry_id, try std.fmt.bufPrint(
+    try expectRawEntryBytes(&runtime, styled_entry_id, try std.mem.print(
         &styled_expected,
         "{s}●{s} Ran command\x1b[0m\n",
         .{ ui_render.system_notice_text_style, ui_render.reset_style },
@@ -14732,9 +14010,9 @@ test "transcript lifecycle terminal markers preserve ANSI summaries and normaliz
         },
     } });
     var styled_cancelled_expected: [256]u8 = undefined;
-    try expectRawEntryBytes(&runtime, styled_cancelled_entry_id, try std.fmt.bufPrint(
+    try expectRawEntryBytes(&runtime, styled_cancelled_entry_id, try std.mem.print(
         &styled_cancelled_expected,
-        "{s}■{s}{s} Cancelled\x1b[0m \x1b[38;5;245msleep 30\x1b[0m{s}" ++
+        "{s}▪{s}{s} Cancelled\x1b[0m \x1b[38;5;245msleep 30\x1b[0m{s}" ++
             " · What can fx do differently?\n",
         .{
             ui_render.warning_style,
@@ -14753,7 +14031,7 @@ test "transcript lifecycle terminal markers preserve ANSI summaries and normaliz
         },
     } });
     var malformed_expected: [128]u8 = undefined;
-    try expectRawEntryBytes(&runtime, malformed_entry_id, try std.fmt.bufPrint(
+    try expectRawEntryBytes(&runtime, malformed_entry_id, try std.mem.print(
         &malformed_expected,
         "{s}●{s} write_file failed: invalid JSON arguments\n",
         .{ ui_render.red_style, ui_render.reset_style },
@@ -14765,9 +14043,9 @@ test "transcript lifecycle terminal markers preserve ANSI summaries and normaliz
         .outcome = .interrupted,
     } });
     var cancelled_expected: [128]u8 = undefined;
-    try expectRawEntryBytes(&runtime, cancelled_entry_id, try std.fmt.bufPrint(
+    try expectRawEntryBytes(&runtime, cancelled_entry_id, try std.mem.print(
         &cancelled_expected,
-        "{s}■{s} {s}Tool cancelled{s} · What can fx do differently?\n",
+        "{s}▪{s} {s}Tool cancelled{s} · What can fx do differently?\n",
         .{
             ui_render.warning_style,
             ui_render.reset_style,
@@ -14782,11 +14060,270 @@ test "transcript lifecycle terminal markers preserve ANSI summaries and normaliz
         .outcome = .failed,
     } });
     var failed_expected: [128]u8 = undefined;
-    try expectRawEntryBytes(&runtime, failed_entry_id, try std.fmt.bufPrint(
+    try expectRawEntryBytes(&runtime, failed_entry_id, try std.mem.print(
         &failed_expected,
         "{s}●{s} Tool failed\n",
         .{ ui_render.red_style, ui_render.reset_style },
     ));
+}
+
+test "active tool cancellation is presented immediately without closing lifecycle state" {
+    const alloc = std.testing.allocator;
+    var runtime = lifecycleTestRuntime();
+    defer runtime.deinit(alloc);
+
+    const ids = [_]types.ToolLifecycleId{
+        lifecycleId(1, "read"),
+        lifecycleId(1, "command"),
+    };
+    for (ids) |id| {
+        _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
+            .id = id,
+            .reconciles_provisional_call_id = null,
+            .tool_name = if (std.mem.eql(u8, id.call_id, "read")) "read_file" else "run_command",
+            .activity_kind = if (std.mem.eql(u8, id.call_id, "read")) .read else .command,
+        } });
+    }
+
+    try std.testing.expect(try runtime.presentActiveToolCancellation(alloc));
+    try std.testing.expectEqual(@as(usize, 2), runtime.activeToolActivityCount());
+
+    var rendered = try runtime.prepareTranscriptSource(alloc, null);
+    defer rendered.deinit(alloc);
+    try std.testing.expectEqual(
+        @as(usize, 2),
+        std.mem.count(u8, rendered.bytes, "What can fx do differently?"),
+    );
+    try std.testing.expect(std.mem.find(u8, rendered.bytes, "System:") == null);
+    try std.testing.expect(std.mem.find(u8, rendered.bytes, "Cancelling") == null);
+
+    _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
+        .id = ids[1],
+        .outcome = .{ .kind = .cancelled, .summary = "Cancelled sleep 30" },
+    } });
+    try std.testing.expectEqual(@as(usize, 1), runtime.activeToolActivityCount());
+}
+
+test "late successful settlement preserves its result and one turn cancellation" {
+    const alloc = std.testing.allocator;
+    for ([_]bool{ false, true }) |finish_before_terminal| {
+        var runtime = lifecycleTestRuntime();
+        defer runtime.deinit(alloc);
+
+        const id = lifecycleId(1, "late-success");
+        _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
+            .id = id,
+            .reconciles_provisional_call_id = null,
+            .tool_name = "read_file",
+            .activity_kind = .read,
+        } });
+
+        try std.testing.expect(try runtime.presentActiveToolCancellation(alloc));
+        if (finish_before_terminal) {
+            _ = try runtime.applyToolLifecycle(alloc, .{ .turn_finished = .{
+                .turn_id = id.turn_id,
+                .outcome = .interrupted,
+            } });
+        }
+        _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
+            .id = id,
+            .outcome = .{ .kind = .completed, .summary = "Read the file" },
+            .result = "late result",
+        } });
+        if (!finish_before_terminal) {
+            _ = try runtime.applyToolLifecycle(alloc, .{ .turn_finished = .{
+                .turn_id = id.turn_id,
+                .outcome = .interrupted,
+            } });
+        }
+
+        var rendered = try runtime.prepareTranscriptSource(alloc, null);
+        defer rendered.deinit(alloc);
+        try std.testing.expectEqual(
+            @as(usize, 1),
+            std.mem.count(u8, rendered.bytes, "What can fx do differently?"),
+        );
+        try std.testing.expectEqual(
+            @as(usize, 1),
+            std.mem.count(u8, rendered.bytes, "Read the file"),
+        );
+        try std.testing.expectEqual(
+            RawEntryClass.turn_cancellation,
+            runtime.notebook.entries.last().?.raw_bytes.class,
+        );
+        const detail = runtime.toolDetailForEntry(runtime.toolActivityRecord(id).?.entry_id).?;
+        try std.testing.expectEqualStrings("late result", detail.result.?);
+        try std.testing.expectEqual(types.ToolOutcomeKind.completed, detail.outcome.?);
+    }
+}
+
+test "post-cancel sibling settlement preserves one turn cancellation" {
+    const alloc = std.testing.allocator;
+    for ([_]bool{ false, true }) |sibling_reports_terminal| {
+        var runtime = lifecycleTestRuntime();
+        defer runtime.deinit(alloc);
+
+        const first = lifecycleId(1, "first");
+        _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
+            .id = first,
+            .reconciles_provisional_call_id = null,
+            .tool_name = "read_file",
+            .activity_kind = .read,
+        } });
+        try std.testing.expect(try runtime.presentActiveToolCancellation(alloc));
+        _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
+            .id = first,
+            .outcome = .{ .kind = .completed, .summary = "Read first" },
+        } });
+
+        const sibling = lifecycleId(1, "sibling");
+        _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
+            .id = sibling,
+            .reconciles_provisional_call_id = null,
+            .tool_name = "grep_files",
+            .activity_kind = .read,
+        } });
+        if (sibling_reports_terminal) {
+            _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
+                .id = sibling,
+                .outcome = .{ .kind = .cancelled, .summary = "Search cancelled" },
+            } });
+        }
+        _ = try runtime.applyToolLifecycle(alloc, .{ .turn_finished = .{
+            .turn_id = first.turn_id,
+            .outcome = .interrupted,
+        } });
+
+        var rendered = try runtime.prepareTranscriptSource(alloc, null);
+        defer rendered.deinit(alloc);
+        try std.testing.expectEqual(
+            @as(usize, 1),
+            std.mem.count(u8, rendered.bytes, "What can fx do differently?"),
+        );
+        try std.testing.expectEqual(
+            @as(usize, 1),
+            std.mem.count(u8, rendered.bytes, "Read first"),
+        );
+    }
+}
+
+test "late zero-output command settlement reserves distinct presentation entries" {
+    const alloc = std.testing.allocator;
+    for ([_]bool{ false, true }) |finish_before_terminal| {
+        var runtime = lifecycleTestRuntime();
+        defer runtime.deinit(alloc);
+
+        const id = lifecycleId(1, "zero-output-command");
+        _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
+            .id = id,
+            .reconciles_provisional_call_id = null,
+            .tool_name = "shell",
+            .activity_kind = .command,
+            .arguments_json = "{\"request\":{\"action\":\"run\",\"command\":\"true\"}}",
+        } });
+        try std.testing.expect(try runtime.presentActiveToolCancellation(alloc));
+        if (finish_before_terminal) {
+            _ = try runtime.applyToolLifecycle(alloc, .{ .turn_finished = .{
+                .turn_id = id.turn_id,
+                .outcome = .interrupted,
+            } });
+        }
+        _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
+            .id = id,
+            .outcome = .{ .kind = .completed, .summary = "Ran true" },
+            .result = "exit_code=0\n",
+            .result_memory = .{
+                .command_process_presentation = .{ .exit_code = 0 },
+            },
+        } });
+        if (!finish_before_terminal) {
+            _ = try runtime.applyToolLifecycle(alloc, .{ .turn_finished = .{
+                .turn_id = id.turn_id,
+                .outcome = .interrupted,
+            } });
+        }
+
+        var rendered = try runtime.prepareTranscriptSource(alloc, null);
+        defer rendered.deinit(alloc);
+        try std.testing.expectEqual(
+            @as(usize, 1),
+            std.mem.count(u8, rendered.bytes, "What can fx do differently?"),
+        );
+        try std.testing.expectEqual(
+            @as(usize, 1),
+            std.mem.count(u8, rendered.bytes, "Ran \x1b[38;5;245m\x1b[38;5;252mtrue\x1b[39m"),
+        );
+        const detail = runtime.toolDetailForEntry(runtime.toolActivityRecord(id).?.entry_id).?;
+        try std.testing.expectEqual(types.ToolOutcomeKind.completed, detail.outcome.?);
+        try std.testing.expectEqual(
+            types.CommandProcessPresentation{ .exit_code = 0 },
+            detail.command_process_presentation.?,
+        );
+        try std.testing.expectEqual(
+            RawEntryClass.command_output,
+            runtime.rawEntryClass(detail.command_output_entry_id.?).?,
+        );
+        for (runtime.notebook.entries.items, 0..) |entry, entry_index| {
+            for (runtime.notebook.entries.items[entry_index + 1 ..]) |other| {
+                try std.testing.expect(entry.id() != other.id());
+            }
+        }
+    }
+}
+
+fn checkLateZeroOutputCommandCancellationAllocationFailuresImpl(alloc: Allocator) !void {
+    var runtime = lifecycleTestRuntime();
+    defer runtime.deinit(alloc);
+
+    const id = lifecycleId(1, "allocation-command");
+    _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
+        .id = id,
+        .reconciles_provisional_call_id = null,
+        .tool_name = "shell",
+        .activity_kind = .command,
+        .arguments_json = "{\"request\":{\"action\":\"run\",\"command\":\"true\"}}",
+    } });
+    try std.testing.expect(try runtime.presentActiveToolCancellation(alloc));
+    _ = try runtime.applyToolLifecycle(alloc, .{ .turn_finished = .{
+        .turn_id = id.turn_id,
+        .outcome = .interrupted,
+    } });
+    _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
+        .id = id,
+        .outcome = .{ .kind = .completed, .summary = "Ran true" },
+        .result = "exit_code=0\n",
+        .result_memory = .{
+            .command_process_presentation = .{ .exit_code = 0 },
+        },
+    } });
+
+    const detail = runtime.toolDetailForEntry(runtime.toolActivityRecord(id).?.entry_id).?;
+    try std.testing.expectEqual(types.ToolOutcomeKind.completed, detail.outcome.?);
+    try std.testing.expectEqual(
+        RawEntryClass.command_output,
+        runtime.rawEntryClass(detail.command_output_entry_id.?).?,
+    );
+    var rendered = try runtime.prepareTranscriptSource(alloc, null);
+    defer rendered.deinit(alloc);
+    try std.testing.expectEqual(
+        @as(usize, 1),
+        std.mem.count(u8, rendered.bytes, "What can fx do differently?"),
+    );
+}
+
+fn checkLateZeroOutputCommandCancellationAllocationFailures(alloc: Allocator) !void {
+    return checkLateZeroOutputCommandCancellationAllocationFailuresImpl(alloc) catch |err| switch (err) {
+        error.WriteFailed => error.OutOfMemory,
+        else => err,
+    };
+}
+
+test "late zero-output command cancellation remains atomic across allocation failures" {
+    try std.testing.checkAllAllocationFailures(
+        testing_allocator.no_resize,
+        checkLateZeroOutputCommandCancellationAllocationFailures,
+        .{},
+    );
 }
 
 fn expectRawEntryBytes(
@@ -14794,7 +14331,7 @@ fn expectRawEntryBytes(
     entry_id: u32,
     expected: []const u8,
 ) !void {
-    for (runtime.entries.items) |entry| {
+    for (runtime.notebook.entries.items) |entry| {
         if (entry == .raw_bytes and entry.raw_bytes.id == entry_id) {
             try std.testing.expectEqualStrings(expected, entry.raw_bytes.bytes);
             return;
@@ -14804,7 +14341,7 @@ fn expectRawEntryBytes(
 }
 
 fn transcriptContainsEntry(runtime: *const TranscriptRuntime, entry_id: u32) bool {
-    for (runtime.entries.items) |entry| {
+    for (runtime.notebook.entries.items) |entry| {
         if (entry.id() == entry_id) return true;
     }
     return false;
@@ -14814,7 +14351,7 @@ fn checkLifecycleRepositionAllocationFailuresImpl(alloc: Allocator) !void {
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(48, 12, 8),
         .owned_top_row = 1,
-        .max_transcript_bytes = 64,
+        .notebook = .{ .max_transcript_bytes = 64 },
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
@@ -14893,7 +14430,7 @@ fn checkLifecycleRepositionAllocationFailures(alloc: Allocator) !void {
 
 test "coalesced approval lifecycle reposition is atomic across allocation failures" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         checkLifecycleRepositionAllocationFailures,
         .{},
     );
@@ -14904,7 +14441,7 @@ test "lifecycle pin cleanup preserves a capped canonical anchor without pruning"
     var runtime = TranscriptRuntime{
         .layout = transcriptTestLayout(48, 12, 8),
         .owned_top_row = 1,
-        .max_transcript_bytes = 64,
+        .notebook = .{ .max_transcript_bytes = 64 },
     };
     defer runtime.deinit(alloc);
     try runtime.enableShadowVt(alloc);
@@ -14931,7 +14468,7 @@ test "lifecycle pin cleanup preserves a capped canonical anchor without pruning"
     var committed_source = try runtime.prepareTranscriptSource(alloc, null);
     defer committed_source.deinit(alloc);
     try std.testing.expect(committed_source.recorded_entries_authoritative);
-    try std.testing.expect(committed_source.bytes.len > runtime.transcript.items.len);
+    try std.testing.expect(committed_source.bytes.len > runtime.notebook.transcript.items.len);
     var committed_prepared = try runtime.prepareTranscriptSurfacePaintForArea(
         alloc,
         &metrics,
@@ -14963,66 +14500,8 @@ test "lifecycle pin cleanup preserves a capped canonical anchor without pruning"
     try std.testing.expectEqualStrings(committed_source.bytes, cleaned_source.bytes);
 }
 
-test "lifecycle pin cleanup preserves a canonical anchor when retention prunes" {
-    const alloc = std.testing.allocator;
-    var runtime = TranscriptRuntime{
-        .layout = transcriptTestLayout(48, 12, 8),
-        .owned_top_row = 1,
-    };
-    defer runtime.deinit(alloc);
-    try runtime.enableShadowVt(alloc);
-
-    const anchored = "anchored lifecycle cleanup transcript\n";
-    _ = try runtime.appendRawTranscriptEntryClassified(
-        alloc,
-        anchored,
-        .subagent_status,
-    );
-    const id = lifecycleId(95, "pruning-cleanup-command");
-    _ = try startLifecycle(&runtime, alloc, id.turn_id, id.call_id);
-    _ = try runtime.applyToolLifecycle(alloc, .{ .turn_finished = .{
-        .turn_id = id.turn_id,
-        .outcome = .completed,
-    } });
-    _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
-        .id = id,
-        .outcome = .{ .kind = .completed, .summary = "Cleanup complete" },
-    } });
-
-    var committed_source = try runtime.prepareTranscriptSource(alloc, null);
-    defer committed_source.deinit(alloc);
-    try installStableAnchorForTest(
-        &runtime,
-        alloc,
-        committed_source.bytes,
-        testSelection(0),
-        0,
-        4,
-        1,
-        1,
-    );
-    const committed_history_visual_offset = try stableHistoryVisualOffsetForTest(&runtime);
-    runtime.max_retained_transcript_bytes =
-        transcript_store.retainedStructuredBytes(&runtime) - anchored.len;
-
-    try runtime.finishLifecycleBatch(alloc);
-
-    try expectStableNormalBufferRecoveryForTest(
-        &runtime,
-        committed_history_visual_offset,
-    );
-    try std.testing.expectEqual(@as(usize, 0), runtime.lifecyclePinCount());
-    try std.testing.expectEqual(@as(usize, 0), runtime.toolActivityRecordCount());
-    var retained_source = try runtime.prepareTranscriptSource(alloc, null);
-    defer retained_source.deinit(alloc);
-    try std.testing.expectEqual(
-        @as(usize, 0),
-        std.mem.count(u8, retained_source.bytes, anchored),
-    );
-}
-
 fn checkLifecycleAllocationFailuresImpl(alloc: Allocator) !void {
-    var runtime = lifecycleTestRuntime(64);
+    var runtime = lifecycleTestRuntime();
     defer runtime.deinit(alloc);
     const existing = try runtime.appendRawTranscriptEntryClassified(
         alloc,
@@ -15072,14 +14551,14 @@ fn checkLifecycleAllocationFailures(alloc: Allocator) !void {
 
 test "transcript lifecycle transactions are atomic across allocation failures" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         checkLifecycleAllocationFailures,
         .{},
     );
 }
 
 fn checkLateTerminalFallbackAllocationFailuresImpl(alloc: Allocator) !void {
-    var runtime = lifecycleTestRuntime(null);
+    var runtime = lifecycleTestRuntime();
     defer runtime.deinit(alloc);
     const id = lifecycleId(1, "late-terminal");
 
@@ -15108,12 +14587,12 @@ fn checkLateTerminalFallbackAllocationFailuresImpl(alloc: Allocator) !void {
         );
         var compact = try runtime.prepareTranscriptSource(std.testing.allocator, null);
         defer compact.deinit(std.testing.allocator);
-        try std.testing.expect(std.mem.find(u8, compact.bytes, "1 not executed") != null);
+        try std.testing.expect(std.mem.find(u8, compact.bytes, "Tool was not executed") != null);
         return err;
     };
 
     var expected: [128]u8 = undefined;
-    try expectRawEntryBytes(&runtime, entry_id, try std.fmt.bufPrint(
+    try expectRawEntryBytes(&runtime, entry_id, try std.mem.print(
         &expected,
         "{s}●{s} Late completion\n",
         .{ ui_render.system_notice_text_style, ui_render.reset_style },
@@ -15123,7 +14602,7 @@ fn checkLateTerminalFallbackAllocationFailuresImpl(alloc: Allocator) !void {
     try std.testing.expect(detail.fallback_disposition == null);
     var compact = try runtime.prepareTranscriptSource(std.testing.allocator, null);
     defer compact.deinit(std.testing.allocator);
-    try std.testing.expect(std.mem.find(u8, compact.bytes, "1 not executed") == null);
+    try std.testing.expect(std.mem.find(u8, compact.bytes, "Tool was not executed") == null);
     try std.testing.expect(std.mem.find(u8, compact.bytes, "Late completion") != null);
 }
 
@@ -15136,14 +14615,14 @@ fn checkLateTerminalFallbackAllocationFailures(alloc: Allocator) !void {
 
 test "late terminal fallback replacement is atomic across allocation failures" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         checkLateTerminalFallbackAllocationFailures,
         .{},
     );
 }
 
 fn checkProvisionalTerminalAllocationFailuresImpl(alloc: Allocator) !void {
-    var runtime = lifecycleTestRuntime(null);
+    var runtime = lifecycleTestRuntime();
     defer runtime.deinit(alloc);
     const id = lifecycleId(1, "provisional-terminal");
 
@@ -15153,8 +14632,8 @@ fn checkProvisionalTerminalAllocationFailuresImpl(alloc: Allocator) !void {
         .activity_kind = .read,
     } });
     const entry_id = runtime.toolActivityRecord(id).?.entry_id;
-    const entries_before = runtime.entries.items.len;
-    const next_entry_id_before = runtime.next_entry_id;
+    const entries_before = runtime.notebook.entries.items.len;
+    const next_entry_id_before = runtime.notebook.next_entry_id;
 
     _ = runtime.applyToolLifecycle(alloc, .{ .terminal = .{
         .id = id,
@@ -15162,8 +14641,8 @@ fn checkProvisionalTerminalAllocationFailuresImpl(alloc: Allocator) !void {
         .result = "provisional result",
     } }) catch |err| {
         try std.testing.expect(runtime.toolActivityRecord(id).?.phase == .provisional);
-        try std.testing.expectEqual(entries_before, runtime.entries.items.len);
-        try std.testing.expectEqual(next_entry_id_before, runtime.next_entry_id);
+        try std.testing.expectEqual(entries_before, runtime.notebook.entries.items.len);
+        try std.testing.expectEqual(next_entry_id_before, runtime.notebook.next_entry_id);
         const detail = runtime.toolDetailForEntry(entry_id).?;
         try std.testing.expectEqualStrings("read_file", detail.tool_name);
         try std.testing.expectEqual(types.ToolActivityKind.read, detail.activity_kind.?);
@@ -15176,8 +14655,8 @@ fn checkProvisionalTerminalAllocationFailuresImpl(alloc: Allocator) !void {
     };
 
     try std.testing.expect(runtime.toolActivityRecord(id).?.phase == .terminal);
-    try std.testing.expectEqual(entries_before, runtime.entries.items.len);
-    try std.testing.expectEqual(next_entry_id_before, runtime.next_entry_id);
+    try std.testing.expectEqual(entries_before, runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(next_entry_id_before, runtime.notebook.next_entry_id);
     const detail = runtime.toolDetailForEntry(entry_id).?;
     try std.testing.expectEqualStrings("read_file", detail.tool_name);
     try std.testing.expectEqualStrings("provisional result", detail.result.?);
@@ -15193,14 +14672,14 @@ fn checkProvisionalTerminalAllocationFailures(alloc: Allocator) !void {
 
 test "provisional terminal admission is atomic across allocation failures" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         checkProvisionalTerminalAllocationFailures,
         .{},
     );
 }
 
 fn checkCommandProcessTerminalAllocationFailuresImpl(alloc: Allocator) !void {
-    var runtime = lifecycleTestRuntime(null);
+    var runtime = lifecycleTestRuntime();
     defer runtime.deinit(alloc);
     const id = lifecycleId(1, "command-process-terminal");
 
@@ -15212,9 +14691,9 @@ fn checkCommandProcessTerminalAllocationFailuresImpl(alloc: Allocator) !void {
         .arguments_json = "{\"command\":\"true\"}",
     } });
     const entry_id = runtime.toolActivityRecord(id).?.entry_id;
-    const entries_before = runtime.entries.items.len;
-    const blocks_before = runtime.command_output_blocks.items.len;
-    const next_entry_id_before = runtime.next_entry_id;
+    const entries_before = runtime.notebook.entries.items.len;
+    const blocks_before = runtime.notebook.command_output_blocks.items.len;
+    const next_entry_id_before = runtime.notebook.next_entry_id;
 
     _ = runtime.applyToolLifecycle(alloc, .{ .terminal = .{
         .id = id,
@@ -15222,29 +14701,29 @@ fn checkCommandProcessTerminalAllocationFailuresImpl(alloc: Allocator) !void {
         .result_memory = .{ .command_process_presentation = .{ .exit_code = 0 } },
     } }) catch |err| {
         try std.testing.expect(runtime.toolActivityRecord(id).?.phase == .authoritative);
-        try std.testing.expectEqual(entries_before, runtime.entries.items.len);
-        try std.testing.expectEqual(blocks_before, runtime.command_output_blocks.items.len);
-        try std.testing.expectEqual(next_entry_id_before, runtime.next_entry_id);
+        try std.testing.expectEqual(entries_before, runtime.notebook.entries.items.len);
+        try std.testing.expectEqual(blocks_before, runtime.notebook.command_output_blocks.items.len);
+        try std.testing.expectEqual(next_entry_id_before, runtime.notebook.next_entry_id);
         const detail = runtime.toolDetailForEntry(entry_id).?;
         try std.testing.expect(detail.command_process_presentation == null);
         try std.testing.expect(detail.command_output_entry_id == null);
         const status = runtime.toolStatusEntryLabel(entry_id).?;
         try std.testing.expect(std.mem.find(u8, status, "run_command") != null);
-        try std.testing.expect(std.mem.find(u8, status, "Ran true") == null);
+        try std.testing.expect(std.mem.find(u8, status, "\x1b[38;5;250mtrue\x1b[39m") == null);
         return err;
     };
 
     try std.testing.expect(runtime.toolActivityRecord(id).?.phase == .terminal);
-    try std.testing.expectEqual(entries_before + 1, runtime.entries.items.len);
-    try std.testing.expectEqual(blocks_before + 1, runtime.command_output_blocks.items.len);
-    try std.testing.expectEqual(next_entry_id_before + 1, runtime.next_entry_id);
+    try std.testing.expectEqual(entries_before + 1, runtime.notebook.entries.items.len);
+    try std.testing.expectEqual(blocks_before + 1, runtime.notebook.command_output_blocks.items.len);
+    try std.testing.expectEqual(next_entry_id_before + 1, runtime.notebook.next_entry_id);
     const detail = runtime.toolDetailForEntry(entry_id).?;
     try std.testing.expectEqual(
         types.CommandProcessPresentation{ .exit_code = 0 },
         detail.command_process_presentation.?,
     );
     try std.testing.expectEqual(next_entry_id_before, detail.command_output_entry_id.?);
-    try std.testing.expectEqual(next_entry_id_before, runtime.command_output_blocks.items[0].entry_id.?);
+    try std.testing.expectEqual(next_entry_id_before, runtime.notebook.command_output_blocks.items[0].entry_id.?);
 }
 
 fn checkCommandProcessTerminalAllocationFailures(alloc: Allocator) !void {
@@ -15256,17 +14735,17 @@ fn checkCommandProcessTerminalAllocationFailures(alloc: Allocator) !void {
 
 test "command process terminal admission is atomic across allocation failures" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         checkCommandProcessTerminalAllocationFailures,
         .{},
     );
 }
 
-test "capped parallel lifecycle progress keeps bounded allocations and pins" {
-    const backing = std.testing.allocator;
+test "parallel lifecycle progress keeps bounded allocations and pins" {
+    const backing = testing_allocator.no_resize;
     var counted = std.testing.FailingAllocator.init(backing, .{});
     const alloc = counted.allocator();
-    var runtime = lifecycleTestRuntime(256);
+    var runtime = lifecycleTestRuntime();
     defer runtime.deinit(alloc);
 
     _ = try runtime.appendRawTranscriptEntryClassified(
@@ -15276,17 +14755,17 @@ test "capped parallel lifecycle progress keeps bounded allocations and pins" {
     );
     const first_entry_id = try startLifecycle(&runtime, alloc, 1, call_ids[0]);
     const second_entry_id = try startLifecycle(&runtime, alloc, 1, call_ids[1]);
-    try std.testing.expectEqual(@as(usize, 2), runtime.tool_details.items.len);
+    try std.testing.expectEqual(@as(usize, 2), runtime.notebook.tool_details.items.len);
     try std.testing.expect(runtime.toolDetailForEntry(first_entry_id) != null);
     try std.testing.expect(runtime.toolDetailForEntry(second_entry_id) != null);
-    const capacity_after_start = runtime.tool_details.capacity;
-    const progress_text = "● Reading progress " ++ ("x" ** 256);
+    const capacity_after_start = runtime.notebook.tool_details.capacity;
+    const progress_text = "● Reading progress " ++ text_utils.repeat("x", 256);
     _ = try runtime.applyToolLifecycle(alloc, .{ .progress = .{
         .id = lifecycleId(1, call_ids[0]),
         .text = progress_text,
     } });
-    try std.testing.expectEqual(@as(usize, 2), runtime.tool_details.items.len);
-    try std.testing.expectEqual(capacity_after_start, runtime.tool_details.capacity);
+    try std.testing.expectEqual(@as(usize, 2), runtime.notebook.tool_details.items.len);
+    try std.testing.expectEqual(capacity_after_start, runtime.notebook.tool_details.capacity);
 
     var allocations_before_progress = counted.allocations;
     for (0..120) |index| {
@@ -15295,9 +14774,9 @@ test "capped parallel lifecycle progress keeps bounded allocations and pins" {
             .id = lifecycleId(1, call_ids[index % call_ids.len]),
             .text = "● Reading progress",
         } });
-        try std.testing.expectEqual(capacity_after_start, runtime.tool_details.capacity);
+        try std.testing.expectEqual(capacity_after_start, runtime.notebook.tool_details.capacity);
     }
-    try std.testing.expectEqual(@as(usize, 2), runtime.tool_details.items.len);
+    try std.testing.expectEqual(@as(usize, 2), runtime.notebook.tool_details.items.len);
     try std.testing.expect(runtime.toolDetailForEntry(first_entry_id) != null);
     try std.testing.expect(runtime.toolDetailForEntry(second_entry_id) != null);
     try std.testing.expect(counted.allocations - allocations_before_progress <= 600);
@@ -15306,54 +14785,145 @@ test "capped parallel lifecycle progress keeps bounded allocations and pins" {
 
 const call_ids = [_][]const u8{ "first", "second" };
 
-test "lifecycle pins survive low cap until batch cleanup restores prune eligibility" {
+test "streaming assistant finality releases complete rows and holds only the partial tail" {
     const alloc = std.testing.allocator;
-    var runtime = lifecycleTestRuntime(48);
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(40, 10, 4),
+        .owned_top_row = 1,
+    };
     defer runtime.deinit(alloc);
 
-    const first = try startLifecycle(&runtime, alloc, 1, call_ids[0]);
-    const second = try startLifecycle(&runtime, alloc, 1, call_ids[1]);
-    _ = try runtime.appendRawTranscriptEntryClassified(
+    var metrics: Metrics = .{};
+    _ = try runtime.streamAssistantChunk(
         alloc,
-        "ordinary output that creates retention pressure\n",
-        .subagent_status,
+        &metrics,
+        "first finalized row\nsecond finalized row\npartial tail",
     );
 
-    try std.testing.expectEqual(@as(usize, 2), runtime.lifecyclePinCount());
-    try std.testing.expect(transcriptContainsEntry(&runtime, first));
-    try std.testing.expect(transcriptContainsEntry(&runtime, second));
-
-    _ = try runtime.applyToolLifecycle(alloc, .{ .turn_finished = .{
-        .turn_id = 1,
-        .outcome = .completed,
-    } });
-    _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
-        .id = lifecycleId(1, "first"),
-        .outcome = .{ .kind = .completed, .summary = "● First complete" },
-    } });
-    try std.testing.expectEqual(@as(usize, 2), runtime.lifecyclePinCount());
-    var first_complete_expected: [128]u8 = undefined;
-    try std.testing.expectEqualStrings(
-        try std.fmt.bufPrint(
-            &first_complete_expected,
-            "{s}●{s} First complete\n",
-            .{ ui_render.system_notice_text_style, ui_render.reset_style },
+    var partial_source = try runtime.prepareTranscriptSource(alloc, null);
+    defer partial_source.deinit(alloc);
+    const partial_start = std.mem.find(u8, partial_source.bytes, "  partial tail") orelse
+        return error.TestExpectedPartialAssistantTail;
+    try std.testing.expectEqual(
+        @as(?usize, partial_start),
+        runtime.notebook.transcript_release.finality_floor(
+            partial_source.finality,
+            runtime.finalizedToolTurnWatermark(),
+            null,
         ),
-        runtime.entries.items[0].raw_bytes.bytes,
     );
 
-    try runtime.finishLifecycleBatch(alloc);
-    _ = try runtime.appendRawTranscriptEntryClassified(
+    _ = try runtime.streamAssistantChunk(alloc, &metrics, "\n");
+    var completed_source = try runtime.prepareTranscriptSource(alloc, null);
+    defer completed_source.deinit(alloc);
+    try std.testing.expectEqual(
+        @as(?usize, completed_source.bytes.len),
+        runtime.notebook.transcript_release.finality_floor(
+            completed_source.finality,
+            runtime.finalizedToolTurnWatermark(),
+            null,
+        ),
+    );
+}
+
+test "blank streaming assistant tail keeps finality inside the prepared source" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(40, 10, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+
+    _ = try runtime.appendRawTranscriptEntry(alloc, "stable history\n");
+    var metrics: Metrics = .{};
+    _ = try runtime.streamAssistantChunk(alloc, &metrics, "   ");
+
+    var source = try runtime.prepareTranscriptSource(alloc, null);
+    defer source.deinit(alloc);
+    try std.testing.expectEqual(
+        @as(?usize, source.bytes.len),
+        runtime.notebook.transcript_release.finality_floor(
+            source.finality,
+            runtime.finalizedToolTurnWatermark(),
+            null,
+        ),
+    );
+}
+
+test "empty assistant tail leaves the complete prepared source final" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(40, 10, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+
+    _ = try runtime.appendRawTranscriptEntry(alloc, "stable history\n");
+    _ = try runtime.appendAssistantTurnEntry(alloc);
+
+    var source = try runtime.prepareTranscriptSource(alloc, null);
+    defer source.deinit(alloc);
+    try std.testing.expectEqual(
+        @as(?usize, source.bytes.len),
+        runtime.notebook.transcript_release.finality_floor(
+            source.finality,
+            runtime.finalizedToolTurnWatermark(),
+            null,
+        ),
+    );
+}
+
+test "native history defers partial assistant paints but publishes hard lines" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(40, 10, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try installStableAnchorForTest(
+        &runtime,
         alloc,
-        "next ordinary retention pass\n",
-        .subagent_status,
+        "history\n",
+        testSelection(1),
+        1,
+        4,
+        1,
+        1,
+    );
+    var metrics: Metrics = .{};
+    _ = try runtime.streamAssistantChunk(alloc, &metrics, "partial");
+    try std.testing.expect(!runtime.render_requests.hasReason(.transcript));
+
+    _ = try runtime.streamAssistantChunk(alloc, &metrics, " line\n");
+    try std.testing.expect(runtime.render_requests.hasReason(.transcript));
+}
+
+test "streaming assistant finality keeps soft wraps of a partial hard line mutable" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(12, 10, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+
+    var metrics: Metrics = .{};
+    _ = try runtime.streamAssistantChunk(
+        alloc,
+        &metrics,
+        "finalized row\npartial tail wraps across several visual rows",
     );
 
-    try std.testing.expectEqual(@as(usize, 0), runtime.lifecyclePinCount());
-    try std.testing.expectEqual(@as(usize, 0), runtime.toolActivityRecordCount());
-    try std.testing.expect(
-        !transcriptContainsEntry(&runtime, first) or
-            !transcriptContainsEntry(&runtime, second),
+    var source = try runtime.prepareTranscriptSource(alloc, null);
+    defer source.deinit(alloc);
+    const partial_start = std.mem.find(u8, source.bytes, "  partial") orelse
+        return error.TestExpectedWrappedPartialAssistantTail;
+    try std.testing.expectEqual(
+        @as(?usize, partial_start),
+        runtime.notebook.transcript_release.finality_floor(
+            source.finality,
+            runtime.finalizedToolTurnWatermark(),
+            null,
+        ),
     );
 }
 
@@ -15367,7 +14937,7 @@ test "finality floor holds unfenced tool turn across quiet ticks and settles aft
 
     for (0..6) |index| {
         var line: [32]u8 = undefined;
-        const text = try std.fmt.bufPrint(&line, "final context {d:0>2}\n", .{index});
+        const text = try std.mem.print(&line, "final context {d:0>2}\n", .{index});
         _ = try runtime.appendRawTranscriptEntry(alloc, text);
     }
     var base_source = try runtime.prepareTranscriptSource(alloc, null);
@@ -15378,7 +14948,7 @@ test "finality floor holds unfenced tool turn across quiet ticks and settles aft
 
     var turn_call_ids: [8][12]u8 = undefined;
     for (0..8) |index| {
-        const call_id = try std.fmt.bufPrint(&turn_call_ids[index], "t2-call-{d:0>2}", .{index});
+        const call_id = try std.mem.print(&turn_call_ids[index], "t2-call-{d:0>2}", .{index});
         const id = types.ToolLifecycleId{ .turn_id = 2, .call_id = call_id };
         _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
             .id = id,
@@ -15473,6 +15043,251 @@ test "finality floor holds unfenced tool turn across quiet ticks and settles aft
     try std.testing.expectEqual(settled.visual_offset, settled.history_visual_offset);
 }
 
+const debt_base_flow =
+    "row-00\nrow-01\nrow-02\nrow-03\n" ++
+    "row-04\nrow-05\nrow-06\nrow-07\n" ++
+    "row-08\nrow-09\nrow-10\nrow-11\n";
+const debt_mid_rows = "row-12\nrow-13\nrow-14\n";
+const debt_grown_flow = debt_base_flow ++ debt_mid_rows ++ "row-15\n";
+// Each rewrite changes the last row it has in common with the one before, so
+// it is not a prefix growth, and leaves the rows a replay would write intact.
+const debt_rewrite_1_flow = debt_base_flow ++ debt_mid_rows ++ "row-15 rewrite 1\n";
+const debt_rewrite_2_flow = debt_base_flow ++ debt_mid_rows ++ "row-15 rewrite 2\nrow-16\n";
+const debt_rewrite_3_flow = debt_base_flow ++ debt_mid_rows ++ "row-15 rewrite 3\nrow-16\nrow-17\n";
+const debt_growth_flow = debt_rewrite_2_flow ++ "row-17\n";
+
+const debt_history_for_test: u32 = 8;
+
+/// Leaves a stable anchor whose history trails the viewport by four rows, the
+/// way a recovery does: a frame whose terminal write fails leaves a receipt
+/// that owes rows, and the next frame, over a rewritten source, drops that
+/// debt and commits stable. The receipt keeps count of the rows it dropped,
+/// so the anchor carries the catch-up flag.
+fn leaveHistoryDebtForTest(runtime: *TranscriptRuntime, alloc: Allocator) !void {
+    var base = try testSource(alloc, debt_base_flow, runtime.layout.cols);
+    defer base.deinit(alloc);
+    var base_prepared = try prepareTestSourceForCurrentArea(runtime, alloc, &base);
+    defer base_prepared.deinit(alloc);
+    try commitPreparedForTest(runtime, alloc, &base, &base_prepared);
+
+    var grown = try testSource(alloc, debt_grown_flow, runtime.layout.cols);
+    defer grown.deinit(alloc);
+    var grown_prepared = try prepareTestSourceForCurrentArea(runtime, alloc, &grown);
+    defer grown_prepared.deinit(alloc);
+    try commitPreparedPartiallyForTest(runtime, alloc, &grown, &grown_prepared);
+    try std.testing.expectEqual(
+        transcript_runtime.TranscriptCommitDiagnosticState.recovering,
+        runtime.transcriptCommitDiagnostic().state,
+    );
+
+    var rewritten = try testSource(alloc, debt_rewrite_1_flow, runtime.layout.cols);
+    defer rewritten.deinit(alloc);
+    var rewritten_prepared = try prepareTestSourceForCurrentArea(runtime, alloc, &rewritten);
+    defer rewritten_prepared.deinit(alloc);
+    try commitPreparedForTest(runtime, alloc, &rewritten, &rewritten_prepared);
+    const anchor = runtime.transcript_commit_state.stable;
+    try std.testing.expectEqual(debt_history_for_test, anchor.history_visual_offset);
+    try std.testing.expectEqual(debt_history_for_test + 4, anchor.visual_offset);
+    try std.testing.expect(anchor.history_catchup_pending);
+    try std.testing.expect(!anchor.normal_buffer_recovery_pending);
+}
+
+/// Clears the catch-up flag of the anchor `leaveHistoryDebtForTest` leaves, so
+/// no frame is asked to replay the rows between its history and its viewport.
+/// A recovery from an invalid origin still leaves an anchor like that, and a
+/// frame over it must hold those rows instead of scrolling rows nothing writes.
+fn unflagHistoryDebtForTest(runtime: *TranscriptRuntime) void {
+    runtime.transcript_commit_state.stable.history_catchup_pending = false;
+}
+
+/// Commits one more rewritten frame over the debt. It cannot replay the owed
+/// rows, so it holds them and flags the next frame to replay.
+fn holdHistoryDebtForTest(runtime: *TranscriptRuntime, alloc: Allocator) !void {
+    var source = try testSource(alloc, debt_rewrite_2_flow, runtime.layout.cols);
+    defer source.deinit(alloc);
+    var prepared = try prepareTestSourceForCurrentArea(runtime, alloc, &source);
+    defer prepared.deinit(alloc);
+    try commitPreparedForTest(runtime, alloc, &source, &prepared);
+    const held = runtime.transcript_commit_state.stable;
+    try std.testing.expectEqual(debt_history_for_test, held.history_visual_offset);
+    try std.testing.expect(held.visual_offset > held.history_visual_offset);
+    try std.testing.expect(held.history_catchup_pending);
+}
+
+const DebtFrameForTest = struct {
+    semantic_rows: u32,
+    terminal_scroll_rows: u16,
+    appends: bool,
+    history_visual_offset: u32,
+};
+
+/// Plans and seals one frame over `flow` without committing it.
+fn sealDebtFrameForTest(
+    runtime: *TranscriptRuntime,
+    alloc: Allocator,
+    flow: []const u8,
+    destructive: bool,
+) !DebtFrameForTest {
+    var source = try testSource(alloc, flow, runtime.layout.cols);
+    defer source.deinit(alloc);
+    var prepared = try prepareTestSourceForCurrentArea(runtime, alloc, &source);
+    defer prepared.deinit(alloc);
+    const facts = runtime.planTranscriptScroll(&prepared);
+    const scroll_plan = render_engine.frame_scroll_plan.merge(
+        runtime.layout.rows,
+        runtime.owned_top_row,
+        0,
+        facts.planned_rows,
+    );
+    var plan = testPaintPlan(runtime, prepared.selection);
+    if (destructive) {
+        try plan.invalidation.append(.{
+            .reason = .external_clear,
+            .top = runtime.owned_top_row,
+            .bottom = runtime.layout.content_bottom,
+        });
+    }
+    var transition = try resolveAndSealTranscriptTransitionForTest(
+        runtime,
+        alloc,
+        &source,
+        &prepared,
+        render_engine.frame_layout.CommittedLayoutSnapshot.fromPaintPlan(plan),
+        &plan,
+        scroll_plan,
+    );
+    defer transition.deinit(alloc);
+    return .{
+        .semantic_rows = facts.semantic_rows,
+        .terminal_scroll_rows = scroll_plan.terminal_scroll_rows,
+        .appends = !transition.document_append.isEmpty(),
+        .history_visual_offset = transition.history_visual_offset,
+    };
+}
+
+fn expectDebtFrameHeld(frame: DebtFrameForTest) !void {
+    // Rows above the viewport sit on no screen, so a frame without a replay
+    // for them must not scroll them: the terminal would push blank rows into
+    // native scrollback and history would claim rows nothing wrote.
+    try std.testing.expectEqual(@as(u32, 0), frame.semantic_rows);
+    try std.testing.expectEqual(@as(u16, 0), frame.terminal_scroll_rows);
+    try std.testing.expect(!frame.appends);
+    try std.testing.expectEqual(debt_history_for_test, frame.history_visual_offset);
+}
+
+fn expectDebtFrameReplayed(frame: DebtFrameForTest) !void {
+    try std.testing.expect(frame.semantic_rows > 0);
+    try std.testing.expect(frame.terminal_scroll_rows > 0);
+    try std.testing.expect(frame.appends);
+    try std.testing.expect(frame.history_visual_offset > debt_history_for_test);
+}
+
+test "stable frame after a source rewrite scrolls no rows its anchor cannot replay" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try leaveHistoryDebtForTest(&runtime, alloc);
+    unflagHistoryDebtForTest(&runtime);
+
+    const frame = try sealDebtFrameForTest(&runtime, alloc, debt_rewrite_2_flow, false);
+    try expectDebtFrameHeld(frame);
+}
+
+test "stable frame under an external clear scrolls no rows its anchor cannot replay" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try leaveHistoryDebtForTest(&runtime, alloc);
+    unflagHistoryDebtForTest(&runtime);
+
+    const frame = try sealDebtFrameForTest(&runtime, alloc, debt_rewrite_2_flow, true);
+    try expectDebtFrameHeld(frame);
+}
+
+test "stable frame after a source rewrite replays the owed rows once a frame held them" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try leaveHistoryDebtForTest(&runtime, alloc);
+    unflagHistoryDebtForTest(&runtime);
+    try holdHistoryDebtForTest(&runtime, alloc);
+
+    const frame = try sealDebtFrameForTest(&runtime, alloc, debt_rewrite_3_flow, false);
+    try expectDebtFrameReplayed(frame);
+}
+
+test "stable frame under an external clear replays the owed rows once a frame held them" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try leaveHistoryDebtForTest(&runtime, alloc);
+    unflagHistoryDebtForTest(&runtime);
+    try holdHistoryDebtForTest(&runtime, alloc);
+
+    // The plan cannot see the invalidation, so the replay must not wait on it.
+    const frame = try sealDebtFrameForTest(&runtime, alloc, debt_rewrite_3_flow, true);
+    try expectDebtFrameReplayed(frame);
+}
+
+test "stable frame after a source rewrite replays the rows a recovered frame left owed" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try leaveHistoryDebtForTest(&runtime, alloc);
+
+    // The flag the dropped rows set needs no held frame first.
+    const frame = try sealDebtFrameForTest(&runtime, alloc, debt_rewrite_2_flow, false);
+    try expectDebtFrameReplayed(frame);
+}
+
+test "compatible stable frame without a replay range grants no owed rows" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try leaveHistoryDebtForTest(&runtime, alloc);
+    unflagHistoryDebtForTest(&runtime);
+    try holdHistoryDebtForTest(&runtime, alloc);
+    // The committed layout no longer matches the anchor, so neither a history
+    // replay nor an append on the retained screen can write the owed rows.
+    runtime.committed_frame_layout.layout_id +%= 1;
+
+    const frame = try sealDebtFrameForTest(&runtime, alloc, debt_growth_flow, false);
+    try expectDebtFrameHeld(frame);
+}
+
+test "history debt a stable frame could not write is replayed by the next frame" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try leaveHistoryDebtForTest(&runtime, alloc);
+    unflagHistoryDebtForTest(&runtime);
+    try holdHistoryDebtForTest(&runtime, alloc);
+
+    const frame = try sealDebtFrameForTest(&runtime, alloc, debt_growth_flow, false);
+    try expectDebtFrameReplayed(frame);
+}
+
 test "catch-up release materializes history before staging a larger finality hold" {
     const alloc = std.testing.allocator;
     const committed_flow =
@@ -15553,6 +15368,551 @@ test "catch-up release materializes history before staging a larger finality hol
         .rows => |rows| try std.testing.expectEqual(@as(u16, 3), rows),
         .remainder => return error.TestExpectedHistoryReplay,
     }
+}
+
+const recovered_base_flow =
+    "row-00\nrow-01\nrow-02\nrow-03\n" ++
+    "row-04\nrow-05\nrow-06\nrow-07\n" ++
+    "row-08\nrow-09\nrow-10\nrow-11\n";
+const recovered_mid_rows = "row-12\nrow-13\nrow-14\n";
+const recovered_grown_flow = recovered_base_flow ++ recovered_mid_rows ++ "row-15\n";
+// The rewrite changes the last row the receipt's flow ends with, so it is
+// not a prefix growth, and leaves every row a replay would write intact.
+const recovered_rewrite_flow = recovered_base_flow ++ recovered_mid_rows ++ "row-15 rewrite\n";
+const recovered_growth_flow = recovered_rewrite_flow ++ "row-16\n";
+
+/// Leaves the runtime recovering: a frame whose terminal write fails commits
+/// a receipt that owes the four rows it wanted to scroll.
+fn leaveRecoveringReceiptForTest(runtime: *TranscriptRuntime, alloc: Allocator) !void {
+    var base = try testSource(alloc, recovered_base_flow, runtime.layout.cols);
+    defer base.deinit(alloc);
+    var base_prepared = try prepareTestSourceForCurrentArea(runtime, alloc, &base);
+    defer base_prepared.deinit(alloc);
+    try commitPreparedForTest(runtime, alloc, &base, &base_prepared);
+
+    var grown = try testSource(alloc, recovered_grown_flow, runtime.layout.cols);
+    defer grown.deinit(alloc);
+    var grown_prepared = try prepareTestSourceForCurrentArea(runtime, alloc, &grown);
+    defer grown_prepared.deinit(alloc);
+    try commitPreparedPartiallyForTest(runtime, alloc, &grown, &grown_prepared);
+    try std.testing.expectEqual(
+        transcript_runtime.TranscriptCommitDiagnosticState.recovering,
+        runtime.transcriptCommitDiagnostic().state,
+    );
+}
+
+fn commitRecoveredFrameForTest(
+    runtime: *TranscriptRuntime,
+    alloc: Allocator,
+    flow: []const u8,
+) !void {
+    var source = try testSource(alloc, flow, runtime.layout.cols);
+    defer source.deinit(alloc);
+    var prepared = try prepareTestSourceForCurrentArea(runtime, alloc, &source);
+    defer prepared.deinit(alloc);
+    try commitPreparedForTest(runtime, alloc, &source, &prepared);
+}
+
+test "recovered frame that leaves history behind the viewport flags the debt" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try leaveRecoveringReceiptForTest(&runtime, alloc);
+
+    // The frame's source no longer extends the receipt's flow, so its plan
+    // drops the receipt's four rows (the store's own rewrite path is covered
+    // by the tests below) and it commits stable with them still above the
+    // viewport.
+    try commitRecoveredFrameForTest(&runtime, alloc, recovered_rewrite_flow);
+    const anchor = runtime.transcript_commit_state.stable;
+    try std.testing.expectEqual(@as(u32, 8), anchor.history_visual_offset);
+    try std.testing.expectEqual(@as(u32, 12), anchor.visual_offset);
+    try std.testing.expect(anchor.history_catchup_pending);
+}
+
+test "compatible growth after a recovered frame replays the rows it never wrote" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try leaveRecoveringReceiptForTest(&runtime, alloc);
+    try commitRecoveredFrameForTest(&runtime, alloc, recovered_rewrite_flow);
+
+    // Only compatible growth follows, and the finality floor sits at the
+    // target, so a frame that releases just the rows leaving the screen top
+    // would leave the gap in scrollback for good.
+    var source = try testSource(alloc, recovered_growth_flow, runtime.layout.cols);
+    defer source.deinit(alloc);
+    var prepared = try prepareTestSourceForCurrentArea(&runtime, alloc, &source);
+    defer prepared.deinit(alloc);
+    const facts = runtime.planTranscriptScroll(&prepared);
+    try std.testing.expect(facts.source_compatible);
+    const scroll_plan = render_engine.frame_scroll_plan.merge(
+        runtime.layout.rows,
+        runtime.owned_top_row,
+        0,
+        facts.planned_rows,
+    );
+    var plan = testPaintPlan(&runtime, prepared.selection);
+    var transition = try resolveAndSealTranscriptTransitionForTest(
+        &runtime,
+        alloc,
+        &source,
+        &prepared,
+        render_engine.frame_layout.CommittedLayoutSnapshot.fromPaintPlan(plan),
+        &plan,
+        scroll_plan,
+    );
+    defer transition.deinit(alloc);
+    try std.testing.expect(!transition.document_append.isEmpty());
+    try std.testing.expectEqual(transition.visual_offset, transition.history_visual_offset);
+}
+
+test "recovered frame that leaves no debt is not flagged" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try leaveRecoveringReceiptForTest(&runtime, alloc);
+
+    // The same flow again writes the rows the receipt owed.
+    try commitRecoveredFrameForTest(&runtime, alloc, recovered_grown_flow);
+    const anchor = runtime.transcript_commit_state.stable;
+    try std.testing.expectEqual(anchor.visual_offset, anchor.history_visual_offset);
+    try std.testing.expect(!anchor.history_catchup_pending);
+}
+
+fn reconcileRecoveredRewriteForTest(
+    runtime: *TranscriptRuntime,
+    mode: transcript_store.TranscriptSourceRewriteMode,
+) void {
+    runtime.reconcileTranscriptCommitSourceWithRewriteMode(
+        recovered_rewrite_flow,
+        false,
+        "test source rewrite",
+        mode,
+    );
+}
+
+fn expectRecoveringDebtDroppedForTest(runtime: *const TranscriptRuntime) !void {
+    // The store zeroed the receipt's debt before any frame saw the rewrite.
+    const receipt = runtime.transcript_commit_state.recovering;
+    try std.testing.expectEqual(@as(u32, 0), receipt.remaining_semantic_rows);
+    try std.testing.expect(receipt.projection_rebase_pending);
+}
+
+fn expectFlaggedDebtIsReplayedForTest(runtime: *TranscriptRuntime, alloc: Allocator) !void {
+    const anchor = runtime.transcript_commit_state.stable;
+    try std.testing.expectEqual(@as(u32, 8), anchor.history_visual_offset);
+    try std.testing.expectEqual(@as(u32, 12), anchor.visual_offset);
+    try std.testing.expect(anchor.history_catchup_pending);
+
+    var source = try testSource(alloc, recovered_growth_flow, runtime.layout.cols);
+    defer source.deinit(alloc);
+    var prepared = try prepareTestSourceForCurrentArea(runtime, alloc, &source);
+    defer prepared.deinit(alloc);
+    const facts = runtime.planTranscriptScroll(&prepared);
+    try std.testing.expect(facts.source_compatible);
+    const scroll_plan = render_engine.frame_scroll_plan.merge(
+        runtime.layout.rows,
+        runtime.owned_top_row,
+        0,
+        facts.planned_rows,
+    );
+    var plan = testPaintPlan(runtime, prepared.selection);
+    var transition = try resolveAndSealTranscriptTransitionForTest(
+        runtime,
+        alloc,
+        &source,
+        &prepared,
+        render_engine.frame_layout.CommittedLayoutSnapshot.fromPaintPlan(plan),
+        &plan,
+        scroll_plan,
+    );
+    defer transition.deinit(alloc);
+    try std.testing.expect(!transition.document_append.isEmpty());
+    try std.testing.expectEqual(transition.visual_offset, transition.history_visual_offset);
+}
+
+test "source rewrite through the store keeps the rows it dropped owed" {
+    const alloc = std.testing.allocator;
+    const modes = [_]transcript_store.TranscriptSourceRewriteMode{ .strict, .preserve_same_epoch };
+    for (modes) |mode| {
+        var runtime = TranscriptRuntime{
+            .layout = transcriptTestLayout(20, 8, 4),
+            .owned_top_row = 1,
+        };
+        defer runtime.deinit(alloc);
+        try leaveRecoveringReceiptForTest(&runtime, alloc);
+        reconcileRecoveredRewriteForTest(&runtime, mode);
+        try expectRecoveringDebtDroppedForTest(&runtime);
+
+        try commitRecoveredFrameForTest(&runtime, alloc, recovered_rewrite_flow);
+        try expectFlaggedDebtIsReplayedForTest(&runtime, alloc);
+    }
+}
+
+test "a second source rewrite over the zeroed receipt keeps the dropped rows owed" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try leaveRecoveringReceiptForTest(&runtime, alloc);
+    reconcileRecoveredRewriteForTest(&runtime, .strict);
+    // The receipt now owes nothing, so the second rewrite returns early and
+    // must not forget what the first one dropped.
+    reconcileRecoveredRewriteForTest(&runtime, .strict);
+    try expectRecoveringDebtDroppedForTest(&runtime);
+
+    try commitRecoveredFrameForTest(&runtime, alloc, recovered_rewrite_flow);
+    try expectFlaggedDebtIsReplayedForTest(&runtime, alloc);
+}
+
+test "a rewritten frame that is itself a partial write keeps the dropped rows owed" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try leaveRecoveringReceiptForTest(&runtime, alloc);
+    reconcileRecoveredRewriteForTest(&runtime, .strict);
+
+    var rewritten = try testSource(alloc, recovered_rewrite_flow, runtime.layout.cols);
+    defer rewritten.deinit(alloc);
+    var rewritten_prepared = try prepareTestSourceForCurrentArea(&runtime, alloc, &rewritten);
+    defer rewritten_prepared.deinit(alloc);
+    try commitPreparedPartiallyForTest(&runtime, alloc, &rewritten, &rewritten_prepared);
+    try expectRecoveringDebtDroppedForTest(&runtime);
+
+    // The next frame commits stable, and the count survived the receipt that
+    // was rebuilt in between.
+    try commitRecoveredFrameForTest(&runtime, alloc, recovered_rewrite_flow);
+    try expectFlaggedDebtIsReplayedForTest(&runtime, alloc);
+}
+
+test "a source rewrite over a receipt that owed nothing flags nothing" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+
+    // An invalid origin recovers with nothing owed: the rows above the
+    // viewport were never this runtime's to write.
+    var first = try testSource(alloc, recovered_base_flow, runtime.layout.cols);
+    defer first.deinit(alloc);
+    var first_prepared = try prepareTestSourceForCurrentArea(&runtime, alloc, &first);
+    defer first_prepared.deinit(alloc);
+    try commitPreparedPartiallyForTest(&runtime, alloc, &first, &first_prepared);
+    const receipt = runtime.transcript_commit_state.recovering;
+    try std.testing.expectEqual(@as(u32, 0), receipt.remaining_semantic_rows);
+
+    runtime.reconcileTranscriptCommitSourceWithRewriteMode(
+        recovered_rewrite_flow,
+        false,
+        "test source rewrite",
+        .strict,
+    );
+    try commitRecoveredFrameForTest(&runtime, alloc, recovered_rewrite_flow);
+    const anchor = runtime.transcript_commit_state.stable;
+    try std.testing.expect(anchor.history_visual_offset < anchor.visual_offset);
+    try std.testing.expect(!anchor.history_catchup_pending);
+}
+
+test "stable frame over an unflagged recovered anchor scrolls no rows above its viewport" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+
+    // The recovery of an invalid origin leaves history behind the viewport
+    // and nothing flagged to replay it.
+    var first = try testSource(alloc, recovered_base_flow, runtime.layout.cols);
+    defer first.deinit(alloc);
+    var first_prepared = try prepareTestSourceForCurrentArea(&runtime, alloc, &first);
+    defer first_prepared.deinit(alloc);
+    try commitPreparedPartiallyForTest(&runtime, alloc, &first, &first_prepared);
+    runtime.reconcileTranscriptCommitSourceWithRewriteMode(
+        recovered_rewrite_flow,
+        false,
+        "test source rewrite",
+        .strict,
+    );
+    try commitRecoveredFrameForTest(&runtime, alloc, recovered_rewrite_flow);
+    const anchor = runtime.transcript_commit_state.stable;
+    try std.testing.expect(anchor.history_visual_offset < anchor.visual_offset);
+    try std.testing.expect(!anchor.history_catchup_pending);
+
+    // Another rewrite has no replay for those rows, so its frame holds them.
+    const frame = try sealDebtFrameForTest(
+        &runtime,
+        alloc,
+        recovered_base_flow ++ recovered_mid_rows ++ "row-15 rewrite 2\nrow-16\n",
+        false,
+    );
+    try std.testing.expectEqual(@as(u32, 0), frame.semantic_rows);
+    try std.testing.expectEqual(@as(u16, 0), frame.terminal_scroll_rows);
+    try std.testing.expect(!frame.appends);
+    try std.testing.expectEqual(anchor.history_visual_offset, frame.history_visual_offset);
+}
+
+test "invalidating a receipt that holds a publication keeps its owed rows flagged" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try leaveRecoveringReceiptForTest(&runtime, alloc);
+    // Only a published projection makes the invalidation defer instead of
+    // resetting the anchor, so the receipt gets one.
+    runtime.transcript_commit_state.recovering.retention_identity.publication_entries =
+        try alloc.dupe(u32, &.{1});
+    runtime.committed_frame_layout.terminal_cols = 20;
+    runtime.committed_frame_layout.terminal_rows = 8;
+    runtime.invalidateTranscriptAnchor("test invalidation");
+
+    // The invalidation rebases the receipt but keeps the four rows it owes.
+    const receipt = runtime.transcript_commit_state.recovering;
+    try std.testing.expectEqual(@as(u32, 4), receipt.remaining_semantic_rows);
+    try std.testing.expect(receipt.projection_rebase_pending);
+
+    // The anchor it commits keeps them owed through the restore and catch-up
+    // flags, so no gap stays behind.
+    try commitRecoveredFrameForTest(&runtime, alloc, recovered_grown_flow);
+    const anchor = runtime.transcript_commit_state.stable;
+    try std.testing.expect(anchor.normal_buffer_recovery_pending);
+    try std.testing.expect(anchor.history_catchup_pending);
+}
+
+// Rows of 19 characters fit 20 columns and wrap to two rows at 12 columns.
+fn wrappedRowsFlow(comptime first: usize, comptime last: usize) []const u8 {
+    comptime var flow: []const u8 = "";
+    inline for (first..last + 1) |n| {
+        flow = flow ++ std.fmt.comptimePrint("row-{d:0>2} aaaaaaaaaaaa\n", .{n});
+    }
+    return flow;
+}
+
+const wrapped_base_flow = wrappedRowsFlow(0, 11);
+const wrapped_grown_flow = wrapped_base_flow ++ wrappedRowsFlow(12, 15);
+const wrapped_rewrite_flow = wrapped_base_flow ++ wrappedRowsFlow(12, 14) ++ "row-15 bbbbbbbbbbbb\n";
+const wrapped_grown_next_flow = wrapped_grown_flow ++ wrappedRowsFlow(16, 16);
+const wrapped_rewrite_next_flow = wrapped_rewrite_flow ++ wrappedRowsFlow(16, 16);
+
+/// Leaves the runtime recovering with the four owed rows, like
+/// `leaveRecoveringReceiptForTest`, for rows that wrap when the width shrinks.
+fn leaveWrappedRecoveringReceiptForTest(runtime: *TranscriptRuntime, alloc: Allocator) !void {
+    var base = try testSource(alloc, wrapped_base_flow, runtime.layout.cols);
+    defer base.deinit(alloc);
+    var base_prepared = try prepareTestSourceForCurrentArea(runtime, alloc, &base);
+    defer base_prepared.deinit(alloc);
+    try commitPreparedForTest(runtime, alloc, &base, &base_prepared);
+
+    var grown = try testSource(alloc, wrapped_grown_flow, runtime.layout.cols);
+    defer grown.deinit(alloc);
+    var grown_prepared = try prepareTestSourceForCurrentArea(runtime, alloc, &grown);
+    defer grown_prepared.deinit(alloc);
+    try commitPreparedPartiallyForTest(runtime, alloc, &grown, &grown_prepared);
+    try std.testing.expectEqual(
+        transcript_runtime.TranscriptCommitDiagnosticState.recovering,
+        runtime.transcriptCommitDiagnostic().state,
+    );
+}
+
+fn commitWrappedFrameForTest(
+    runtime: *TranscriptRuntime,
+    alloc: Allocator,
+    flow: []const u8,
+    partial: bool,
+) !void {
+    var source = try testSource(alloc, flow, runtime.layout.cols);
+    defer source.deinit(alloc);
+    var prepared = try prepareTestSourceForCurrentArea(runtime, alloc, &source);
+    defer prepared.deinit(alloc);
+    if (partial) {
+        try commitPreparedPartiallyForTest(runtime, alloc, &source, &prepared);
+    } else {
+        try commitPreparedForTest(runtime, alloc, &source, &prepared);
+    }
+}
+
+const ResizeCase = struct {
+    cols: u16,
+    history_row_delta: ?i32,
+};
+
+/// A width where every row wraps with its measured history delta, the same
+/// width with a delta that is still pending, and a width change the terminal
+/// could not measure.
+const resize_cases = [_]ResizeCase{
+    .{ .cols = 12, .history_row_delta = 8 },
+    .{ .cols = 12, .history_row_delta = null },
+    .{ .cols = 20, .history_row_delta = 3 },
+};
+
+/// Resizes, commits a partial resize frame and then the settled frame, and
+/// checks that nothing is flagged and the next growth frame does not write
+/// rows again that the old width already put in scrollback.
+fn expectResizeSettlesWithoutReplayForTest(
+    runtime: *TranscriptRuntime,
+    alloc: Allocator,
+    flow: []const u8,
+    next_flow: []const u8,
+    resize: ResizeCase,
+) !void {
+    runtime.layout = transcriptTestLayout(resize.cols, 8, 4);
+    runtime.resize_history_row_delta = resize.history_row_delta;
+    try commitWrappedFrameForTest(runtime, alloc, flow, true);
+    runtime.resize_history_row_delta = null;
+    try commitWrappedFrameForTest(runtime, alloc, flow, false);
+    const anchor = runtime.transcript_commit_state.stable;
+    try std.testing.expect(!anchor.history_catchup_pending);
+
+    var source = try testSource(alloc, next_flow, runtime.layout.cols);
+    defer source.deinit(alloc);
+    var prepared = try prepareTestSourceForCurrentArea(runtime, alloc, &source);
+    defer prepared.deinit(alloc);
+    const facts = runtime.planTranscriptScroll(&prepared);
+    const scroll_plan = render_engine.frame_scroll_plan.merge(
+        runtime.layout.rows,
+        runtime.owned_top_row,
+        0,
+        facts.planned_rows,
+    );
+    var plan = testPaintPlan(runtime, prepared.selection);
+    var transition = try resolveAndSealTranscriptTransitionForTest(
+        runtime,
+        alloc,
+        &source,
+        &prepared,
+        render_engine.frame_layout.CommittedLayoutSnapshot.fromPaintPlan(plan),
+        &plan,
+        scroll_plan,
+    );
+    defer transition.deinit(alloc);
+    // Rows 4 to 7 were already in scrollback at the old width.
+    try std.testing.expect(std.mem.find(u8, transition.document_append.bytes, "row-04") == null);
+}
+
+test "a width resize leaves the rows a rewrite left owed at the old width alone" {
+    const alloc = std.testing.allocator;
+    for (resize_cases) |resize| {
+        var runtime = TranscriptRuntime{
+            .layout = transcriptTestLayout(20, 8, 4),
+            .owned_top_row = 1,
+        };
+        defer runtime.deinit(alloc);
+        try leaveWrappedRecoveringReceiptForTest(&runtime, alloc);
+        runtime.reconcileTranscriptCommitSourceWithRewriteMode(
+            wrapped_rewrite_flow,
+            false,
+            "test source rewrite",
+            .strict,
+        );
+        try expectResizeSettlesWithoutReplayForTest(
+            &runtime,
+            alloc,
+            wrapped_rewrite_flow,
+            wrapped_rewrite_next_flow,
+            resize,
+        );
+    }
+}
+
+test "a width resize leaves the rows a partial write left owed at the old width alone" {
+    const alloc = std.testing.allocator;
+    for (resize_cases) |resize| {
+        var runtime = TranscriptRuntime{
+            .layout = transcriptTestLayout(20, 8, 4),
+            .owned_top_row = 1,
+        };
+        defer runtime.deinit(alloc);
+        try leaveWrappedRecoveringReceiptForTest(&runtime, alloc);
+        // A terminal reset keeps a receipt that holds a publication and rebases
+        // it, and the first frame after the resize then drops its rows.
+        runtime.transcript_commit_state.recovering.retention_identity.publication_entries =
+            try alloc.dupe(u32, &.{1});
+        runtime.committed_frame_layout.terminal_cols = 20;
+        runtime.committed_frame_layout.terminal_rows = 8;
+        runtime.invalidateTranscriptAnchor("test terminal reset");
+        runtime.terminal_reset_pending = true;
+        try expectResizeSettlesWithoutReplayForTest(
+            &runtime,
+            alloc,
+            wrapped_grown_flow,
+            wrapped_grown_next_flow,
+            resize,
+        );
+    }
+}
+
+test "a retry that writes some owed rows before a rewrite replays only the rest" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try leaveRecoveringReceiptForTest(&runtime, alloc);
+
+    // The retry writes two of the four owed rows.
+    _ = try consumeRendererRecoveryAttempt(
+        &runtime,
+        alloc,
+        recovered_grown_flow,
+        2,
+        .terminal_partial_write,
+    );
+    const receipt = runtime.transcript_commit_state.recovering;
+    try std.testing.expectEqual(@as(u32, 2), receipt.remaining_semantic_rows);
+    try std.testing.expectEqual(@as(u32, 10), receipt.accepted_history_visual_offset);
+
+    reconcileRecoveredRewriteForTest(&runtime, .strict);
+    try commitRecoveredFrameForTest(&runtime, alloc, recovered_rewrite_flow);
+    const anchor = runtime.transcript_commit_state.stable;
+    try std.testing.expectEqual(@as(u32, 10), anchor.history_visual_offset);
+    try std.testing.expectEqual(@as(u32, 12), anchor.visual_offset);
+    try std.testing.expect(anchor.history_catchup_pending);
+
+    var source = try testSource(alloc, recovered_growth_flow, runtime.layout.cols);
+    defer source.deinit(alloc);
+    var prepared = try prepareTestSourceForCurrentArea(&runtime, alloc, &source);
+    defer prepared.deinit(alloc);
+    const facts = runtime.planTranscriptScroll(&prepared);
+    const scroll_plan = render_engine.frame_scroll_plan.merge(
+        runtime.layout.rows,
+        runtime.owned_top_row,
+        0,
+        facts.planned_rows,
+    );
+    var plan = testPaintPlan(&runtime, prepared.selection);
+    var transition = try resolveAndSealTranscriptTransitionForTest(
+        &runtime,
+        alloc,
+        &source,
+        &prepared,
+        render_engine.frame_layout.CommittedLayoutSnapshot.fromPaintPlan(plan),
+        &plan,
+        scroll_plan,
+    );
+    defer transition.deinit(alloc);
+    // Rows 8 and 9 were written by the retry, so the replay starts at row 10.
+    try std.testing.expect(std.mem.startsWith(u8, transition.document_append.bytes, "row-10"));
+    try std.testing.expect(std.mem.find(u8, transition.document_append.bytes, "row-09") == null);
 }
 
 test "partial finality release bounds append before staging withheld viewport" {
@@ -15674,6 +16034,153 @@ test "recovery growth does not release rows past the finality floor" {
     try std.testing.expectEqual(@as(u16, 0), facts.planned_rows);
 }
 
+const rebase_retained_attempt_flow =
+    "row-00\nrow-01\nrow-02\nrow-03\n" ++
+    "row-04\nrow-05\nrow-06\nrow-07\n";
+const rebase_retained_grown_flow = rebase_retained_attempt_flow ++
+    "row-08\nrow-09\nrow-10\nrow-11\n";
+
+/// Leaves the runtime holding the receipt of a partial frame that still owes
+/// four semantic rows.
+fn installRetainedRowsReceiptForTest(
+    runtime: *TranscriptRuntime,
+    alloc: Allocator,
+    rebase_pending: bool,
+) !void {
+    runtime.transcript_commit_state = .{
+        .recovering = .{
+            .accepted_visual_offset = 4,
+            .accepted_history_visual_offset = 4,
+            .attempt_visual_offset = 4,
+            .attempt_total_visual_rows = 8,
+            .materialized_visual_offset = 4,
+            .materialized_visual_rows = 4,
+            .materialized_flow_len = if (rebase_pending) null else rebase_retained_attempt_flow.len,
+            .remaining_semantic_rows = 4,
+            .remaining_semantic_progress_rows = if (rebase_pending) 0 else 4,
+            .attempt_cols = 20,
+            .projection_rebase_pending = rebase_pending,
+            .tracks_semantic_progress = !rebase_pending,
+            .flow = try alloc.dupe(u8, rebase_retained_attempt_flow),
+            .cursor_row = 4,
+            .cursor_col = 1,
+            // A rebase frame defers history it could not write.
+            .normal_buffer_recovery_pending = rebase_pending,
+        },
+    };
+}
+
+test "rebase receipt without publication entries plans no retained scroll rows" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try installRetainedRowsReceiptForTest(&runtime, alloc, true);
+
+    var source = try testSource(alloc, rebase_retained_grown_flow, runtime.layout.cols);
+    defer source.deinit(alloc);
+    var prepared = try prepareTestSourceForCurrentArea(&runtime, alloc, &source);
+    defer prepared.deinit(alloc);
+
+    // A rebase receipt can append only through its publication replay. With
+    // none, the retained rows cannot be written, so scrolling them would push
+    // blank rows into native scrollback while history stays behind.
+    const facts = runtime.planTranscriptScroll(&prepared);
+    try std.testing.expect(facts.source_compatible);
+    try std.testing.expect(facts.recovery_rebase);
+    try std.testing.expectEqual(@as(u32, 0), facts.semantic_rows);
+    try std.testing.expectEqual(@as(u16, 0), facts.planned_rows);
+}
+
+test "frame from a rebase receipt without publication entries scrolls only rows it writes" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try installRetainedRowsReceiptForTest(&runtime, alloc, true);
+
+    var source = try testSource(alloc, rebase_retained_grown_flow, runtime.layout.cols);
+    defer source.deinit(alloc);
+    var prepared = try prepareTestSourceForCurrentArea(&runtime, alloc, &source);
+    defer prepared.deinit(alloc);
+
+    const facts = runtime.planTranscriptScroll(&prepared);
+    const scroll_plan = render_engine.frame_scroll_plan.merge(
+        runtime.layout.rows,
+        runtime.owned_top_row,
+        0,
+        facts.planned_rows,
+    );
+    var plan = testPaintPlan(&runtime, prepared.selection);
+    var transition = try resolveAndSealTranscriptTransitionForTest(
+        &runtime,
+        alloc,
+        &source,
+        &prepared,
+        render_engine.frame_layout.CommittedLayoutSnapshot.fromPaintPlan(plan),
+        &plan,
+        scroll_plan,
+    );
+    defer transition.deinit(alloc);
+
+    // No append base exists for this receipt, so history stays where it was.
+    // Scrolling the terminal anyway would push blank rows into native
+    // scrollback, and the next frame would write the same rows again.
+    try std.testing.expect(transition.document_append.isEmpty());
+    try std.testing.expectEqual(@as(u32, 4), transition.history_visual_offset);
+    try std.testing.expectEqual(@as(u16, 0), scroll_plan.terminal_scroll_rows);
+}
+
+test "progress receipt keeps planning its retained scroll rows on growth" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try installRetainedRowsReceiptForTest(&runtime, alloc, false);
+
+    var source = try testSource(alloc, rebase_retained_grown_flow, runtime.layout.cols);
+    defer source.deinit(alloc);
+    var prepared = try prepareTestSourceForCurrentArea(&runtime, alloc, &source);
+    defer prepared.deinit(alloc);
+
+    const facts = runtime.planTranscriptScroll(&prepared);
+    try std.testing.expect(facts.source_compatible);
+    try std.testing.expect(!facts.recovery_rebase);
+    try std.testing.expect(facts.semantic_rows >= 4);
+    try std.testing.expect(facts.planned_rows > 0);
+}
+
+test "rebase receipt with publication entries also releases no retained scroll rows" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(20, 8, 4),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try installRetainedRowsReceiptForTest(&runtime, alloc, true);
+    runtime.transcript_commit_state.recovering.retention_identity.publication_entries =
+        try alloc.dupe(u32, &.{1});
+    runtime.committed_frame_layout.terminal_cols = 20;
+    runtime.committed_frame_layout.terminal_rows = 8;
+
+    var source = try testSource(alloc, rebase_retained_grown_flow, runtime.layout.cols);
+    defer source.deinit(alloc);
+    var prepared = try prepareTestSourceForCurrentArea(&runtime, alloc, &source);
+    defer prepared.deinit(alloc);
+
+    // The publication hold already releases nothing for a rebase receipt.
+    const facts = runtime.planTranscriptScroll(&prepared);
+    try std.testing.expectEqual(true, facts.recovery_rebase);
+    try std.testing.expectEqual(@as(u32, 0), facts.semantic_rows);
+    try std.testing.expectEqual(@as(u16, 0), facts.planned_rows);
+}
+
 test "pending replacement notice holds release until the finished replacement settles" {
     const alloc = std.testing.allocator;
     var runtime = TranscriptRuntime{
@@ -15684,7 +16191,7 @@ test "pending replacement notice holds release until the finished replacement se
 
     for (0..4) |index| {
         var line: [24]u8 = undefined;
-        const text = try std.fmt.bufPrint(&line, "history {d:0>2}\n", .{index});
+        const text = try std.mem.print(&line, "history {d:0>2}\n", .{index});
         _ = try runtime.appendRawTranscriptEntry(alloc, text);
     }
     var base_source = try runtime.prepareTranscriptSource(alloc, null);
@@ -15699,7 +16206,7 @@ test "pending replacement notice holds release until the finished replacement se
     });
     for (0..6) |index| {
         var line: [24]u8 = undefined;
-        const text = try std.fmt.bufPrint(&line, "later {d:0>2}\n", .{index});
+        const text = try std.mem.print(&line, "later {d:0>2}\n", .{index});
         _ = try runtime.appendRawTranscriptEntry(alloc, text);
     }
 
@@ -15721,8 +16228,8 @@ test "pending replacement notice holds release until the finished replacement se
     try std.testing.expectEqual(@as(u32, 0), quiet_facts.semantic_rows);
     try std.testing.expect(quiet_facts.finality_hold);
 
-    // The finished replacement clears the pin; the incompatible frame
-    // re-anchors with zero release and the next frame settles everything.
+    // Finishing clears the pin and rebases its replacement before planning.
+    // Compatibility permits release; the frame receipt must still accept it.
     try std.testing.expect(try runtime.replaceSemanticNotice(alloc, notice_id, .{
         .topic = "feedback",
         .tone = .success,
@@ -15733,10 +16240,14 @@ test "pending replacement notice holds release until the finished replacement se
     var replaced_prepared = try prepareTestSourceForCurrentArea(&runtime, alloc, &replaced_source);
     defer replaced_prepared.deinit(alloc);
     const replaced_facts = runtime.planTranscriptScroll(&replaced_prepared);
-    try std.testing.expect(!replaced_facts.source_compatible);
-    try std.testing.expectEqual(@as(u32, 0), replaced_facts.semantic_rows);
-    try std.testing.expectEqual(@as(u16, 0), replaced_facts.planned_rows);
+    try std.testing.expect(replaced_source.finality.mutation_pin_start == null);
+    try std.testing.expect(replaced_facts.source_compatible);
+    try std.testing.expect(replaced_facts.semantic_rows > 0);
+    try std.testing.expect(replaced_facts.planned_rows > 0);
+    const before_release = runtime.transcriptCommitDiagnostic().history_visual_offset;
     try commitPreparedForTest(&runtime, alloc, &replaced_source, &replaced_prepared);
+    try std.testing.expectEqual(@min(replaced_facts.semantic_rows, @as(u32, replaced_facts.planned_rows)), runtime.transcriptCommitDiagnostic().history_visual_offset - before_release);
+    try std.testing.expectEqual(replaced_facts.source_visual_offset + @min(replaced_facts.semantic_progress_rows, @as(u32, replaced_facts.planned_rows)), runtime.transcriptCommitDiagnostic().visual_offset);
 
     var settle_source = try runtime.prepareTranscriptSource(alloc, null);
     defer settle_source.deinit(alloc);
@@ -15751,6 +16262,129 @@ test "pending replacement notice holds release until the finished replacement se
     try commitPreparedForTest(&runtime, alloc, &settle_source, &settle_prepared);
     const settled = runtime.transcript_commit_state.stable;
     try std.testing.expectEqual(settled.visual_offset, settled.history_visual_offset);
+}
+
+fn appendRecordedWriteForFinalityTest(
+    runtime: *TranscriptRuntime,
+    alloc: Allocator,
+    lifecycle_id: ?types.ToolLifecycleId,
+) !u32 {
+    const entry_id = try runtime.appendRawTranscriptEntryClassified(alloc, "● Wrote receipt.txt\n", .tool_status);
+    try runtime.attachHistoricalToolDetailWithLifecycle(
+        alloc,
+        entry_id,
+        .{ .id = "saved-write", .name = "write_file", .arguments_json = "{\"path\":\"receipt.txt\"}" },
+        .write,
+        .{
+            .tool_call_id = @constCast("saved-write"),
+            .tool_name = @constCast("write_file"),
+            .status = .success,
+            .output = @constCast("saved result"),
+            .output_bytes = 12,
+            .stored_output_bytes = 12,
+        },
+        lifecycle_id,
+    );
+    return entry_id;
+}
+
+test "recorded tool finality does not depend on the current turn watermark" {
+    const alloc = std.testing.allocator;
+    for ([_]?u64{ null, 1, 2, 50_000 }) |turn_id| {
+        var runtime = TranscriptRuntime{ .layout = transcriptTestLayout(88, 24, 20) };
+        defer runtime.deinit(alloc);
+        const id = try appendRecordedWriteForFinalityTest(&runtime, alloc, if (turn_id) |turn|
+            .{ .turn_id = turn, .call_id = "saved-write" }
+        else
+            null);
+        var source = try runtime.prepareTranscriptSource(alloc, null);
+        defer source.deinit(alloc);
+        try std.testing.expectEqual(@as(?usize, null), runtime.notebook.transcript_release.finality_floor(source.finality, 0, null));
+        if (turn_id) |turn| {
+            const archived_id = runtime.toolDetailForEntry(id).?.lifecycle_id.?;
+            try std.testing.expectEqual(turn, archived_id.turn_id);
+            try std.testing.expectEqualStrings("saved-write", archived_id.call_id);
+        }
+    }
+}
+
+test "a provisional call's detail is streaming until the call starts" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{ .layout = transcriptTestLayout(88, 24, 20) };
+    defer runtime.deinit(alloc);
+    const id = types.ToolLifecycleId{ .turn_id = 1, .call_id = "streaming-read" };
+    _ = try runtime.applyToolLifecycle(alloc, .{ .provisional = .{
+        .id = id,
+        .presentation_group_id = null,
+        .tool_name = "read_file",
+        .activity_kind = .read,
+    } });
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.tool_details.items.len);
+    try std.testing.expect(runtime.notebook.tool_details.items[0].streaming);
+    _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
+        .id = id,
+        .reconciles_provisional_call_id = null,
+        .tool_name = "read_file",
+        .activity_kind = .read,
+    } });
+    try std.testing.expectEqual(@as(usize, 1), runtime.notebook.tool_details.items.len);
+    try std.testing.expect(!runtime.notebook.tool_details.items[0].streaming);
+}
+
+test "recorded tool finality stays independent of a live turn with the same number" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{ .layout = transcriptTestLayout(88, 24, 20) };
+    defer runtime.deinit(alloc);
+    _ = try appendRecordedWriteForFinalityTest(&runtime, alloc, .{ .turn_id = 1, .call_id = "saved-write" });
+    _ = try runtime.appendRawTranscriptEntry(alloc, "Saved response\n");
+    const live_id = types.ToolLifecycleId{ .turn_id = 1, .call_id = "live-write" };
+    _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
+        .id = live_id,
+        .reconciles_provisional_call_id = null,
+        .tool_name = "write_file",
+        .activity_kind = .write,
+    } });
+    // Core names the call right after it starts; until then it has no row.
+    _ = try runtime.applyToolLifecycle(alloc, .{ .progress = .{ .id = live_id, .text = "● Writing live file" } });
+    for ([_]bool{ false, true }) |terminal| {
+        if (terminal) _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
+            .id = live_id,
+            .outcome = .{ .kind = .completed, .summary = "Wrote live file" },
+        } });
+        var source = try runtime.prepareTranscriptSource(alloc, null);
+        defer source.deinit(alloc);
+        const floor = runtime.notebook.transcript_release.finality_floor(source.finality, 0, null) orelse return error.TestExpectedLiveFinalityFloor;
+        try std.testing.expect(floor > 0);
+        try std.testing.expect(std.mem.find(u8, source.bytes[0..floor], "Saved response") != null);
+    }
+    _ = try runtime.applyToolLifecycle(alloc, .{ .turn_finished = .{ .turn_id = 1, .outcome = .completed } });
+    try runtime.finishLifecycleBatch(alloc);
+    var finished = try runtime.prepareTranscriptSource(alloc, null);
+    defer finished.deinit(alloc);
+    try std.testing.expectEqual(@as(?usize, null), runtime.notebook.transcript_release.finality_floor(finished.finality, runtime.finalizedToolTurnWatermark(), null));
+}
+
+test "recorded tool finality survives an owned snapshot after source retirement" {
+    const alloc = std.testing.allocator;
+    var restored = TranscriptRuntime{ .layout = transcriptTestLayout(88, 24, 20) };
+    defer restored.deinit(alloc);
+    const entry_id = try restored.appendRawTranscriptEntryClassified(alloc, "● Wrote receipt.txt\n", .tool_status);
+    {
+        var original = TranscriptRuntime{ .layout = transcriptTestLayout(88, 24, 20) };
+        defer original.deinit(alloc);
+        const id = try appendRecordedWriteForFinalityTest(&original, alloc, .{ .turn_id = 2, .call_id = "saved-write" });
+        var detail = try transcript_store.cloneToolDetailForSnapshot(alloc, original.toolDetailForEntry(id).?.*);
+        errdefer detail.deinit(alloc);
+        detail.entry_id = entry_id;
+        try restored.notebook.tool_details.append(alloc, detail);
+    }
+    var source = try restored.prepareTranscriptSource(alloc, null);
+    defer source.deinit(alloc);
+    try std.testing.expectEqual(@as(?usize, null), restored.notebook.transcript_release.finality_floor(source.finality, 0, null));
+    const detail = restored.toolDetailForEntry(entry_id).?;
+    try std.testing.expectEqual(@as(u64, 2), detail.lifecycle_id.?.turn_id);
+    try std.testing.expectEqualStrings("saved-write", detail.lifecycle_id.?.call_id);
+    try std.testing.expectEqualStrings("saved result", detail.result.?);
 }
 
 test "finality candidates keep tool turn and replaceable tail offsets independent" {
@@ -15836,15 +16470,13 @@ test "finality candidates anchor a fully grouped turn at its newest rendered gro
     try std.testing.expectEqual(@as(usize, 1), source.finality.tool_turn_floors.len);
     try std.testing.expect(source.finality.mutation_pin_start == null);
 
-    const group_a_header = try std.fmt.allocPrint(
-        alloc,
-        "{s}●\x1b[0m {s}3 tool calls · 3 read\x1b[0m",
+    const group_a_header = try alloc.print(
+        "{s}●\x1b[0m {s}Read files\x1b[0m",
         .{ user_message_card.promptMarkerStyle(), ui_render.statusline_style },
     );
     defer alloc.free(group_a_header);
-    const group_b_header = try std.fmt.allocPrint(
-        alloc,
-        "{s}●\x1b[0m {s}1 tool call · 1 read\x1b[0m",
+    const group_b_header = try alloc.print(
+        "{s}●\x1b[0m {s}Read finality fixture\x1b[0m",
         .{ user_message_card.promptMarkerStyle(), ui_render.statusline_style },
     );
     defer alloc.free(group_b_header);
@@ -15879,9 +16511,8 @@ test "finality candidates keep a mixed legacy turn at its earliest rendered tool
     try std.testing.expectEqual(@as(usize, 1), source.finality.tool_turn_floors.len);
     try std.testing.expect(source.finality.mutation_pin_start == null);
 
-    const group_a_header = try std.fmt.allocPrint(
-        alloc,
-        "{s}●\x1b[0m {s}1 tool call · 1 read\x1b[0m",
+    const group_a_header = try alloc.print(
+        "{s}●\x1b[0m {s}Read finality fixture\x1b[0m",
         .{ user_message_card.promptMarkerStyle(), ui_render.statusline_style },
     );
     defer alloc.free(group_a_header);
@@ -15909,4 +16540,364 @@ test "finality candidates retain the global pin for an unidentified tool row" {
     defer source.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 0), source.finality.tool_turn_floors.len);
     try std.testing.expect(source.finality.mutation_pin_start != null);
+}
+
+test "grouped completed command rows shell-highlight quoted strings over the row base" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(100, 14, 10),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+
+    const id = types.ToolLifecycleId{ .turn_id = 1, .call_id = "cmd-1" };
+    _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
+        .id = id,
+        .presentation_group_id = null,
+        .reconciles_provisional_call_id = null,
+        .tool_name = "shell",
+        .activity_kind = .command,
+    } });
+    try runtime.setToolCommandMetadata(alloc, id, "printf 'hello world'", "Ran");
+    _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
+        .id = id,
+        .outcome = .{ .kind = .completed, .summary = "Ran printf 'hello world'" },
+    } });
+
+    var source = try runtime.prepareTranscriptSource(alloc, null);
+    defer source.deinit(alloc);
+
+    // The action label keeps the row's ambient style; the command verb and
+    // quoted string pick up syntax palette colors and return to the row base
+    // after their closes.
+    try std.testing.expect(std.mem.find(u8, source.bytes, "Ran \x1b[38;5;245m\x1b[38;5;252mprintf\x1b[39m\x1b[38;5;245m") != null);
+    try std.testing.expect(std.mem.find(u8, source.bytes, "\x1b[38;5;250m'hello world'\x1b[39m\x1b[38;5;245m") != null);
+}
+
+test "multi-word command labels stay intact when a syntax token follows" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(100, 14, 10),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+
+    const id = types.ToolLifecycleId{ .turn_id = 1, .call_id = "cmd-timeout" };
+    _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
+        .id = id,
+        .presentation_group_id = null,
+        .reconciles_provisional_call_id = null,
+        .tool_name = "shell",
+        .activity_kind = .command,
+    } });
+    try runtime.setToolCommandMetadata(alloc, id, "sleep 5", "Timed out");
+    _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
+        .id = id,
+        .outcome = .{ .kind = .completed, .summary = "Timed out sleep 5" },
+    } });
+
+    var source = try runtime.prepareTranscriptSource(alloc, null);
+    defer source.deinit(alloc);
+
+    // A first-space split would open the base style between "Timed" and
+    // "out"; the recorded label keeps both words ahead of the base open.
+    try std.testing.expect(std.mem.find(u8, source.bytes, "Timed out \x1b[38;5;245m") != null);
+    // The command word colors; the bare number argument stays plain.
+    try std.testing.expect(std.mem.find(u8, source.bytes, "\x1b[38;5;252msleep\x1b[39m") != null);
+    try std.testing.expect(std.mem.find(u8, source.bytes, "\x1b[38;5;250m5\x1b[39m") == null);
+}
+
+test "retint rewrites custom theme colors on a variant flip" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(80, 14, 10),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try runtime.enableShadowVt(alloc);
+
+    var custom_dark = shared_theme.fx_dark;
+    custom_dark.name = "probe-dark";
+    custom_dark.statusline_style = "\x1b[38;5;201m";
+    custom_dark.syntax.keyword_style = "\x1b[38;5;202m";
+    var custom_light = shared_theme.fx_light;
+    custom_light.name = "probe-light";
+    custom_light.statusline_style = "\x1b[38;5;89m";
+    custom_light.syntax.keyword_style = "\x1b[38;5;90m";
+
+    _ = try runtime.appendRawTranscriptEntryClassified(
+        alloc,
+        "\x1b[38;5;201mMuted row\x1b[39m\n",
+        .subagent_status,
+    );
+    _ = try runtime.appendRawTranscriptEntryClassified(
+        alloc,
+        "\x1b[38;5;202mKeyword row\x1b[39m\n",
+        .subagent_status,
+    );
+    // Terminal output is user content: never retinted.
+    _ = try runtime.appendRawTranscriptEntryClassified(
+        alloc,
+        "\x1b[38;5;201muser output\x1b[39m\n",
+        .command_output,
+    );
+
+    try runtime.retintEntriesForTheme(alloc, custom_dark, custom_light);
+
+    const muted = runtime.notebook.transcript.items;
+    try std.testing.expect(std.mem.find(u8, muted, "\x1b[38;5;89mMuted row") != null);
+    try std.testing.expect(std.mem.find(u8, muted, "\x1b[38;5;90mKeyword row") != null);
+    try std.testing.expect(std.mem.find(u8, muted, "\x1b[38;5;201muser output") != null);
+}
+
+test "retint rewrites inline code and links inside table cells" {
+    const alloc = std.testing.allocator;
+    const assistant_presentation = @import("../../core/agent/assistant_presentation.zig");
+    var runtime = TranscriptRuntime{
+        .layout = transcriptTestLayout(80, 14, 10),
+        .owned_top_row = 1,
+    };
+    defer runtime.deinit(alloc);
+    try runtime.enableShadowVt(alloc);
+
+    var custom_dark = shared_theme.fx_dark;
+    custom_dark.name = "probe-dark";
+    custom_dark.inline_code_open = "\x1b[38;2;136;192;208m";
+    custom_dark.link_style = "\x1b[38;2;129;161;193m";
+    var custom_light = shared_theme.fx_light;
+    custom_light.name = "probe-light";
+    custom_light.inline_code_open = "\x1b[38;2;23;108;116m";
+    custom_light.link_style = "\x1b[38;2;0;100;176m";
+
+    // The table renders its cells in the theme active when it finishes.
+    const previous = shared_theme.current();
+    shared_theme.activate(custom_dark);
+    assistant_presentation.applyTheme(custom_dark);
+    defer {
+        shared_theme.activate(previous);
+        assistant_presentation.applyTheme(previous);
+    }
+    var table = try assistant_presentation.parseTablePayload(
+        alloc,
+        "| Command | Docs |\n" ++
+            "|---------|------|\n" ++
+            "| `zig build` | [guide](https://example.com/guide) |\n",
+    );
+    _ = runtime.appendAssistantTableOwned(alloc, table) catch |err| {
+        table.deinit(alloc);
+        return err;
+    };
+    const drawn = runtime.notebook.transcript.items;
+    try std.testing.expect(std.mem.find(u8, drawn, "\x1b[38;2;136;192;208mzig build") != null);
+    try std.testing.expect(std.mem.find(u8, drawn, "\x1b[38;2;129;161;193m") != null);
+
+    try runtime.retintEntriesForTheme(alloc, custom_dark, custom_light);
+
+    const retinted = runtime.notebook.transcript.items;
+    try std.testing.expect(std.mem.find(u8, retinted, "\x1b[38;2;23;108;116mzig build") != null);
+    try std.testing.expect(std.mem.find(u8, retinted, "\x1b[38;2;0;100;176m") != null);
+    try std.testing.expect(std.mem.find(u8, retinted, "136;192;208") == null);
+    try std.testing.expect(std.mem.find(u8, retinted, "129;161;193") == null);
+}
+
+test "a table append that runs out of memory before a frame commits leaves the transcript as it was" {
+    // Pins that a failed allocation on the uncommitted append path leaves the transcript and its entries as they were.
+    const assistant_presentation = @import("../../core/agent/assistant_presentation.zig");
+    const backing = testing_allocator.no_resize;
+    var induced_failures: usize = 0;
+    var fail_after: usize = 0;
+    while (true) : (fail_after += 1) {
+        var failing = std.testing.FailingAllocator.init(backing, .{});
+        const alloc = failing.allocator();
+        var runtime = TranscriptRuntime{
+            .layout = transcriptTestLayout(80, 14, 10),
+            .owned_top_row = 1,
+        };
+        defer runtime.deinit(alloc);
+        _ = try runtime.appendRawTranscriptEntryClassified(alloc, "KEPT_ROW\n", .unknown_raw);
+        try std.testing.expect(runtime.transcript_commit_state == .invalid);
+
+        var ids: std.ArrayList(u32) = .empty;
+        defer ids.deinit(backing);
+        for (runtime.notebook.entries.items) |entry| try ids.append(backing, entry.id());
+        const transcript_before = try backing.dupe(u8, runtime.notebook.transcript.items);
+        defer backing.free(transcript_before);
+        const next_before = runtime.notebook.next_entry_id;
+
+        var table = try assistant_presentation.parseTablePayload(
+            backing,
+            "| Command | Docs |\n|---------|------|\n| `zig build` | guide |\n",
+        );
+        failing.fail_index = failing.alloc_index + fail_after;
+        const result = runtime.appendAssistantTableOwned(alloc, table);
+        const induced = failing.has_induced_failure;
+        failing.fail_index = std.math.maxInt(usize);
+        if (induced) induced_failures += 1;
+        if (result) |id| {
+            try std.testing.expect(!induced);
+            try std.testing.expectEqual(id, runtime.notebook.entries.items[runtime.notebook.entries.items.len - 1].id());
+            try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "zig build") != null);
+            break;
+        } else |err| {
+            table.deinit(backing);
+            try std.testing.expect(induced);
+            try std.testing.expect(err == error.OutOfMemory or err == error.WriteFailed);
+            try std.testing.expectEqualStrings(transcript_before, runtime.notebook.transcript.items);
+            try std.testing.expectEqual(ids.items.len, runtime.notebook.entries.items.len);
+            for (ids.items, runtime.notebook.entries.items) |id, entry| try std.testing.expectEqual(id, entry.id());
+            try std.testing.expectEqual(next_before, runtime.notebook.next_entry_id);
+        }
+    }
+    try std.testing.expect(induced_failures > 0);
+}
+
+test "a code block append that runs out of memory before a frame commits leaves the transcript as it was" {
+    // Pins that a failed allocation on the uncommitted append path leaves the transcript and its entries as they were.
+    const assistant_presentation = @import("../../core/agent/assistant_presentation.zig");
+    const backing = testing_allocator.no_resize;
+    var induced_failures: usize = 0;
+    var fail_after: usize = 0;
+    while (true) : (fail_after += 1) {
+        var failing = std.testing.FailingAllocator.init(backing, .{});
+        const alloc = failing.allocator();
+        var runtime = TranscriptRuntime{
+            .layout = transcriptTestLayout(80, 14, 10),
+            .owned_top_row = 1,
+        };
+        defer runtime.deinit(alloc);
+        _ = try runtime.appendRawTranscriptEntryClassified(alloc, "KEPT_ROW\n", .unknown_raw);
+        try std.testing.expect(runtime.transcript_commit_state == .invalid);
+
+        var ids: std.ArrayList(u32) = .empty;
+        defer ids.deinit(backing);
+        for (runtime.notebook.entries.items) |entry| try ids.append(backing, entry.id());
+        const transcript_before = try backing.dupe(u8, runtime.notebook.transcript.items);
+        defer backing.free(transcript_before);
+        const next_before = runtime.notebook.next_entry_id;
+
+        var block = assistant_presentation.CodeBlockPayload{
+            .language = try backing.dupe(u8, ""),
+            .code = try backing.dupe(u8, "CODE_BODY_MARK\n"),
+        };
+        failing.fail_index = failing.alloc_index + fail_after;
+        const result = runtime.appendAssistantCodeBlockOwned(alloc, block);
+        const induced = failing.has_induced_failure;
+        failing.fail_index = std.math.maxInt(usize);
+        if (induced) induced_failures += 1;
+        if (result) |id| {
+            try std.testing.expect(!induced);
+            try std.testing.expectEqual(id, runtime.notebook.entries.items[runtime.notebook.entries.items.len - 1].id());
+            try std.testing.expect(std.mem.find(u8, runtime.notebook.transcript.items, "CODE_BODY_MARK") != null);
+            break;
+        } else |err| {
+            block.deinit(backing);
+            try std.testing.expect(induced);
+            try std.testing.expect(err == error.OutOfMemory or err == error.WriteFailed);
+            try std.testing.expectEqualStrings(transcript_before, runtime.notebook.transcript.items);
+            try std.testing.expectEqual(ids.items.len, runtime.notebook.entries.items.len);
+            for (ids.items, runtime.notebook.entries.items) |id, entry| try std.testing.expectEqual(id, entry.id());
+            try std.testing.expectEqual(next_before, runtime.notebook.next_entry_id);
+        }
+    }
+    try std.testing.expect(induced_failures > 0);
+}
+
+test "a rule append that runs out of memory before a frame commits leaves the transcript as it was" {
+    // Pins that a failed allocation on the uncommitted append path leaves the transcript and its entries as they were.
+    const backing = testing_allocator.no_resize;
+    var induced_failures: usize = 0;
+    var fail_after: usize = 0;
+    while (true) : (fail_after += 1) {
+        var failing = std.testing.FailingAllocator.init(backing, .{});
+        const alloc = failing.allocator();
+        var runtime = TranscriptRuntime{
+            .layout = transcriptTestLayout(80, 14, 10),
+            .owned_top_row = 1,
+        };
+        defer runtime.deinit(alloc);
+        _ = try runtime.appendRawTranscriptEntryClassified(alloc, "KEPT_ROW\n", .unknown_raw);
+        try std.testing.expect(runtime.transcript_commit_state == .invalid);
+
+        var ids: std.ArrayList(u32) = .empty;
+        defer ids.deinit(backing);
+        for (runtime.notebook.entries.items) |entry| try ids.append(backing, entry.id());
+        const transcript_before = try backing.dupe(u8, runtime.notebook.transcript.items);
+        defer backing.free(transcript_before);
+        const next_before = runtime.notebook.next_entry_id;
+
+        failing.fail_index = failing.alloc_index + fail_after;
+        const result = runtime.appendAssistantThematicRule(alloc);
+        const induced = failing.has_induced_failure;
+        failing.fail_index = std.math.maxInt(usize);
+        if (induced) induced_failures += 1;
+        if (result) |id| {
+            try std.testing.expect(!induced);
+            try std.testing.expectEqual(id, runtime.notebook.entries.items[runtime.notebook.entries.items.len - 1].id());
+            try std.testing.expect(runtime.notebook.transcript.items.len > transcript_before.len);
+            break;
+        } else |err| {
+            try std.testing.expect(induced);
+            try std.testing.expect(err == error.OutOfMemory or err == error.WriteFailed);
+            try std.testing.expectEqualStrings(transcript_before, runtime.notebook.transcript.items);
+            try std.testing.expectEqual(ids.items.len, runtime.notebook.entries.items.len);
+            for (ids.items, runtime.notebook.entries.items) |id, entry| try std.testing.expectEqual(id, entry.id());
+            try std.testing.expectEqual(next_before, runtime.notebook.next_entry_id);
+        }
+    }
+    try std.testing.expect(induced_failures > 0);
+}
+
+test "rewrite publication keeps the frozen prefix when a finished turn holds a hidden notice" {
+    const alloc = std.testing.allocator;
+    const source_preparation = @import("source_preparation.zig");
+    const frozen_prefix = @import("frozen_prefix.zig");
+    var runtime = TranscriptRuntime{
+        .layout = .{ .cols = 80, .rows = 24, .content_bottom = 20, .divider_top_row = 21, .input_row = 22, .divider_bottom_row = 23, .hint_row = 24 },
+        .detached_commit_alloc = alloc,
+        .committed_frame_layout = .{ .terminal_cols = 80, .terminal_rows = 24 },
+    };
+    defer runtime.deinit(alloc);
+    // A finished turn whose model call left a full-detail line, which the
+    // inline transcript never draws.
+    for (0..8) |_| _ = try runtime.appendRawTranscriptEntryClassified(alloc, "historical row\n", .unknown_raw);
+    _ = try transcript_store.appendSemanticNoticeAtomic(&runtime, alloc, .{
+        .topic = "model call",
+        .tone = .neutral,
+        .body = "12:00:01 PM · model",
+        .visibility = .full_only,
+    });
+    _ = try runtime.appendTurnSummaryEntry(alloc, .{ .turn_duration_ms = 1200 });
+    const live_id = try runtime.appendRawTranscriptEntryClassified(alloc, "live row\n", .unknown_raw);
+    _ = try runtime.appendRawTranscriptEntryClassified(alloc, "next live row\n", .unknown_raw);
+    var source = try source_preparation.prepareRetentionSource(&runtime, alloc);
+    defer source.deinit(alloc);
+    runtime.transcript_commit_state = .{ .stable = .{
+        .flow = try alloc.dupe(u8, source.bytes),
+        .retention_identity = try source_preparation.RetentionIdentity.capture(&runtime, alloc, &source),
+        .visual_offset = 0,
+        .history_visual_offset = 0,
+        .total_visual_rows = source.transcript_visual_row_offsets[source.transcript_visual_row_offsets.len - 1],
+        .selection = .{ .start_line = 0, .top_row = 1, .bottom_row = 20, .partial_skip_rows = 0, .line_count = 20 },
+        .cursor_row = 12,
+        .cursor_col = 1,
+        .occupied_last_row = 12,
+        .occupied_last_row_blank = false,
+        .layout_id = 0,
+    } };
+    var captured = try source_preparation.prepareTranscriptSource(&runtime, alloc, null);
+    captured.deinit(alloc);
+    const boundary = frozen_prefix.boundary(runtime.notebook.entries.items);
+    try std.testing.expect(boundary > 0);
+
+    // Dropping a live row changes the entries, so its commit rebases the
+    // committed flow over a copy of the transcript.
+    try std.testing.expect(try transcript_store.dropEntriesAtomic(&runtime, alloc, &.{live_id}));
+
+    // That copy left the live prefix in place: the next frame resumes after it.
+    const slot = runtime.frozen_prefix.slots[@backingInt(frozen_prefix.Mode.prepared)] orelse return error.NoPrefix;
+    try std.testing.expectEqual(boundary, slot.state.entry_count);
+    const misses = runtime.frozen_prefix.misses;
+    var resumed = try source_preparation.prepareTranscriptSource(&runtime, alloc, null);
+    resumed.deinit(alloc);
+    try std.testing.expectEqual(misses, runtime.frozen_prefix.misses);
 }

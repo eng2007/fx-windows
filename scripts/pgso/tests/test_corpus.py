@@ -25,9 +25,11 @@ TRAINING_E2E_TESTS = (
     "config-persistence.test.ts",
     "prompt-history.test.ts",
     "auth-refresh.test.ts",
+    "host-managed-auth.test.ts",
     "file-tool-paths.test.ts",
     "file-tool-permissions.test.ts",
     "gateway-stream-lifecycle.test.ts",
+    "session-title.test.ts",
     "web-fetch-fake-network.test.ts",
     "web-search-fake-gateway.test.ts",
     "vision-route-fake-gateway.test.ts",
@@ -35,9 +37,9 @@ TRAINING_E2E_TESTS = (
     "mcp-http.test.ts",
     "mcp-legacy-remote.test.ts",
     "mcp-stdio.test.ts",
+    "toolbox.test.ts",
     "mcp-auth.test.ts",
     "session-recovery.test.ts",
-    "terminal-host.test.ts",
     "tui-startup.test.ts",
     "permission-errors.test.ts",
     "tui-resize.test.ts",
@@ -46,30 +48,53 @@ TRAINING_E2E_TESTS = (
     "tui-resume-brutal.test.ts",
     "tui-permissions.test.ts",
     "tui-interrupt-recovery.test.ts",
-    "tui-subagent-manager.test.ts",
     "tui-terminal-tool.test.ts",
     "tui-native-clear-recovery.test.ts",
     "tui-gateway-stream-lifecycle.test.ts",
+    "tui-tool-story.test.ts",
 )
 
 VERIFICATION_E2E_TESTS = (
+    "slack-install.test.ts",
     "auto-mode-reliability.test.ts",
+    "sessions.test.ts",
+    "review-model-override.test.ts",
+    "configured-providers.test.ts",
     "oauth-keychain-migration.test.ts",
+    "mcp-verbs.test.ts",
+    "mcp-subagent-bridge.test.ts",
     "tui-auth-source-selection.test.ts",
+    "tui-compaction-activity.test.ts",
+    "tui-transcript-window.test.ts",
+    "tui-full-detail.test.ts",
+    "compaction-policy.test.ts",
+    "provider-compaction.test.ts",
     "tui-composer-edit-contracts.test.ts",
-    "tui-cost.test.ts",
+    "tui-permissions-panel.test.ts",
+    "tui-effort-menu.test.ts",
+    "tui-usage.test.ts",
     "tui-decision-prompts.test.ts",
+    "poisoned-repository.test.ts",
     "tui-file-picker.test.ts",
+    "tui-host-instances.test.ts",
     "tui-input-line-delete.test.ts",
     "tui-input-navigation.test.ts",
+    "tui-host-switch.test.ts",
+    "tui-mcp-deny-rules.test.ts",
+    "tui-mcp-http-many-servers.test.ts",
     "tui-render-replay.test.ts",
     "tui-resume.test.ts",
     "tui-slash-commands.test.ts",
     "tui-slash-extra.test.ts",
     "tui-slash-menu.test.ts",
+    "tui-status-session.test.ts",
+    "ultrafast-fake-gateway.test.ts",
     "web-fetch-permission-progress.test.ts",
     "web-search-permission-progress.test.ts",
     "yolo-permission-mode.test.ts",
+    "doctor.test.ts",
+    "tui-custom-connection-errors.test.ts",
+    "mcp-shared.test.ts",
 )
 
 EXCLUDED_E2E_TESTS = (
@@ -81,6 +106,7 @@ EXCLUDED_E2E_TESTS = (
     "tui-command-permissions.test.ts",
     "tui-direct-write-audit.test.ts",
     "tui-keybindings.test.ts",
+    "tui-performance.test.ts",
     "tui-render-lab.test.ts",
     "tui-render-live-stress.test.ts",
     "web-fetch-live.test.ts",
@@ -111,7 +137,6 @@ class PgsoCorpusTests(unittest.TestCase):
             ("direct-help", ("help",)),
             ("direct-version", ("--version",)),
             ("direct-status", ("status", "--json")),
-            ("direct-background", ("background", "--json")),
             ("direct-doctor", ("doctor", "--json")),
             ("direct-sessions", ("sessions", "--json")),
         )
@@ -175,12 +200,12 @@ class PgsoCorpusTests(unittest.TestCase):
 
         corpus = load_corpus(self.write_manifest(payload), repo_root=self.root)
 
-        self.assertEqual(6, len(corpus.scenarios))
+        self.assertEqual(5, len(corpus.scenarios))
         self.assertEqual(
             ("e2e-new-feature",),
             tuple(scenario.name for scenario in corpus.verification_scenarios),
         )
-        self.assertEqual(7, len(corpus.candidate_scenarios))
+        self.assertEqual(6, len(corpus.candidate_scenarios))
 
     def test_load_rejects_duplicate_test_files_across_phases(self) -> None:
         test_file = "shared.test.ts"
@@ -286,6 +311,44 @@ class PgsoCorpusTests(unittest.TestCase):
                 with self.assertRaisesRegex(PgsoError, "profile_runs"):
                     load_corpus(self.write_manifest(payload), repo_root=self.root)
 
+    def test_load_rejects_invalid_expected_exit(self) -> None:
+        for value in (True, -1, 256, 1.5, "1"):
+            with self.subTest(value=value):
+                payload = self.manifest()
+                scenarios = payload["scenarios"]
+                assert isinstance(scenarios, list)
+                scenarios[-1]["expected_exit"] = value
+                with self.assertRaisesRegex(PgsoError, "expected_exit"):
+                    load_corpus(self.write_manifest(payload), repo_root=self.root)
+
+    def test_load_rejects_expected_exit_for_e2e_scenarios(self) -> None:
+        test_file = "expected-exit.test.ts"
+        (self.root / "tests" / "e2e" / test_file).write_text("test")
+        payload = self.manifest()
+        scenarios = payload["scenarios"]
+        assert isinstance(scenarios, list)
+        scenario = self.e2e_scenario(test_file)
+        scenario["expected_exit"] = 1
+        scenarios.append(scenario)
+
+        with self.assertRaisesRegex(PgsoError, "expected_exit"):
+            load_corpus(self.write_manifest(payload), repo_root=self.root)
+
+    def test_direct_scenario_passes_its_expected_exit_to_the_runner(self) -> None:
+        payload = self.manifest()
+        scenarios = payload["scenarios"]
+        assert isinstance(scenarios, list)
+        scenarios[-1]["expected_exit"] = 1
+        loaded = load_corpus(self.write_manifest(payload), repo_root=self.root)
+        self.assertEqual(1, loaded.scenarios[-1].expected_exit)
+        self.assertEqual(0, loaded.scenarios[0].expected_exit)
+        corpus = self.make_corpus(loaded.scenarios[-1])
+
+        result, calls, _, _, _ = self.run_fixture(corpus)
+
+        self.assertEqual(1, result.passed)
+        self.assertEqual((1,), calls[0]["allowed_returncodes"])
+
     def test_load_rejects_profile_runs_for_e2e_scenarios(self) -> None:
         test_file = "profile-repeat.test.ts"
         (self.root / "tests" / "e2e" / test_file).write_text("test")
@@ -364,15 +427,20 @@ class PgsoCorpusTests(unittest.TestCase):
             EXCLUDED_E2E_TESTS,
             tuple(test_file for test_file, _ in corpus.intentional_exclusions),
         )
-        self.assertEqual(36, len(corpus.scenarios))
-        self.assertEqual(53, len(corpus.candidate_scenarios))
+        self.assertEqual(37, len(corpus.scenarios))
+        self.assertEqual(77, len(corpus.candidate_scenarios))
         self.assertEqual(
-            100,
-            next(
-                scenario.profile_runs
+            {
+                "direct-help": 100,
+                "direct-status": 100,
+                "direct-sessions": 100,
+            },
+            {
+                scenario.name: scenario.profile_runs
                 for scenario in corpus.scenarios
-                if scenario.name == "direct-sessions"
-            ),
+                if scenario.name
+                in ("direct-help", "direct-status", "direct-sessions")
+            },
         )
         self.assertEqual(
             ("e2e-cli", "e2e-mcp-auth"),
@@ -499,6 +567,7 @@ class PgsoCorpusTests(unittest.TestCase):
         *,
         fail_scenario: str | None = None,
         omit_profile_for: str | None = None,
+        **run_options,
     ):
         output = self.root / "output"
         profile_dir = output / "profiles" / "raw"
@@ -517,6 +586,7 @@ class PgsoCorpusTests(unittest.TestCase):
                     "argv": tuple(argv),
                     "env": dict(environment),
                     "cwd": kwargs["cwd"],
+                    "allowed_returncodes": tuple(kwargs.get("allowed_returncodes", (0,))),
                 }
             )
             if scenario_name == fail_scenario:
@@ -552,8 +622,43 @@ class PgsoCorpusTests(unittest.TestCase):
             toolchain=object(),
             command_runner=command_runner,
             profile_merger=profile_merger,
+            **run_options,
         )
         return result, calls, merges, binary, merged_profile
+
+    def test_startup_scenarios_keep_their_profiles_before_the_shared_merge(self) -> None:
+        corpus = self.make_corpus(
+            self.make_scenario("first"),
+            self.make_scenario("direct-help"),
+        )
+        startup_dir = self.root / "output" / "profiles" / "startup"
+        kept: list[tuple[tuple[str, ...], pathlib.Path]] = []
+
+        def keeper(_toolchain, raw_profiles, output, _log_path):
+            self.assertTrue(all(raw.exists() for raw in raw_profiles))
+            kept.append((tuple(raw.name for raw in raw_profiles), output))
+
+        _, _, merges, _, _ = self.run_fixture(
+            corpus,
+            startup_scenarios=("direct-help",),
+            startup_profile_dir=startup_dir,
+            startup_profile_keeper=keeper,
+        )
+
+        self.assertEqual(1, len(kept))
+        self.assertEqual(startup_dir / "direct-help.profdata", kept[0][1])
+        self.assertEqual(merges[1], kept[0][0])
+        self.assertEqual(2, len(merges))
+
+    def test_startup_scenarios_must_be_in_the_corpus(self) -> None:
+        corpus = self.make_corpus(self.make_scenario("first"))
+
+        with self.assertRaisesRegex(PgsoError, "startup scenarios are missing"):
+            self.run_fixture(
+                corpus,
+                startup_scenarios=("direct-help",),
+                startup_profile_dir=self.root / "startup",
+            )
 
     def test_run_uses_a_hermetic_environment_and_owns_per_scenario_profiles(self) -> None:
         corpus = self.make_corpus(
@@ -692,6 +797,129 @@ class PgsoCorpusTests(unittest.TestCase):
         self.assertLess(len(f"{tmux_tmp}/tmux-501/default".encode()), 104)
         self.assertFalse(tmux_tmp.exists())
 
+    def test_tmux_e2e_retries_once_with_fresh_state_and_profiles(self) -> None:
+        scenario = dataclasses_replace_test_file(
+            self.make_scenario("tui-retry", requires_tmux=True),
+            "tui-retry.test.ts",
+        )
+        corpus = self.make_corpus(scenario)
+        output = self.root / "retry-output"
+        profile_dir = output / "profiles" / "raw"
+        profile_dir.mkdir(parents=True)
+        binary = self.root / "retry-instrumented-fx"
+        binary.write_bytes(b"instrumented")
+        calls: list[dict[str, str]] = []
+        merged_profiles: list[str] = []
+        cleaned_tmux_dirs: list[pathlib.Path] = []
+
+        def command_runner(argv, **kwargs):
+            environment = dict(kwargs["env"])
+            calls.append(environment)
+            home = pathlib.Path(environment["HOME"])
+            stale = home / "failed-attempt"
+            pattern = environment["LLVM_PROFILE_FILE"]
+            raw = pathlib.Path(
+                pattern.replace("%m", "module")
+                .replace("%p", str(len(calls)))
+                .replace("%c", "")
+            )
+            raw.write_bytes(f"attempt-{len(calls)}".encode())
+            if len(calls) == 1:
+                stale.write_text("stale")
+                raise PgsoError("transient tmux failure")
+            self.assertFalse(stale.exists())
+            return CommandResult(
+                argv=tuple(argv),
+                returncode=0,
+                stdout="ok\n",
+                stderr="",
+                elapsed_seconds=0.25,
+            )
+
+        def profile_merger(_toolchain, raw_profiles, merged, _log_path):
+            merged_profiles.extend(path.name for path in raw_profiles)
+            merged.write_bytes(b"merged")
+            for raw in raw_profiles:
+                raw.unlink()
+            return len(raw_profiles)
+
+        def cleanup_tmux(_environment, tmux_dir):
+            cleaned_tmux_dirs.append(tmux_dir)
+            tmux_dir.rmdir()
+
+        with mock.patch("scripts.pgso.corpus._cleanup_tmux", cleanup_tmux):
+            result = run_corpus(
+                corpus,
+                binary,
+                profile_dir,
+                output / "profiles" / "merged.profdata",
+                toolchain=object(),
+                command_runner=command_runner,
+                profile_merger=profile_merger,
+            )
+
+        self.assertEqual(1, result.passed)
+        self.assertEqual(2, len(calls))
+        self.assertNotEqual(calls[0]["TMUX_TMPDIR"], calls[1]["TMUX_TMPDIR"])
+        self.assertEqual(2, len(cleaned_tmux_dirs))
+        self.assertEqual(["tui-retry-module-2-.profraw"], merged_profiles)
+
+    def test_tmux_e2e_second_failure_remains_fatal(self) -> None:
+        scenario = dataclasses_replace_test_file(
+            self.make_scenario("tui-fails", requires_tmux=True),
+            "tui-fails.test.ts",
+        )
+        corpus = self.make_corpus(scenario)
+        binary = self.root / "failed-candidate-fx"
+        binary.write_bytes(b"candidate")
+        calls = 0
+
+        def command_runner(*_args, **_kwargs):
+            nonlocal calls
+            calls += 1
+            raise PgsoError("persistent tmux failure")
+
+        def cleanup_tmux(_environment, tmux_dir):
+            tmux_dir.rmdir()
+
+        with (
+            mock.patch("scripts.pgso.corpus._cleanup_tmux", cleanup_tmux),
+            self.assertRaises(CorpusRunError),
+        ):
+            run_behavior_corpus(
+                corpus,
+                binary,
+                self.root / "failed-behavior-output",
+                command_runner=command_runner,
+            )
+
+        self.assertEqual(2, calls)
+
+    def test_non_tmux_e2e_failure_is_not_retried(self) -> None:
+        scenario = dataclasses_replace_test_file(
+            self.make_scenario("plain-e2e"),
+            "plain-e2e.test.ts",
+        )
+        corpus = self.make_corpus(scenario)
+        binary = self.root / "plain-candidate-fx"
+        binary.write_bytes(b"candidate")
+        calls = 0
+
+        def command_runner(*_args, **_kwargs):
+            nonlocal calls
+            calls += 1
+            raise PgsoError("plain failure")
+
+        with self.assertRaises(CorpusRunError):
+            run_behavior_corpus(
+                corpus,
+                binary,
+                self.root / "plain-behavior-output",
+                command_runner=command_runner,
+            )
+
+        self.assertEqual(1, calls)
+
     def test_keychain_access_is_scoped_to_the_declared_scenario_home(self) -> None:
         host_home = self.root / "host-home"
         host_keychains = host_home / "Library" / "Keychains"
@@ -700,7 +928,9 @@ class PgsoCorpusTests(unittest.TestCase):
             self.make_scenario("keychain")
         )
 
-        with mock.patch.object(pathlib.Path, "home", return_value=host_home):
+        with mock.patch.object(pathlib.Path, "home", return_value=host_home), mock.patch(
+            "scripts.pgso.corpus.sys.platform", "darwin"
+        ):
             self.run_fixture(self.make_corpus(scenario))
 
         link = (
@@ -714,6 +944,22 @@ class PgsoCorpusTests(unittest.TestCase):
         )
         self.assertTrue(link.is_symlink())
         self.assertEqual(host_keychains.resolve(), link.resolve())
+
+    def test_keychain_scenarios_run_without_a_keychain_on_linux(self) -> None:
+        host_home = self.root / "host-home"
+        host_home.mkdir()
+        scenario = dataclasses_replace_allow_keychain(
+            self.make_scenario("keychain")
+        )
+
+        with mock.patch.object(pathlib.Path, "home", return_value=host_home), mock.patch(
+            "scripts.pgso.corpus.sys.platform", "linux"
+        ):
+            self.run_fixture(self.make_corpus(scenario))
+
+        scenario_home = self.root / "output" / "profiles" / "home" / "keychain"
+        self.assertTrue(scenario_home.is_dir())
+        self.assertFalse((scenario_home / "Library").exists())
 
     def test_run_stops_and_records_a_failed_scenario(self) -> None:
         corpus = self.make_corpus(
@@ -870,6 +1116,19 @@ def dataclasses_replace_allow_keychain(scenario: Scenario) -> Scenario:
     import dataclasses
 
     return dataclasses.replace(scenario, allow_keychain=True)
+
+
+def dataclasses_replace_test_file(
+    scenario: Scenario,
+    test_file: str,
+) -> Scenario:
+    import dataclasses
+
+    return dataclasses.replace(
+        scenario,
+        argv=("bun", "test", "--max-concurrency", "1", f"./{test_file}"),
+        test_file=test_file,
+    )
 
 
 if __name__ == "__main__":

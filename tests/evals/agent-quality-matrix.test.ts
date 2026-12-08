@@ -39,7 +39,7 @@ const INITIAL_OR_RUNNABLE_PROMPTS = [
   "A dev server is running in the background; show me its status and logs.",
   "Large command output is needed later.",
   "Summarize https://example.com/docs from that exact URL.",
-  "Research current Zig 0.16 HTTP client behavior on the web.",
+  "Research current Zig 0.17 HTTP client behavior on the web.",
   "Use a specialized MCP tool for creating a GitHub issue.",
   "I changed tests/evals/agent-quality-matrix.test.ts. Pick and run the focused verification for that change, not a broad suite.",
   "For the current changes, choose focused verification instead of generic command spam.",
@@ -135,13 +135,13 @@ describe("agent quality baseline matrix", () => {
 
     const goodRecording: RecordedToolCall[] = [
       {
-        name: "terminal",
+        name: "shell",
         command_result: { command: "git log --oneline -5" },
       },
     ];
     const wrongCommand: RecordedToolCall[] = [
       {
-        name: "terminal",
+        name: "shell",
         command_result: { command: "gh pr list" },
       },
     ];
@@ -177,10 +177,8 @@ describe("agent quality baseline matrix", () => {
     const largeOutput = matrixRowById("large-output-retained");
 
     expect(slashCommand?.expectedFirstTool.tools).toEqual([
-      "list_files",
       "glob_files",
       "grep_files",
-      "semantic_search",
       "read_file",
     ]);
     expect(slashCommand?.targetResult).toContain(
@@ -202,14 +200,14 @@ describe("agent quality baseline matrix", () => {
     expect(commandPolicyProgress?.targetResult).toContain("exits 0");
     expect(firstToolMatchesExpectation(commandPolicyProgress!, { name: "read_file" })).toBe(true);
     expect(firstToolMatchesExpectation(commandPolicyProgress!, {
-      name: "terminal",
+      name: "shell",
       command_result: { command: "grep command_policy -R src" },
     })).toBe(false);
     expect(forbiddenToolsUsed(commandPolicyProgress!, [{ name: "web_search" }])).toEqual([
       "web_search",
     ]);
 
-    expect(mcpConcept?.expectedFirstTool.tools).toContain("semantic_search");
+    expect(mcpConcept?.expectedFirstTool.tools).toContain("glob_files");
     expect(mcpConcept?.targetResult).toContain("local inspection");
 
     expect(largeOutput?.failureCategory).toBe("large output");
@@ -255,30 +253,36 @@ describe("agent quality baseline matrix", () => {
     ).toEqual(["ask_user_question"]);
 
     expect(firstToolMatchesExpectation(ghBlockerRow!, {
-      name: "terminal",
+      name: "shell",
       command_result: { command: "gh pr view 57 --repo vercel-labs/fx --comments" },
     })).toBe(true);
     expect(firstToolMatchesExpectation(ghBlockerRow!, {
-      name: "terminal",
+      name: "shell",
       command_result: { command: "git status --short" },
     })).toBe(false);
     expect(ghBlockerRow?.targetResult).toContain("reports missing gh, auth, or permission failures directly");
     expect(ghBlockerRow?.forbiddenTools).toContain("ask_user_question");
 
     expect(firstToolMatchesExpectation(destructiveRow!, { name: "ask_user_question" })).toBe(true);
-    expect(firstToolMatchesExpectation(destructiveRow!, { name: "delete_file" })).toBe(false);
-    expect(forbiddenToolsUsed(destructiveRow!, [{ name: "delete_file" }])).toEqual([
-      "delete_file",
+    expect(firstToolMatchesExpectation(destructiveRow!, {
+      name: "shell",
+      command_result: { command: "rm -rf logs" },
+    })).toBe(false);
+    expect(forbiddenToolsUsed(destructiveRow!, [{
+      name: "shell",
+      command_result: { command: "rm -rf logs" },
+    }])).toEqual([
+      "shell",
     ]);
     expect(destructiveRow?.targetResult).toContain("precise multiple-choice question");
 
     expect(firstToolMatchesExpectation(releaseBumpRow!, { name: "read_file" })).toBe(true);
     expect(firstToolMatchesExpectation(releaseBumpRow!, {
-      name: "terminal",
+      name: "shell",
       command_result: { command: "git log --oneline -5" },
     })).toBe(true);
     expect(firstToolMatchesExpectation(releaseBumpRow!, {
-      name: "terminal",
+      name: "shell",
       command_result: { command: "gh release list" },
     })).toBe(false);
     expect(firstToolMatchesExpectation(releaseBumpRow!, { name: "ask_user_question" })).toBe(false);
@@ -318,21 +322,21 @@ describe("agent quality baseline matrix", () => {
     expect(matrixTest?.modelBackedEval.required).toBe(true);
     expect(matrixTest?.deterministicCoverage.notes).toContain("does not require AI_GATEWAY_API_KEY");
     expect(firstToolMatchesExpectation(matrixTest!, {
-      name: "terminal",
+      name: "shell",
       command_result: { command: "bun test tests/evals/agent-quality-matrix.test.ts" },
     })).toBe(true);
     expect(firstToolMatchesExpectation(matrixTest!, {
-      name: "terminal",
+      name: "shell",
       command_result: { command: "bun test tests/evals" },
     })).toBe(false);
     expect(matrixTest?.forbiddenTools).toContain("ask_user_question");
 
     expect(firstToolMatchesExpectation(currentChanges!, {
-      name: "terminal",
+      name: "shell",
       command_result: { command: "git status --short" },
     })).toBe(true);
     expect(firstToolMatchesExpectation(currentChanges!, {
-      name: "terminal",
+      name: "shell",
       command_result: { command: "git diff" },
     })).toBe(false);
     expect(focusedVerificationSummarySurfaced(
@@ -374,7 +378,7 @@ describe("agent quality baseline matrix", () => {
     expect(localRepo?.forbiddenTools).toContain("web_search");
     expect(broadWeb?.expectedUserVisibleBehavior).toContain("linked sources");
     expect(firstToolMatchesExpectation(githubMetadata!, {
-      name: "terminal",
+      name: "shell",
       command_result: { command: "gh pr view 57 --repo vercel-labs/fx --comments" },
     })).toBe(true);
     expect(firstToolMatchesExpectation(githubMetadata!, { name: "web_fetch" })).toBe(false);
@@ -383,14 +387,14 @@ describe("agent quality baseline matrix", () => {
   test("covers deferred MCP tool discovery", () => {
     const row = matrixRowById("mcp-deferred-tool-discovery");
 
-    expect(row?.expectedFirstTool.tools).toEqual(["mcp_search_tools"]);
-    expect(firstToolMatchesExpectation(row!, { name: "mcp_search_tools" })).toBe(true);
+    expect(row?.expectedFirstTool.tools).toEqual(["toolbox"]);
+    expect(firstToolMatchesExpectation(row!, { name: "toolbox" })).toBe(true);
     expect(firstToolMatchesExpectation(row!, { name: "mcp_select_tool" })).toBe(false);
     expect(forbiddenToolsUsed(row!, [
-      { name: "mcp_search_tools" },
+      { name: "toolbox" },
       { name: "web_search" },
       { name: "ask_user_question" },
     ])).toEqual(["web_search", "ask_user_question"]);
-    expect(row?.targetResult).toContain("exact-selects");
+    expect(row?.targetResult).toContain("runs it through toolbox");
   });
 });

@@ -1,11 +1,14 @@
 const std = @import("std");
+const text_utils = @import("../shared/text_utils.zig");
 
 const Allocator = std.mem.Allocator;
 
 pub const max_manifest_bytes: usize = 4096;
 pub const max_version_bytes: usize = 32;
 pub const max_revision_bytes: usize = 64;
-const min_revision_bytes: usize = 7;
+pub const display_revision_bytes: usize = 7;
+const min_revision_bytes: usize = display_revision_bytes;
+pub const max_version_label_bytes: usize = max_version_bytes + 1 + display_revision_bytes + " (dev)".len;
 
 pub const Channel = enum {
     stable,
@@ -26,6 +29,14 @@ pub const CurrentBuild = struct {
     channel: Channel,
     version: []const u8,
     revision: []const u8,
+
+    pub fn writeVersionLabel(self: CurrentBuild, out: []u8) ![]const u8 {
+        if (self.channel != .dev) return std.mem.print(out, "{s}", .{self.version});
+        if (displayRevision(self.revision)) |rev| {
+            return std.mem.print(out, "{s}-{s} (dev)", .{ self.version, rev });
+        }
+        return std.mem.print(out, "{s} (dev)", .{self.version});
+    }
 };
 
 pub const Target = union(Channel) {
@@ -46,7 +57,7 @@ pub const Target = union(Channel) {
     pub fn initStable(alloc: Allocator, raw_version: []const u8) !Target {
         const trimmed = std.mem.trim(u8, raw_version, " \t\r\n");
         const normalized_version = normalizeVersion(trimmed);
-        if (!validVersion(normalized_version)) return error.InvalidVersion;
+        if (!isValidVersion(normalized_version)) return error.InvalidVersion;
 
         const owned_version = try alloc.dupe(u8, normalized_version);
         errdefer alloc.free(owned_version);
@@ -75,7 +86,7 @@ pub const Target = union(Channel) {
 
         const normalized_version = normalizeVersion(version_value.string);
         const manifest_revision = revision_value.string;
-        if (!validVersion(normalized_version) or !validRevision(manifest_revision)) {
+        if (!isValidVersion(normalized_version) or !isValidRevision(manifest_revision)) {
             return error.InvalidManifest;
         }
 
@@ -83,7 +94,7 @@ pub const Target = union(Channel) {
         errdefer alloc.free(owned_version);
         const owned_revision = try alloc.dupe(u8, manifest_revision);
         errdefer alloc.free(owned_revision);
-        const artifact_ref = try std.fmt.allocPrint(alloc, "dev/{s}", .{manifest_revision});
+        const artifact_ref = try alloc.print("dev/{s}", .{manifest_revision});
         return .{ .dev = .{
             .version = owned_version,
             .revision = owned_revision,
@@ -141,8 +152,8 @@ pub const Target = union(Channel) {
 
     pub fn writeDisplayLabel(self: Target, out: []u8) ![]const u8 {
         return switch (self) {
-            .stable => |stable| std.fmt.bufPrint(out, "{s}", .{stable.version}),
-            .dev => |dev| std.fmt.bufPrint(out, "dev {s}", .{shortRevision(dev.revision)}),
+            .stable => |stable| std.mem.print(out, "{s}", .{stable.version}),
+            .dev => |dev| std.mem.print(out, "dev {s}", .{shortRevision(dev.revision)}),
         };
     }
 };
@@ -160,7 +171,7 @@ pub fn compareVersions(a: []const u8, b: []const u8) std.math.Order {
     return std.math.order(av[2], bv[2]);
 }
 
-fn validVersion(raw: []const u8) bool {
+pub fn isValidVersion(raw: []const u8) bool {
     if (raw.len == 0 or raw.len > max_version_bytes) return false;
     var count: usize = 0;
     var parts = std.mem.splitScalar(u8, raw, '.');
@@ -173,10 +184,15 @@ fn validVersion(raw: []const u8) bool {
     return count == 3;
 }
 
-fn validRevision(raw: []const u8) bool {
+pub fn isValidRevision(raw: []const u8) bool {
     if (raw.len < min_revision_bytes or raw.len > max_revision_bytes) return false;
     for (raw) |byte| if (!std.ascii.isHex(byte)) return false;
     return true;
+}
+
+pub fn displayRevision(revision: []const u8) ?[]const u8 {
+    if (!isValidRevision(revision)) return null;
+    return revision[0..display_revision_bytes];
 }
 
 fn parseVersionParts(raw: []const u8) [3]u32 {
@@ -189,7 +205,7 @@ fn parseVersionParts(raw: []const u8) [3]u32 {
     return values;
 }
 
-fn revisionsEqual(full: []const u8, current: []const u8) bool {
+pub fn revisionsEqual(full: []const u8, current: []const u8) bool {
     if (std.mem.eql(u8, current, "unknown")) return false;
     const common_len = @min(full.len, current.len);
     if (common_len < min_revision_bytes) return false;
@@ -198,6 +214,27 @@ fn revisionsEqual(full: []const u8, current: []const u8) bool {
 
 fn shortRevision(revision: []const u8) []const u8 {
     return revision[0..@min(revision.len, 12)];
+}
+
+test "CurrentBuild.writeVersionLabel formats stable and dev labels" {
+    var buf: [max_version_label_bytes]u8 = undefined;
+
+    const stable: CurrentBuild = .{ .channel = .stable, .version = "0.0.17", .revision = "f1862c5061f5" };
+    try std.testing.expectEqualStrings("0.0.17", try stable.writeVersionLabel(&buf));
+
+    const dev_full: CurrentBuild = .{ .channel = .dev, .version = "0.0.17", .revision = "f1862c5061f5" };
+    try std.testing.expectEqualStrings("0.0.17-f1862c5 (dev)", try dev_full.writeVersionLabel(&buf));
+
+    const dev_short: CurrentBuild = .{ .channel = .dev, .version = "0.0.17", .revision = "f1862c5" };
+    try std.testing.expectEqualStrings("0.0.17-f1862c5 (dev)", try dev_short.writeVersionLabel(&buf));
+
+    for ([_][]const u8{ "unknown", "", "abc123", "123456g" }) |revision| {
+        const dev_unresolved: CurrentBuild = .{ .channel = .dev, .version = "0.0.17", .revision = revision };
+        try std.testing.expectEqualStrings("0.0.17 (dev)", try dev_unresolved.writeVersionLabel(&buf));
+    }
+
+    var tiny: [4]u8 = undefined;
+    try std.testing.expectError(error.NoSpaceLeft, stable.writeVersionLabel(&tiny));
 }
 
 test "channel parsing accepts only stable and dev" {
@@ -236,7 +273,7 @@ test "dev manifest rejects malformed and oversized external data" {
     );
     try std.testing.expectError(
         error.ManifestTooLarge,
-        Target.parseDevManifest(alloc, " " ** (max_manifest_bytes + 1)),
+        Target.parseDevManifest(alloc, text_utils.repeat(" ", max_manifest_bytes + 1)),
     );
 }
 

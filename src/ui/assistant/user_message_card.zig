@@ -5,29 +5,32 @@ const display_width = @import("../../core/shared/display_width.zig");
 const types = @import("../../core/shared/types.zig");
 const image_attachments = @import("../../core/images/image_attachments.zig");
 const visual_layout = @import("../input/visual_layout.zig");
+const text_utils = @import("../../core/shared/text_utils.zig");
 const vt_emulator = @import("../../core/terminal/engine.zig");
 
 pub const Rgb = struct { r: u8, g: u8, b: u8 };
+
+const shared_theme = @import("../../core/shared/theme.zig");
 
 const reset_style = "\x1b[0m";
 const prompt_text_style = "\x1b[1m";
 const restore_prompt_text_style = reset_style ++ prompt_text_style;
 const user_turn_rail = "┃";
-const dark_marker_style = "\x1b[38;5;255m";
-const light_marker_style = "\x1b[38;5;235m";
 const osc8_prefix = "\x1b]8;;";
 const osc8_terminator = "\x1b\\";
 const osc8_close = osc8_prefix ++ osc8_terminator;
 
-const accent_dark = "\x1b[38;5;252m";
-const accent_light = "\x1b[38;5;238m";
-var accent_style: []const u8 = accent_dark;
+var accent_style: []const u8 = shared_theme.fx_dark.user_card_accent_style;
 
-var marker_style: []const u8 = dark_marker_style;
+var marker_style: []const u8 = shared_theme.fx_dark.user_card_marker_style;
 
-pub fn setStyle(light: bool, _: ?Rgb) void {
-    marker_style = if (light) light_marker_style else dark_marker_style;
-    accent_style = if (light) accent_light else accent_dark;
+pub fn setStyle(light: bool, terminal_bg: ?Rgb) void {
+    applyTheme(shared_theme.builtin(light), terminal_bg);
+}
+
+pub fn applyTheme(theme: shared_theme.Theme, _: ?Rgb) void {
+    marker_style = theme.user_card_marker_style;
+    accent_style = theme.user_card_accent_style;
 }
 
 pub fn promptMarkerStyle() []const u8 {
@@ -136,6 +139,30 @@ pub fn buildUserPromptCardWithSkillTokensForTerminalPresentationInterruptible(
         skill_tokens,
         true,
         checkpoint,
+        null,
+    );
+}
+
+pub fn buildUserPromptCardTailForTerminalPresentationInterruptible(
+    alloc: std.mem.Allocator,
+    text: []const u8,
+    images: []const types.ImageAttachment,
+    cols: u16,
+    skill_tokens: []const visual_layout.SkillTokenSpan,
+    max_rows: usize,
+    checkpoint: ?*build_checkpoint.BuildCheckpoint,
+) ![]u8 {
+    // The pending-frame path retains only the newest rows that fit its current
+    // transcript band; canonical formatting remains shared with ordinary turns.
+    return buildUserPromptCardWithSkillTokensAndLinksInterruptible(
+        alloc,
+        text,
+        images,
+        cols,
+        skill_tokens,
+        true,
+        checkpoint,
+        max_rows,
     );
 }
 
@@ -155,6 +182,7 @@ fn buildUserPromptCardWithSkillTokensAndLinks(
         skill_tokens,
         linked_images,
         null,
+        null,
     ) catch |err| switch (err) {
         error.InputPending => unreachable,
         else => |other| return other,
@@ -169,6 +197,7 @@ fn buildUserPromptCardWithSkillTokensAndLinksInterruptible(
     skill_tokens: []const visual_layout.SkillTokenSpan,
     linked_images: bool,
     checkpoint: ?*build_checkpoint.BuildCheckpoint,
+    max_rows: ?usize,
 ) ![]u8 {
     const window: usize = if (cols > 2) @as(usize, cols) - 2 else 0;
 
@@ -183,11 +212,16 @@ fn buildUserPromptCardWithSkillTokensAndLinksInterruptible(
         return out.toOwnedSlice();
     }
 
-    const token_text = if (skill_tokens.len > 0)
-        try renderSkillTokensForCard(alloc, text, skill_tokens)
+    // A prompt can carry another agent's words, such as a parent's task for
+    // a subagent, so its own control bytes show as escapes instead of
+    // reaching the terminal.
+    const safe = try terminalSafePrompt(alloc, text, skill_tokens);
+    defer safe.deinit(alloc);
+    const token_text = if (safe.tokens.len > 0)
+        try renderSkillTokensForCard(alloc, safe.text, safe.tokens)
     else
-        text;
-    defer if (skill_tokens.len > 0) alloc.free(token_text);
+        safe.text;
+    defer if (safe.tokens.len > 0) alloc.free(token_text);
 
     var expanded_buf: std.Io.Writer.Allocating = .init(alloc);
     defer expanded_buf.deinit();
@@ -229,6 +263,7 @@ fn buildUserPromptCardWithSkillTokensAndLinksInterruptible(
         display_text,
         window,
         checkpoint,
+        max_rows,
     );
 
     for (rows.items) |content| {
@@ -236,6 +271,52 @@ fn buildUserPromptCardWithSkillTokensAndLinksInterruptible(
     }
 
     return out.toOwnedSlice();
+}
+
+/// A prompt's text ready to draw, with its skill tokens moved to match.
+const SafePrompt = struct {
+    text: []const u8,
+    tokens: []const visual_layout.SkillTokenSpan,
+    owned: bool = false,
+
+    fn deinit(self: SafePrompt, alloc: std.mem.Allocator) void {
+        if (!self.owned) return;
+        alloc.free(self.text);
+        alloc.free(self.tokens);
+    }
+};
+
+/// `text` with every control byte but line breaks and tabs shown as its
+/// escape, by `text_utils.appendTerminalSafeText`, and each of `tokens`
+/// moved onto the same characters. Borrows both when nothing needs escaping.
+fn terminalSafePrompt(
+    alloc: std.mem.Allocator,
+    text: []const u8,
+    tokens: []const visual_layout.SkillTokenSpan,
+) !SafePrompt {
+    if (text_utils.isTerminalSafeText(text)) return .{ .text = text, .tokens = tokens };
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(alloc);
+    const moved = try alloc.alloc(visual_layout.SkillTokenSpan, tokens.len);
+    errdefer alloc.free(moved);
+    var pos: usize = 0;
+    for (tokens, moved) |token, *slot| {
+        slot.* = token;
+        // renderSkillTokensForCard skips a span out of order or out of
+        // range; an empty span keeps it skipped.
+        if (token.raw_start < pos or token.raw_end > text.len or token.raw_start >= token.raw_end) {
+            slot.raw_start = 0;
+            slot.raw_end = 0;
+            continue;
+        }
+        try text_utils.appendTerminalSafeText(alloc, &out, text[pos..token.raw_start]);
+        slot.raw_start = out.items.len;
+        try text_utils.appendTerminalSafeText(alloc, &out, text[token.raw_start..token.raw_end]);
+        slot.raw_end = out.items.len;
+        pos = token.raw_end;
+    }
+    try text_utils.appendTerminalSafeText(alloc, &out, text[pos..]);
+    return .{ .text = try out.toOwnedSlice(alloc), .tokens = moved, .owned = true };
 }
 
 fn renderSkillTokensForCard(
@@ -254,10 +335,6 @@ fn renderSkillTokensForCard(
         try out.writer.writeAll(text[pos..token.raw_start]);
         try out.writer.writeAll(accent_style);
         try out.writer.writeAll(token.name);
-        if (visual_layout.skillTokenSourceLabel(token)) |source_label| {
-            try out.writer.writeAll(visual_layout.skill_source_separator);
-            try out.writer.writeAll(source_label);
-        }
         try out.writer.writeAll(restore_prompt_text_style);
         pos = token.raw_end;
     }
@@ -274,6 +351,21 @@ fn appendRow(
     const dup = try alloc.dupe(u8, content);
     errdefer alloc.free(dup);
     try rows.append(alloc, dup);
+}
+
+fn appendVisibleRow(
+    alloc: std.mem.Allocator,
+    rows: *std.ArrayList([]const u8),
+    content: []const u8,
+    max_rows: ?usize,
+) !void {
+    if (max_rows) |limit| {
+        if (limit == 0) return;
+        if (rows.items.len == limit) {
+            alloc.free(rows.orderedRemove(0));
+        }
+    }
+    try appendRow(alloc, rows, content);
 }
 
 fn writeRowPrefix(writer: *std.Io.Writer) !void {
@@ -313,6 +405,7 @@ fn collectLogicalLinesWithFirstPrefix(
     text: []const u8,
     window: usize,
     checkpoint: ?*build_checkpoint.BuildCheckpoint,
+    max_rows: ?usize,
 ) !void {
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |line| {
@@ -322,7 +415,7 @@ fn collectLogicalLinesWithFirstPrefix(
         if (remaining.len == 0) {
             row_buf.clearRetainingCapacity();
             try writeRowPrefix(&row_buf.writer);
-            try appendRow(alloc, rows, row_buf.written());
+            try appendVisibleRow(alloc, rows, row_buf.written(), max_rows);
             continue;
         }
         while (remaining.len > 0) {
@@ -335,7 +428,7 @@ fn collectLogicalLinesWithFirstPrefix(
             try row_buf.writer.writeAll(fragment);
             active_hyperlink = hyperlinkStateAfter(fragment, active_hyperlink);
             if (active_hyperlink != null) try row_buf.writer.writeAll(osc8_close);
-            try appendRow(alloc, rows, row_buf.written());
+            try appendVisibleRow(alloc, rows, row_buf.written(), max_rows);
             remaining = remaining[c.skip_bytes..];
         }
     }
@@ -461,6 +554,41 @@ test "current presentation restores bold prompt text after skill tokens" {
     try std.testing.expect(std.mem.endsWith(u8, card, "\x1b[0m\n"));
 }
 
+test "a prompt's control bytes show as escapes and never reach the terminal" {
+    const alloc = std.testing.allocator;
+    defer setStyle(false, null);
+    setStyle(false, null);
+    const tokens = [_]visual_layout.SkillTokenSpan{.{
+        .raw_start = 16,
+        .raw_end = 23,
+        .name = "review",
+        .path = "/tmp/review",
+    }};
+    // A task as a parent might send it, with a title change, a color, a C1
+    // control, and a skill token after them.
+    const text = "task \x1b]2;pwned\x07 $review \x1b[31mred\xc2\x9b2J\nline two";
+    try std.testing.expectEqualStrings("$review", text[tokens[0].raw_start..tokens[0].raw_end]);
+    const card = try buildUserPromptCardWithSkillTokensForTerminalPresentation(alloc, text, &.{}, 80, &tokens);
+    defer alloc.free(card);
+
+    try std.testing.expect(std.mem.find(u8, card, "\x1b]2;") == null);
+    try std.testing.expect(std.mem.find(u8, card, "\x07") == null);
+    try std.testing.expect(std.mem.find(u8, card, "\x1b[31m") == null);
+    try std.testing.expect(std.mem.find(u8, card, "\xc2\x9b") == null);
+    try std.testing.expect(std.mem.find(u8, card, "task \\x1b]2;pwned\\x07 ") != null);
+    try std.testing.expect(std.mem.find(u8, card, "\x1b[38;5;252mreview\x1b[0m\x1b[1m \\x1b[31mred\\u{009b}2J") != null);
+    try std.testing.expect(std.mem.find(u8, card, "line two") != null);
+    try std.testing.expectEqual(@as(usize, 2), countRows(card));
+}
+
+test "a prompt with nothing to escape draws as it did" {
+    const alloc = std.testing.allocator;
+    const plain = try buildUserPromptCardWithSkillTokensForTerminalPresentation(alloc, "hello\tthere\nline two", &.{}, 80, &.{});
+    defer alloc.free(plain);
+    try std.testing.expect(std.mem.find(u8, plain, "hello\tthere") != null);
+    try std.testing.expect(std.mem.find(u8, plain, "\\x") == null);
+}
+
 test "buildUserPromptCard row content width hugs message" {
     setStyle(false, null);
     const alloc = std.testing.allocator;
@@ -526,7 +654,7 @@ test "buildUserPromptCardWithSkillTokens colors selected skills without dollar p
     try std.testing.expect(std.mem.find(u8, card, "$review") == null);
 }
 
-test "buildUserPromptCardWithSkillTokens labels an ambiguous source" {
+test "buildUserPromptCardWithSkillTokens hides an ambiguous source" {
     setStyle(false, null);
     const alloc = std.testing.allocator;
     const tokens = [_]visual_layout.SkillTokenSpan{.{
@@ -539,7 +667,8 @@ test "buildUserPromptCardWithSkillTokens labels an ambiguous source" {
     const card = try buildUserPromptCardWithSkillTokens(alloc, "use $review now", &.{}, 80, &tokens);
     defer alloc.free(card);
 
-    try std.testing.expect(std.mem.find(u8, card, "review · workspace .codex") != null);
+    try std.testing.expect(std.mem.find(u8, card, "review") != null);
+    try std.testing.expect(std.mem.find(u8, card, "workspace .codex") == null);
     try std.testing.expect(std.mem.find(u8, card, "$review") == null);
 }
 
@@ -777,4 +906,24 @@ test "buildUserPromptCard handles leading newline with image" {
     try assertRowStructure(card);
     try std.testing.expect(std.mem.find(u8, card, "[Image 1]") != null);
     try std.testing.expect(std.mem.find(u8, card, "after") != null);
+}
+
+test "pending terminal card keeps only the visible tail rows" {
+    const alloc = std.testing.allocator;
+    const card = try buildUserPromptCardTailForTerminalPresentationInterruptible(
+        alloc,
+        "row0\nrow1\nrow2\nrow3\nrow4",
+        &.{},
+        80,
+        &.{},
+        2,
+        null,
+    );
+    defer alloc.free(card);
+
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, card, "\n"));
+    try std.testing.expect(std.mem.find(u8, card, "row0") == null);
+    try std.testing.expect(std.mem.find(u8, card, "row2") == null);
+    try std.testing.expect(std.mem.find(u8, card, "row3") != null);
+    try std.testing.expect(std.mem.find(u8, card, "row4") != null);
 }

@@ -2,13 +2,56 @@ const std = @import("std");
 
 const Allocator = std.mem.Allocator;
 
-pub const default_startup_timeout_ms: u32 = 10_000;
-pub const default_operation_timeout_ms: u32 = 60_000;
+pub const default_startup_timeout_ms: u32 = 30_000;
+/// How long a request may go without an answer or progress. Tools such as
+/// browser automation run for minutes without reporting progress.
+pub const default_operation_timeout_ms: u32 = 5 * 60_000;
 pub const default_elicitation_timeout_ms: u32 = 30 * 60_000;
 pub const default_restart_limit: u8 = 1;
 
+test "MCP default startup timeout allows thirty-second cold starts" {
+    try std.testing.expectEqual(@as(u32, 30_000), default_startup_timeout_ms);
+}
+
+pub const max_profile_config_warning_key_bytes: usize = 128;
+
+pub const ProfileConfigWarningCause = enum {
+    ignored_mcp_servers_alias,
+    suspicious_server_key,
+    suspicious_key_scan_indeterminate,
+};
+
+pub const ProfileConfigWarning = struct {
+    cause: ProfileConfigWarningCause,
+    key_bytes: [max_profile_config_warning_key_bytes]u8 = undefined,
+    key_len: u16 = 0,
+    additional_matches: usize = 0,
+
+    pub fn init(
+        cause: ProfileConfigWarningCause,
+        key_value: ?[]const u8,
+        additional_matches: usize,
+    ) ProfileConfigWarning {
+        var result = ProfileConfigWarning{
+            .cause = cause,
+            .additional_matches = additional_matches,
+        };
+        if (key_value) |value| {
+            const len = @min(value.len, max_profile_config_warning_key_bytes);
+            @memcpy(result.key_bytes[0..len], value[0..len]);
+            result.key_len = @intCast(len);
+        }
+        return result;
+    }
+
+    pub fn key(self: *const ProfileConfigWarning) ?[]const u8 {
+        return if (self.key_len == 0) null else self.key_bytes[0..self.key_len];
+    }
+};
+
 pub const ProfileConfigDiagnostic = union(enum) {
     clear,
+    warning: ProfileConfigWarning,
     failed: anyerror,
 };
 
@@ -38,6 +81,8 @@ pub const McpAuthConfig = struct {
     client_secret_env: ?[]u8 = null,
     client_metadata_url: ?[]u8 = null,
     scopes: [][]u8 = &.{},
+    scopes_configured: bool = false,
+    callback_port: ?u16 = null,
 
     pub fn deinit(self: *McpAuthConfig, alloc: Allocator) void {
         if (self.resource) |value| alloc.free(value);
@@ -61,97 +106,41 @@ pub const ProgressSink = struct {
     callback: *const fn (*anyopaque, Progress) void,
 };
 
-/// Receives a borrowed, validated JSON-RPC notification object. Implementations
-/// must return promptly and must not retain pointers into the value.
-pub const NotificationSink = struct {
-    context: *anyopaque,
-    callback: *const fn (*anyopaque, std.json.Value) void,
-};
-
-/// Observes one borrowed, validated JSON-RPC response before the transport
-/// publishes it to the requesting thread. Implementations must return promptly
-/// and must not retain pointers into the value.
-pub const ResponseObserver = struct {
-    context: *anyopaque,
-    callback: *const fn (*anyopaque, Allocator, std.json.Value) anyerror!void,
-};
-
-/// Receives one owned-lifetime JSON-RPC server request frame. Transports invoke
-/// the optional preparation callback on the reader before dispatching later
-/// frames, so it must return promptly. They invoke the main callback outside
-/// reader and state locks so it may wait for input and write the response.
-pub const ServerRequestSink = struct {
-    context: *anyopaque,
-    prepare_callback: ?*const fn (*anyopaque, Allocator, []const u8) anyerror!void = null,
-    callback: *const fn (*anyopaque, Allocator, []const u8) anyerror!void,
-};
-
-/// Acquires the final authorization guard immediately before a transport
-/// commits request bytes, then releases it as soon as commitment completes.
-pub const TransportPrecommit = struct {
-    context: *anyopaque,
-    acquire_callback: *const fn (*anyopaque) anyerror!void,
-    release_callback: *const fn (*anyopaque) void,
-    acquired: bool = false,
-
-    pub fn acquire(self: *TransportPrecommit) !void {
-        if (self.acquired) return;
-        try self.acquire_callback(self.context);
-        self.acquired = true;
-    }
-
-    pub fn release(self: *TransportPrecommit) void {
-        if (!self.acquired) return;
-        self.acquired = false;
-        self.release_callback(self.context);
-    }
-};
-
-test "transport precommit acquires and releases exactly once" {
-    const State = struct {
-        acquisitions: usize = 0,
-        releases: usize = 0,
-
-        fn acquire(raw: *anyopaque) !void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.acquisitions += 1;
-        }
-
-        fn release(raw: *anyopaque) void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.releases += 1;
-        }
-    };
-    var state = State{};
-    var precommit = TransportPrecommit{
-        .context = &state,
-        .acquire_callback = State.acquire,
-        .release_callback = State.release,
-    };
-    try precommit.acquire();
-    try precommit.acquire();
-    precommit.release();
-    precommit.release();
-    try std.testing.expectEqual(@as(usize, 1), state.acquisitions);
-    try std.testing.expectEqual(@as(usize, 1), state.releases);
-}
-
 pub const McpTransport = enum { stdio, http, sse };
 
 pub const ConfigSource = enum {
     profile,
     acp,
+    workspace,
 };
 
 pub const ConfigScope = enum {
     profile,
     acp_session,
+    workspace,
 };
 
 pub fn sourceAllowsScope(source: ConfigSource, scope: ConfigScope) bool {
     return switch (source) {
         .profile => scope == .profile,
         .acp => scope == .acp_session,
+        .workspace => scope == .workspace,
+    };
+}
+
+pub const WorkspaceAdmission = enum {
+    pending,
+    approved,
+    rejected,
+};
+
+pub fn sourceAllowsWorkspaceAdmission(
+    source: ConfigSource,
+    admission: ?WorkspaceAdmission,
+) bool {
+    return switch (source) {
+        .workspace => admission != null,
+        .profile, .acp => admission == null,
     };
 }
 
@@ -173,9 +162,18 @@ pub const McpServerConfig = struct {
     source: ConfigSource = .profile,
     scope: ConfigScope = .profile,
     required: bool = false,
+    /// Advertise this server's tool schemas on every model turn instead of
+    /// offering them through toolbox.
+    always_loaded: bool = false,
+    /// Host-issued registration for a server the host serves over its own
+    /// connection. Such a server speaks modern MCP through the runtime's
+    /// message carrier; `url` is only a placeholder.
+    acp_server_id: ?[]const u8 = null,
     transport: McpTransport = .stdio,
     command: ?[]const u8 = null,
     args: []const []const u8 = &.{},
+    /// Working directory for a stdio server; null inherits fx's own.
+    cwd: ?[]const u8 = null,
     url: ?[]const u8 = null,
     env: []McpEnvVar = &.{},
     headers: []McpHttpHeader = &.{},
@@ -184,6 +182,11 @@ pub const McpServerConfig = struct {
     auth: ?McpAuthConfig = null,
     allow_stored_credentials: bool = false,
     enabled: bool = true,
+    /// Run one copy of this stdio server for every fx session whose launch
+    /// config matches (`src/core/mcp_host/share_key.zig`); false keeps one
+    /// copy per session, as before (`tests/tla/mcp_host/SharedServers.tla`).
+    shared: bool = true,
+    workspace_admission: ?WorkspaceAdmission = null,
     startup_timeout_ms: u32 = default_startup_timeout_ms,
     operation_timeout_ms: u32 = default_operation_timeout_ms,
     restart_limit: u8 = default_restart_limit,
@@ -206,7 +209,9 @@ pub const McpServerConfig = struct {
         alloc.free(self.name);
         if (self.command) |command| alloc.free(command);
         freeOwnedStrings(alloc, self.args);
+        if (self.cwd) |cwd| alloc.free(cwd);
         if (self.url) |url| alloc.free(url);
+        if (self.acp_server_id) |server_id| alloc.free(server_id);
         freeEnvVars(alloc, self.env);
         freeHttpHeaders(alloc, self.headers);
         freeHttpHeaderEnv(alloc, self.header_env);
@@ -240,6 +245,21 @@ test "MCP server configuration exposes only the active transport target" {
     try std.testing.expectError(error.McpInvalidServerConfig, empty_remote.remoteUrl());
 }
 
+test "profile config warning owns a bounded key inline" {
+    const warning = ProfileConfigWarning.init(
+        .suspicious_server_key,
+        "MCP-Servers",
+        2,
+    );
+    try std.testing.expectEqualStrings("MCP-Servers", warning.key().?);
+    try std.testing.expectEqual(@as(usize, 2), warning.additional_matches);
+    try std.testing.expect(ProfileConfigWarning.init(
+        .suspicious_key_scan_indeterminate,
+        null,
+        0,
+    ).key() == null);
+}
+
 test "MCP server configuration deinit owns present empty targets" {
     const alloc = std.testing.allocator;
     var config: McpServerConfig = .{
@@ -251,10 +271,28 @@ test "MCP server configuration deinit owns present empty targets" {
 }
 
 test "MCP configuration sources admit only their product scope" {
-    try std.testing.expect(sourceAllowsScope(.profile, .profile));
-    try std.testing.expect(sourceAllowsScope(.acp, .acp_session));
-    try std.testing.expect(!sourceAllowsScope(.profile, .acp_session));
-    try std.testing.expect(!sourceAllowsScope(.acp, .profile));
+    for ([_]ConfigSource{ .profile, .acp, .workspace }) |source| {
+        for ([_]ConfigScope{ .profile, .acp_session, .workspace }) |scope| {
+            const expected = switch (source) {
+                .profile => scope == .profile,
+                .acp => scope == .acp_session,
+                .workspace => scope == .workspace,
+            };
+            try std.testing.expectEqual(expected, sourceAllowsScope(source, scope));
+        }
+    }
+}
+
+test "workspace admission is present exactly for workspace source" {
+    for ([_]ConfigSource{ .profile, .acp, .workspace }) |source| {
+        for ([_]?WorkspaceAdmission{ null, .pending, .approved, .rejected }) |admission| {
+            const expected = if (source == .workspace) admission != null else admission == null;
+            try std.testing.expectEqual(
+                expected,
+                sourceAllowsWorkspaceAdmission(source, admission),
+            );
+        }
+    }
 }
 
 pub fn freeOwnedStrings(alloc: Allocator, values: []const []const u8) void {

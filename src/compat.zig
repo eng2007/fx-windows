@@ -1,7 +1,8 @@
 const std = @import("std");
+const compat = @import("./compat.zig");
 const builtin = @import("builtin");
 
-pub const is_windows = builtin.os.tag == .windows;
+pub const is_windows = builtin.target.os.tag == .windows;
 
 const win = if (is_windows) @import("win_api.zig") else struct {};
 
@@ -15,6 +16,7 @@ pub const Sig = struct {
     pub const TERM: u32 = 15;
     pub const INT: u32 = 2;
     pub const CONT: u32 = 18;
+    pub const HUP: u32 = 1;
 };
 
 pub const AF_INET: u16 = 2;
@@ -37,12 +39,48 @@ pub fn pipeFds() ![2]fd_t {
 
 pub fn filePermissionsFromMode(mode: u32) FilePermissions {
     if (comptime is_windows) {
-        if (mode == 0) return @enumFromInt(0);
-        return @enumFromInt(0);
+        if (mode == 0) return @fromBackingInt(@intCast(0));
+        return @fromBackingInt(@intCast(0));
     } else {
         return FilePermissions.fromMode(mode);
     }
 }
+
+/// Applies directory permissions. Windows has no POSIX mode bits and `std`'s
+/// `Dir.setPermissions` panics there, so the call is a no-op on Windows.
+pub const setDirPermissions = if (is_windows) struct {
+    pub fn apply(_: std.Io.Dir, _: std.Io, _: FilePermissions) !void {}
+}.apply else struct {
+    pub fn apply(dir: std.Io.Dir, io: std.Io, permissions: FilePermissions) !void {
+        try dir.setPermissions(io, permissions);
+    }
+}.apply;
+
+/// Applies file permissions. Windows has no POSIX mode bits and `std`'s
+/// `File.setPermissions` panics there, so the call is a no-op on Windows.
+pub const setFilePermissions = if (is_windows) struct {
+    pub fn apply(_: std.Io.File, _: std.Io, _: FilePermissions) !void {}
+}.apply else struct {
+    pub fn apply(file: std.Io.File, io: std.Io, permissions: FilePermissions) !void {
+        try file.setPermissions(io, permissions);
+    }
+}.apply;
+
+/// Applies permissions to a directory entry. Windows has no POSIX mode bits
+/// and `std`'s `Dir.setFilePermissions` panics there, so it is a no-op.
+pub const setDirEntryPermissions = if (is_windows) struct {
+    pub fn apply(_: std.Io.Dir, _: std.Io, _: []const u8, _: FilePermissions, _: std.Io.Dir.SetFilePermissionsOptions) !void {}
+}.apply else struct {
+    pub fn apply(
+        dir: std.Io.Dir,
+        io: std.Io,
+        sub_path: []const u8,
+        permissions: FilePermissions,
+        options: std.Io.Dir.SetFilePermissionsOptions,
+    ) !void {
+        try compat.setDirEntryPermissions(dir, io, sub_path, permissions, options);
+    }
+}.apply;
 
 pub fn filePermissionsToMode(p: FilePermissions) ModeT {
     if (comptime is_windows) {
@@ -55,8 +93,8 @@ pub fn filePermissionsToMode(p: FilePermissions) ModeT {
 
 pub fn dirPermissionsFromMode(mode: u32) DirPermissions {
     if (comptime is_windows) {
-        if (mode == 0) return @enumFromInt(0);
-        return @enumFromInt(0);
+        if (mode == 0) return @fromBackingInt(@intCast(0));
+        return @fromBackingInt(@intCast(0));
     } else {
         return DirPermissions.fromMode(mode);
     }
@@ -79,6 +117,16 @@ pub fn pidInt(pid: pid_t) u64 {
         return @intFromPtr(pid);
     } else {
         return @intCast(pid);
+    }
+}
+
+pub fn parsePid(text: []const u8) !pid_t {
+    if (comptime is_windows) {
+        const value = try std.fmt.parseInt(usize, text, 10);
+        if (value == 0) return error.InvalidCharacter;
+        return @ptrFromInt(value);
+    } else {
+        return std.fmt.parseInt(pid_t, text, 10);
     }
 }
 
@@ -223,6 +271,16 @@ pub fn syncFileHandle(fd: fd_t) !void {
         return;
     }
     return error.Unexpected;
+}
+
+/// Moves a file's position to its end so the next write appends. Windows
+/// handles are not CRT descriptors, so std.c.lseek cannot serve them.
+pub fn seekToEnd(fd: fd_t) void {
+    if (comptime is_windows) {
+        _ = win.SetFilePointerEx(fd, 0, null, win.FILE_END);
+        return;
+    }
+    _ = std.c.lseek(fd, 0, std.posix.SEEK.END);
 }
 
 pub fn fileEndOffset(fd: fd_t) !u64 {
@@ -376,7 +434,11 @@ pub fn tcsetattr(fd: fd_t, action: TcAction, termios_state: Termios) !void {
         }
         return;
     } else {
-        try std.posix.tcsetattr(fd, action, termios_state);
+        const posix_action: std.posix.TCSA = switch (action) {
+            .NOW => .NOW,
+            .FLUSH => .FLUSH,
+        };
+        try std.posix.tcsetattr(fd, posix_action, termios_state);
     }
 }
 
@@ -400,11 +462,11 @@ pub fn enableRaw(fd: fd_t) !void {
         raw.lflag.ICANON = false;
         raw.lflag.IEXTEN = false;
         raw.lflag.ISIG = false;
-        const vmin_idx: usize = switch (builtin.os.tag) {
+        const vmin_idx: usize = switch (builtin.target.os.tag) {
             .linux => 6,
             else => 16,
         };
-        const vtime_idx: usize = switch (builtin.os.tag) {
+        const vtime_idx: usize = switch (builtin.target.os.tag) {
             .linux => 5,
             else => 17,
         };
@@ -437,7 +499,7 @@ pub fn queryLayout(fd: fd_t, _: u32) !Layout {
         };
     } else {
         var ws: std.posix.winsize = std.mem.zeroes(std.posix.winsize);
-        const rc = std.c.ioctl(fd, std.T.TIOCGWINSZ, &ws);
+        const rc = std.c.ioctl(fd, std.c.T.IOCGWINSZ, &ws);
         if (rc < 0) return error.NotATerminal;
         return .{
             .rows = ws.row,
@@ -513,7 +575,7 @@ pub fn killProcess(pid: pid_t) !void {
         if (!win.TerminateProcess(pid, 1).toBool()) return error.PermissionDenied;
         return;
     } else {
-        try std.posix.kill(pid, @enumFromInt(Sig.KILL));
+        try std.posix.kill(pid, @fromBackingInt(@intCast(Sig.KILL)));
     }
 }
 
@@ -572,7 +634,7 @@ pub fn killSigZero(pid: pid_t) !void {
     if (comptime is_windows) {
         if (!processExists(pid)) return error.ProcessNotFound;
     } else {
-        try std.posix.kill(pid, @enumFromInt(0));
+        try std.posix.kill(pid, @fromBackingInt(@intCast(0)));
     }
 }
 
@@ -663,7 +725,9 @@ pub fn socketConnect(fd: fd_t, addr: *const SockaddrBuffer) !void {
             const err = win.WSAGetLastError();
             return switch (err) {
                 win.WSAEINTR => error.ConnectInterrupted,
-                win.WSAEINPROGRESS, win.WSAEALREADY => error.ConnectInProgress,
+                // A non-blocking connect answers WSAEWOULDBLOCK, where POSIX
+                // answers EINPROGRESS.
+                win.WSAEINPROGRESS, win.WSAEALREADY, win.WSAEWOULDBLOCK => error.ConnectInProgress,
                 win.WSAEAFNOSUPPORT => error.AddressFamilyUnsupported,
                 win.WSAECONNREFUSED => error.ConnectionRefused,
                 win.WSAENETUNREACH, win.WSAEHOSTUNREACH => error.NetworkUnreachable,
@@ -743,11 +807,111 @@ pub fn socketWrite(fd: fd_t, buf: []const u8) !usize {
     }
 }
 
+pub const SocketTimeoutDirection = enum {
+    receive,
+    send,
+};
+
+/// Sets a Winsock socket timeout in milliseconds, as required by SO_RCVTIMEO
+/// and SO_SNDTIMEO on Windows. Returns the WSA error code on failure.
+pub fn setWindowsSocketTimeout(
+    socket: std.posix.socket_t,
+    direction: SocketTimeoutDirection,
+    seconds: i64,
+) ?i32 {
+    if (comptime is_windows) {
+        const non_negative_seconds: u64 = @intCast(@max(seconds, 0));
+        const timeout_ms: win.DWORD = @intCast(@min(
+            non_negative_seconds *| 1000,
+            std.math.maxInt(win.DWORD),
+        ));
+        const option = switch (direction) {
+            .receive => win.SO_RCVTIMEO,
+            .send => win.SO_SNDTIMEO,
+        };
+        const rc = win.setsockopt(
+            @ptrCast(socket),
+            win.SOL_SOCKET,
+            option,
+            std.mem.asBytes(&timeout_ms).ptr,
+            @sizeOf(win.DWORD),
+        );
+        return if (rc == 0) null else win.WSAGetLastError();
+    }
+    unreachable;
+}
+
 pub fn socketClose(fd: fd_t) void {
     if (comptime is_windows) {
         _ = win.closesocket(@ptrCast(fd));
     } else {
         _ = std.posix.system.close(fd);
+    }
+}
+
+/// The failure a socket reports, independent of whether the platform answers
+/// with a POSIX errno or a WSA code.
+pub const SocketErrorKind = enum {
+    connection_refused,
+    connection_reset,
+    timed_out,
+    network_down,
+    network_unreachable,
+    host_unreachable,
+    broken_pipe,
+    not_connected,
+    system_resources,
+    input_output,
+    invalid_descriptor,
+    canceled,
+    unknown,
+};
+
+/// The pending error on a socket, as `getsockopt(SO_ERROR)` reports it, or null
+/// when the socket has none.
+pub fn socketPendingErrorKind(fd: fd_t) !?SocketErrorKind {
+    if (comptime is_windows) {
+        var value: c_int = 0;
+        var len: c_int = @sizeOf(c_int);
+        if (win.getsockopt(@ptrCast(fd), win.SOL_SOCKET, win.SO_ERROR, std.mem.asBytes(&value).ptr, &len) != 0) {
+            return error.SocketOptionFailed;
+        }
+        if (value == 0) return null;
+        return switch (value) {
+            win.WSAECONNREFUSED => .connection_refused,
+            win.WSAECONNRESET, win.WSAECONNABORTED => .connection_reset,
+            win.WSAETIMEDOUT => .timed_out,
+            win.WSAENETDOWN => .network_down,
+            win.WSAENETUNREACH => .network_unreachable,
+            win.WSAEHOSTUNREACH, win.WSAEHOSTDOWN => .host_unreachable,
+            win.WSAENOTCONN => .not_connected,
+            win.WSAENOBUFS, win.WSAENOMEM => .system_resources,
+            win.WSAEBADF, win.WSAENOTSOCK => .invalid_descriptor,
+            win.WSAEINTR => .canceled,
+            else => .unknown,
+        };
+    } else {
+        var value: c_int = 0;
+        var len: std.c.socklen_t = @sizeOf(c_int);
+        if (std.c.getsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.ERROR, &value, &len) != 0) {
+            return error.SocketOptionFailed;
+        }
+        if (value == 0) return null;
+        return switch (@as(std.posix.E, @fromBackingInt(@intCast(value)))) {
+            .CONNREFUSED => .connection_refused,
+            .CONNRESET => .connection_reset,
+            .TIMEDOUT => .timed_out,
+            .NETDOWN => .network_down,
+            .NETUNREACH => .network_unreachable,
+            .HOSTUNREACH => .host_unreachable,
+            .PIPE => .broken_pipe,
+            .NOTCONN => .not_connected,
+            .NOBUFS, .NOMEM => .system_resources,
+            .IO => .input_output,
+            .BADF => .invalid_descriptor,
+            .CANCELED => .canceled,
+            else => .unknown,
+        };
     }
 }
 
@@ -820,7 +984,7 @@ pub fn pollFds(fds: []SocketPollFd, timeout_ms: i32) !usize {
         for (fds, 0..) |f, i| {
             pfds[i] = .{ .fd = f.fd, .events = f.events, .revents = 0 };
         }
-        const rc = std.posix.poll(&pfds, @intCast(fds.len), timeout_ms) catch |err| switch (err) {
+        const rc = std.posix.poll(pfds[0..fds.len], timeout_ms) catch |err| switch (err) {
             error.NetworkDown => return error.NetworkDown,
             error.SystemResources => return error.SystemResources,
             error.Unexpected => return error.Unexpected,
@@ -835,19 +999,38 @@ pub fn pollFds(fds: []SocketPollFd, timeout_ms: i32) !usize {
     }
 }
 
+/// Translates the POSIX event bits callers use into WSAPoll's own bits.
+fn winsockEvents(events: i16) i16 {
+    var translated: i16 = 0;
+    if ((events & POLL_IN) != 0) translated |= win.POLLIN;
+    if ((events & POLL_OUT) != 0) translated |= win.POLLOUT;
+    return translated;
+}
+
+/// Translates WSAPoll's reported bits back into the POSIX ones callers read.
+fn posixRevents(revents: i16) i16 {
+    var translated: i16 = 0;
+    if ((revents & (win.POLLIN | win.POLLPRI)) != 0) translated |= POLL_IN;
+    if ((revents & win.POLLOUT) != 0) translated |= POLL_OUT;
+    if ((revents & win.POLLERR) != 0) translated |= POLL_ERR;
+    if ((revents & win.POLLHUP) != 0) translated |= POLL_HUP;
+    if ((revents & win.POLLNVAL) != 0) translated |= POLL_NVAL;
+    return translated;
+}
+
 pub fn socketPoll(fds: []SocketPollFd, timeout_ms: i32) !usize {
     if (comptime is_windows) {
         if (fds.len == 0) return 0;
         var wfds: [64]win.WSAPOLLFD = undefined;
         for (fds, 0..) |f, i| {
-            wfds[i] = .{ .fd = @ptrCast(f.fd), .events = f.events, .revents = 0 };
+            wfds[i] = .{ .fd = @ptrCast(f.fd), .events = winsockEvents(f.events), .revents = 0 };
         }
         const rc = win.WSAPoll(&wfds, @intCast(fds.len), timeout_ms);
         if (rc < 0) return error.Unexpected;
         var ready: usize = 0;
         for (fds, 0..) |*f, i| {
-            f.revents = wfds[i].revents;
-            if (wfds[i].revents != 0) ready += 1;
+            f.revents = posixRevents(wfds[i].revents);
+            if (f.revents != 0) ready += 1;
         }
         return ready;
     } else {
@@ -871,6 +1054,126 @@ pub fn socketPoll(fds: []SocketPollFd, timeout_ms: i32) !usize {
     }
 }
 
+/// One handle of an `IOCTL_AFD_POLL` request, and what it reported.
+const AfdPollHandleInfo = extern struct {
+    Handle: std.os.windows.HANDLE,
+    PollEvents: u32,
+    Status: std.os.windows.NTSTATUS,
+};
+
+/// What `IOCTL_AFD_POLL` takes and reports. `Timeout` counts 100 ns units;
+/// zero asks for what is ready now.
+const AfdPollInfo = extern struct {
+    Timeout: std.os.windows.LARGE_INTEGER,
+    NumberOfHandles: u32,
+    Exclusive: u32,
+    Handles: [1]AfdPollHandleInfo,
+};
+
+/// `AFD_POLL_ACCEPT`: a connection is waiting on a listening socket.
+const afd_poll_accept: u32 = 0x0080;
+
+/// How long an AFD poll that is still in flight is waited for. A poll with no
+/// timeout answers at once, so this only bounds a request that never lands.
+const afd_poll_wait_ms: win.DWORD = 1_000;
+
+/// `AFD_POLL_RECEIVE`: bytes are waiting on a connected socket.
+const afd_poll_receive: u32 = 0x0001;
+/// `AFD_POLL_DISCONNECT` and `AFD_POLL_ABORT`: the peer is gone, so a read
+/// returns end of stream instead of blocking.
+const afd_poll_disconnect: u32 = 0x0008;
+const afd_poll_abort: u32 = 0x0010;
+
+/// Whether a connected socket that `std` created has bytes waiting, or its
+/// peer went away. Same reason as `socketAcceptPending`: the handle is an AFD
+/// endpoint, so `socketPoll` cannot serve it.
+pub fn socketReceivePending(fd: fd_t) !bool {
+    if (comptime is_windows) {
+        const windows = std.os.windows;
+        const event = win.CreateEventW(null, .FALSE, .FALSE, null) orelse return error.Unexpected;
+        defer _ = win.CloseHandle(event);
+        var info: AfdPollInfo = .{
+            .Timeout = 0,
+            .NumberOfHandles = 1,
+            .Exclusive = 0,
+            .Handles = .{.{
+                .Handle = fd,
+                .PollEvents = afd_poll_receive | afd_poll_disconnect | afd_poll_abort,
+                .Status = .SUCCESS,
+            }},
+        };
+        var iosb: windows.IO_STATUS_BLOCK = undefined;
+        switch (windows.ntdll.NtDeviceIoControlFile(
+            fd,
+            event,
+            null,
+            null,
+            &iosb,
+            windows.IOCTL.AFD.POLL,
+            &info,
+            @sizeOf(AfdPollInfo),
+            &info,
+            @sizeOf(AfdPollInfo),
+        )) {
+            .SUCCESS => {},
+            .PENDING => if (win.WaitForSingleObject(event, afd_poll_wait_ms) != win.WAIT_OBJECT_0) return error.Unexpected,
+            else => return error.Unexpected,
+        }
+        return info.NumberOfHandles != 0 and
+            (info.Handles[0].PollEvents &
+                (afd_poll_receive | afd_poll_disconnect | afd_poll_abort)) != 0;
+    } else {
+        var fds = [_]SocketPollFd{.{ .fd = fd, .events = POLL_IN, .revents = 0 }};
+        return try socketPoll(&fds, 0) != 0;
+    }
+}
+
+/// Whether a connection is waiting on a listening socket that `std` created.
+/// `std` opens Windows sockets as AFD endpoints, which are not Winsock
+/// SOCKETs: `socketPoll` answers `WSAENOTSOCK` for them and Winsock's `accept`
+/// cannot take a connection from them either. This asks AFD itself, which
+/// reports without taking the connection, so the standard `accept` can then
+/// take it without waiting.
+pub fn socketAcceptPending(fd: fd_t) !bool {
+    if (comptime is_windows) {
+        const windows = std.os.windows;
+        const event = win.CreateEventW(null, .FALSE, .FALSE, null) orelse return error.Unexpected;
+        defer _ = win.CloseHandle(event);
+        var info: AfdPollInfo = .{
+            .Timeout = 0,
+            .NumberOfHandles = 1,
+            .Exclusive = 0,
+            .Handles = .{.{ .Handle = fd, .PollEvents = afd_poll_accept, .Status = .SUCCESS }},
+        };
+        var iosb: windows.IO_STATUS_BLOCK = undefined;
+        switch (windows.ntdll.NtDeviceIoControlFile(
+            fd,
+            event,
+            null,
+            null,
+            &iosb,
+            windows.IOCTL.AFD.POLL,
+            &info,
+            @sizeOf(AfdPollInfo),
+            &info,
+            @sizeOf(AfdPollInfo),
+        )) {
+            .SUCCESS => {},
+            // The endpoint is asynchronous, so the request can still be in
+            // flight.
+            .PENDING => if (win.WaitForSingleObject(event, afd_poll_wait_ms) != win.WAIT_OBJECT_0) return error.Unexpected,
+            else => return error.Unexpected,
+        }
+        // AFD answers into the same buffer, and only writes the handles that
+        // reported something: `NumberOfHandles` counts those, and the request's
+        // own values stay in place for a handle that reported nothing.
+        return info.NumberOfHandles != 0 and (info.Handles[0].PollEvents & afd_poll_accept) != 0;
+    } else {
+        var fds = [_]SocketPollFd{.{ .fd = fd, .events = POLL_IN, .revents = 0 }};
+        return try socketPoll(&fds, 0) != 0;
+    }
+}
+
 pub fn addrBuildV4(storage: *SockaddrBuffer, port: u16, addr: [4]u8) usize {
     if (comptime is_windows) {
         const sa: *win.sockaddr_in = @ptrCast(@alignCast(&storage.bytes));
@@ -878,7 +1181,7 @@ pub fn addrBuildV4(storage: *SockaddrBuffer, port: u16, addr: [4]u8) usize {
             .sin_family = win.AF_INET,
             .sin_port = std.mem.nativeToBig(u16, port),
             .sin_addr = .{ .S_un = .{ .S_addr = std.mem.readInt(u32, &addr, .little) } },
-            .sin_zero = [_]u8{0} ** 8,
+            .sin_zero = @splat(0),
         };
         return @sizeOf(win.sockaddr_in);
     } else {
@@ -914,7 +1217,9 @@ pub fn addrBuildV6(storage: *SockaddrBuffer, port: u16, addr: [16]u8, scope_id: 
     }
 }
 
-pub fn dirPathFromHandle(handle: fd_t) ![]u8 {
+/// Resolves the path an open directory handle names. The caller owns the
+/// returned path and frees it with `alloc`.
+pub fn dirPathFromHandle(alloc: std.mem.Allocator, handle: fd_t) ![]u8 {
     if (comptime is_windows) {
         var buf: [4096]u16 = undefined;
         const n = win.GetFinalPathNameByHandleW(handle, @ptrCast(&buf), buf.len, 0);
@@ -933,24 +1238,51 @@ pub fn dirPathFromHandle(handle: fd_t) ![]u8 {
         if (written == 0) return error.Unexpected;
         const decoded = out[0..@intCast(written)];
         if (std.mem.startsWith(u8, decoded, "\\\\?\\UNC\\")) {
-            return std.fmt.allocPrint(
-                std.heap.page_allocator,
+            return alloc.print(
                 "\\\\{s}",
                 .{decoded["\\\\?\\UNC\\".len..]},
             );
         }
         if (std.mem.startsWith(u8, decoded, "\\\\?\\")) {
-            return std.heap.page_allocator.dupe(u8, decoded["\\\\?\\".len..]);
+            return alloc.dupe(u8, decoded["\\\\?\\".len..]);
         }
-        return std.heap.page_allocator.dupe(u8, decoded);
+        return alloc.dupe(u8, decoded);
     } else {
         var fd_path_buf: [64:0]u8 = undefined;
         _ = std.fmt.bufPrintZ(&fd_path_buf, "/proc/self/fd/{d}", .{handle}) catch return error.FileNotFound;
-        var link_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var link_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const rc = std.c.readlink(&fd_path_buf, &link_buf, link_buf.len);
         if (rc < 0) return error.FileNotFound;
-        return std.heap.page_allocator.dupe(u8, link_buf[0..@intCast(rc)]);
+        return alloc.dupe(u8, link_buf[0..@intCast(rc)]);
     }
+}
+
+/// The path a reparse point resolves to, which `GetFullPathNameW` does not do.
+/// Null for every other path, so callers keep the string-normalised form they
+/// already compare against. A reparse point whose target is gone fails with
+/// `error.FileNotFound`, which is what POSIX `realpath` reports for a dangling
+/// link.
+pub fn windowsFinalPath(alloc: std.mem.Allocator, path: []const u8) !?[]u8 {
+    if (comptime !is_windows) return null;
+    const path_w = try std.unicode.utf8ToUtf16LeAllocZ(std.heap.page_allocator, path);
+    defer std.heap.page_allocator.free(path_w);
+
+    const attributes = win.GetFileAttributesW(path_w.ptr);
+    if (attributes == win.INVALID_FILE_ATTRIBUTES) return null;
+    if ((attributes & win.FILE_ATTRIBUTE_REPARSE_POINT) == 0) return null;
+
+    const handle = win.CreateFileW(
+        path_w.ptr,
+        win.FILE_READ_ATTRIBUTES,
+        win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE,
+        null,
+        win.OPEN_EXISTING,
+        win.FILE_FLAG_BACKUP_SEMANTICS,
+        null,
+    );
+    if (handle == win.INVALID_HANDLE_VALUE) return error.FileNotFound;
+    defer _ = win.CloseHandle(handle);
+    return dirPathFromHandle(alloc, handle) catch null;
 }
 
 pub fn windowsFullPath(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
@@ -964,10 +1296,46 @@ pub fn windowsFullPath(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
         const resolved_w = buf[0..n];
         return std.unicode.utf16LeToUtf8Alloc(alloc, resolved_w);
     } else {
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const path_z = try std.fmt.bufPrintZ(&buf, "{s}", .{path});
-        var result_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var result_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const ptr = std.c.realpath(path_z, &result_buf) orelse return error.FileNotFound;
         return alloc.dupe(u8, std.mem.sliceTo(ptr, 0));
+    }
+}
+
+// Windows C runtime has no POSIX signal-set API, yet std.posix exposes
+// sigemptyset/sigaddset/sigdelset/sigismember/sigprocmask on every target and
+// forwards them to libc. Any compiled POSIX signal path (even one that is never
+// reached at runtime) therefore leaves undefined symbols at link time. Windows
+// has no POSIX signal mask either, so these shims keep the link intact and
+// report an empty set. Signal delivery itself goes through win_api helpers.
+fn winSigSetEmpty(_: ?*anyopaque) callconv(.c) c_int {
+    return 0;
+}
+
+fn winSigSetAdd(_: ?*anyopaque, _: c_int) callconv(.c) c_int {
+    return 0;
+}
+
+fn winSigSetDel(_: ?*anyopaque, _: c_int) callconv(.c) c_int {
+    return 0;
+}
+
+fn winSigSetMember(_: ?*const anyopaque, _: c_int) callconv(.c) c_int {
+    return 0;
+}
+
+fn winSigProcMask(_: c_int, _: ?*const anyopaque, _: ?*anyopaque) callconv(.c) c_int {
+    return 0;
+}
+
+comptime {
+    if (is_windows) {
+        @export(&winSigSetEmpty, .{ .name = "sigemptyset" });
+        @export(&winSigSetAdd, .{ .name = "sigaddset" });
+        @export(&winSigSetDel, .{ .name = "sigdelset" });
+        @export(&winSigSetMember, .{ .name = "sigismember" });
+        @export(&winSigProcMask, .{ .name = "sigprocmask" });
     }
 }

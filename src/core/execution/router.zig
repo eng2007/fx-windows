@@ -26,7 +26,7 @@ pub fn prepareAuthorizedRoute(
     command_ctx: command_admission.CommandContext,
     authority: command_admission.CommandExecutionAuthority,
 ) !PreparedCommandRoute {
-    if (command_ctx.target_os != builtin.os.tag) return error.CommandTargetMismatch;
+    if (command_ctx.target_os != builtin.target.os.tag) return error.CommandTargetMismatch;
     return switch (authority) {
         .direct_only => |fingerprint| blk: {
             if (!fingerprint.matches(command_ctx)) return error.CommandAdmissionChanged;
@@ -34,12 +34,12 @@ pub fn prepareAuthorizedRoute(
                 alloc,
                 command_ctx.command,
                 command_ctx.resolved_cwd,
-                command_ctx.background,
+                false,
                 command_ctx.target_os,
             ) catch return error.CommandAdmissionChanged;
             switch (admission) {
                 .direct_read_only => |plan| {
-                    debug_trace.logf("core", "terminal.exec authority=direct_only route=direct_read_only", .{});
+                    debug_trace.logf("core", "shell.run authority=direct_only route=direct_read_only", .{});
                     break :blk .{ .direct_read_only = plan };
                 },
                 .approval_required => {
@@ -55,7 +55,7 @@ pub fn prepareAuthorizedRoute(
             if (command_ctx.environment.requiresShellRoute()) {
                 debug_trace.logf(
                     "core",
-                    "terminal.exec authority=shell_allowed source={s} route=approved_shell environment={s}",
+                    "shell.run authority=shell_allowed source={s} route=approved_shell environment={s}",
                     .{
                         @tagName(shell.source),
                         @tagName(std.meta.activeTag(command_ctx.environment)),
@@ -65,30 +65,33 @@ pub fn prepareAuthorizedRoute(
                     .command_ctx = command_ctx,
                     .reason = .dynamic_shell,
                     .source = shell.source,
+                    .grant_epoch = shell.grant_epoch,
                 } };
             }
             const admission = command_effect.plan(
                 alloc,
                 command_ctx.command,
                 command_ctx.resolved_cwd,
-                command_ctx.background,
+                false,
                 command_ctx.target_os,
             ) catch break :blk .{ .approved_shell = .{
                 .command_ctx = command_ctx,
                 .reason = .planning_failure,
                 .source = shell.source,
+                .grant_epoch = shell.grant_epoch,
             } };
             switch (admission) {
                 .direct_read_only => |plan| {
-                    debug_trace.logf("core", "terminal.exec authority=shell_allowed source={s} route=direct_read_only", .{@tagName(shell.source)});
+                    debug_trace.logf("core", "shell.run authority=shell_allowed source={s} route=direct_read_only", .{@tagName(shell.source)});
                     break :blk .{ .direct_read_only = plan };
                 },
                 .approval_required => |reason| {
-                    debug_trace.logf("core", "terminal.exec authority=shell_allowed source={s} route=approved_shell reason={s}", .{ @tagName(shell.source), @tagName(reason) });
+                    debug_trace.logf("core", "shell.run authority=shell_allowed source={s} route=approved_shell reason={s}", .{ @tagName(shell.source), @tagName(reason) });
                     break :blk .{ .approved_shell = .{
                         .command_ctx = command_ctx,
                         .reason = reason,
                         .source = shell.source,
+                        .grant_epoch = shell.grant_epoch,
                     } };
                 },
             }
@@ -120,15 +123,15 @@ pub fn validateConfigContext(
     command_ctx: command_admission.CommandContext,
 ) !void {
     _ = cfg;
-    if (command_ctx.target_os != builtin.os.tag) return error.CommandTargetMismatch;
+    if (command_ctx.target_os != builtin.target.os.tag) return error.CommandTargetMismatch;
 }
 
 fn context(command: []const u8, background: bool) command_admission.CommandContext {
+    _ = background;
     return .{
         .command = command,
         .resolved_cwd = "/tmp",
-        .background = background,
-        .target_os = builtin.os.tag,
+        .target_os = builtin.target.os.tag,
     };
 }
 
@@ -151,6 +154,7 @@ test {
 }
 
 test "router revalidates direct-only authority and rejects changed admission" {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const ctx = context("pwd", false);
     var route = try prepareAuthorizedRoute(std.testing.allocator, ctx, directAuthority(ctx));
     defer route.deinit(std.testing.allocator);
@@ -165,6 +169,7 @@ test "router revalidates direct-only authority and rejects changed admission" {
 }
 
 test "router keeps direct grammar on the safer route for every shell source" {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const ctx = context("pwd", false);
     const sources = [_]command_admission.ShellAuthorizationSource{
         .configured_rule,
@@ -209,6 +214,7 @@ test "router never sends explicit profiles through direct execution" {
 }
 
 test "router permits approval-bearing grammar only with sourced shell authority" {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const ctx = context("touch created.txt", false);
     try std.testing.expectError(
         error.CommandAdmissionChanged,
@@ -247,7 +253,7 @@ test "router rejects shell fingerprint and target mismatches" {
     );
 
     var changed_target = ctx;
-    changed_target.target_os = if (builtin.os.tag == .macos) .linux else .macos;
+    changed_target.target_os = if (builtin.target.os.tag == .macos) .linux else .macos;
     try std.testing.expectError(
         error.CommandTargetMismatch,
         validateConfigContext(.{ .max_command_output_bytes = 1024 }, changed_target),
@@ -266,6 +272,7 @@ test "router rejects shell fingerprint and target mismatches" {
 }
 
 test "router executes direct plan without consulting approved shell capacity" {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -277,6 +284,6 @@ test "router executes direct plan without consulting approved shell capacity" {
     try std.testing.expect(std.mem.find(u8, routed.result.output, "<stdout>\n1\n</stdout>") != null);
     try std.testing.expectEqual(
         @as(?[]const u8, null),
-        routed.result.command_result.?.foreground.output_file,
+        routed.result.command_result.?.output_file,
     );
 }

@@ -91,7 +91,7 @@ describe.skipIf(!tmuxAvailable())("tui: skills command recovery", () => {
   );
 });
 
-function startFakeCreditsGateway() {
+function startFakeCreditsGateway(options: { delayMs?: number } = {}) {
   const requests: Array<{
     method: string;
     path: string;
@@ -100,7 +100,8 @@ function startFakeCreditsGateway() {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch(request) {
+    idleTimeout: 0,
+    async fetch(request) {
       requests.push({
         method: request.method,
         path: new URL(request.url).pathname,
@@ -108,6 +109,7 @@ function startFakeCreditsGateway() {
           request.headers.get("authorization") ===
           "Bearer credits-fake-key",
       });
+      if (options.delayMs) await Bun.sleep(options.delayMs);
       return Response.json(
         { error: { code: "credit_card_required", message: "Buy credits to use AI Gateway." } },
         { status: 403 },
@@ -123,6 +125,13 @@ function startFakeCreditsGateway() {
   };
 }
 
+/// Waits until the fake has seen `count` requests.
+async function waitForRequestCount(requests: unknown[], count: number) {
+  const deadline = Date.now() + 10_000;
+  while (requests.length < count && Date.now() < deadline) await Bun.sleep(25);
+  expect(requests).toHaveLength(count);
+}
+
 describe.skipIf(!tmuxAvailable())("tui: credits slash command", () => {
   test(
     "/credits shows actionable Gateway denial and returns to prompt",
@@ -135,27 +144,86 @@ describe.skipIf(!tmuxAvailable())("tui: credits slash command", () => {
             HOME: home,
             AI_GATEWAY_API_KEY: "credits-fake-key",
             VERCEL_OIDC_TOKEN: undefined,
-            FX_E2E_GATEWAY_CREDITS_URL: gateway.url,
+            FX_TEST_GATEWAY_CREDITS_URL: gateway.url,
+            // A chosen model skips the startup Token Pass check, so the only
+            // credits requests are the ones /credits sends.
+            FX_MODEL: FAKE_GATEWAY_MODEL,
           },
           width: 120,
           height: 40,
         });
         await session.waitForComposer(10_000);
+        // fx asks once at launch whether the team has Token Pass; that
+        // denial says nothing about Token Pass, so the screen shows nothing.
+        await waitForRequestCount(gateway.requests, 1);
 
         await session.sendText("/credits");
         await session.waitForText("Buy credits to use AI Gateway.", 10_000);
         await session.waitForComposer(10_000);
 
         const scrollback = await session.captureFullScrollback();
-        expect(gateway.requests).toEqual([{
-          method: "GET",
-          path: "/v1/credits",
-          authorizationMatchesExpected: true,
-        }]);
+        const credits = { method: "GET", path: "/v1/credits", authorizationMatchesExpected: true };
+        expect(gateway.requests).toEqual([credits, credits]);
         expect(scrollback).toContain("API access denied");
         expect(scrollback).toContain("HTTP 403");
         expect(scrollback).toContain("Buy credits to use AI Gateway.");
         expect(hasEmptyComposer(scrollback)).toBe(true);
+      } finally {
+        gateway.stop();
+        try {
+          if (session) {
+            await session.kill();
+            session = null;
+          }
+        } finally {
+          cleanupIsolatedTestHome(home);
+        }
+      }
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "/credits keeps the composer responsive while the Gateway answers slowly",
+    async () => {
+      // Before the lookup moved off the input loop, fx froze for this long.
+      const gateway = startFakeCreditsGateway({ delayMs: 3_000 });
+      const home = createIsolatedTestHome();
+      const stderrPath = join(home, "stderr.log");
+      try {
+        session = await TmuxSession.create({
+          env: {
+            HOME: home,
+            AI_GATEWAY_API_KEY: "credits-fake-key",
+            VERCEL_OIDC_TOKEN: undefined,
+            FX_TEST_GATEWAY_CREDITS_URL: gateway.url,
+            // A chosen model skips the startup Token Pass check, so the only
+            // credits requests are the ones /credits sends.
+            FX_MODEL: FAKE_GATEWAY_MODEL,
+          },
+          stderrPath,
+          width: 120,
+          height: 40,
+        });
+        await session.waitForComposer(10_000);
+        // The launch check for Token Pass is in flight too, and does not
+        // hold /credits.
+        await waitForRequestCount(gateway.requests, 1);
+
+        await session.sendText("/credits");
+        await session.waitForText("Checking credits…", 1_000);
+        const draft = "TYPING_WHILE_CREDITS_LOAD";
+        await session.sendLiteral(draft);
+        await session.waitForPane((pane) => pane.includes(draft), 1_000);
+        await session.sendKeys("C-u");
+        await session.sendKeys("C-k");
+        await session.sendText("/credits");
+        await session.waitForText("Credits are still loading.", 1_000);
+
+        await session.waitForText("Buy credits to use AI Gateway.", 10_000);
+        await session.waitForComposer(10_000);
+        expect(gateway.requests).toHaveLength(2);
+        expect(readFileSync(stderrPath, "utf8")).toBe("");
       } finally {
         gateway.stop();
         try {
@@ -201,7 +269,7 @@ describe.skipIf(!tmuxAvailable() || CLIPBOARD_PROGRAM === null)("tui: clipboard 
             VERCEL_OIDC_TOKEN: undefined,
             FX_GATEWAY_BASE_URL: gateway.baseUrl,
             FX_GATEWAY_CHAT_URL: gateway.chatUrl,
-            FX_E2E_GATEWAY_CHAT_URL: gateway.chatUrl,
+            FX_TEST_GATEWAY_CHAT_URL: gateway.chatUrl,
             FX_MODEL: FAKE_GATEWAY_MODEL,
             FX_TEST_CLIPBOARD_CAPTURE: capturePath,
             PATH: `${binDir}:${process.env.PATH ?? ""}`,
@@ -258,7 +326,7 @@ describe.skipIf(!tmuxAvailable())("tui: active session transitions", () => {
             VERCEL_OIDC_TOKEN: undefined,
             FX_GATEWAY_BASE_URL: gateway.baseUrl,
             FX_GATEWAY_CHAT_URL: gateway.chatUrl,
-            FX_E2E_GATEWAY_CHAT_URL: gateway.chatUrl,
+            FX_TEST_GATEWAY_CHAT_URL: gateway.chatUrl,
             FX_MODEL: FAKE_GATEWAY_MODEL,
           },
           width: 120,
@@ -267,7 +335,10 @@ describe.skipIf(!tmuxAvailable())("tui: active session transitions", () => {
         await session.waitForComposer(10_000);
 
         await session.sendText("start an active turn");
-        await session.waitForText("Thinking", 10_000);
+        await session.waitForPane(
+          (pane) => pane.includes("Thinking") && gateway.requests.length === 1,
+          10_000,
+        );
         await session.sendText("/clear");
         await session.waitForComposer(10_000);
 
@@ -330,7 +401,7 @@ describe.skipIf(SKIP)("tui: extra slash commands", () => {
             VERCEL_OIDC_TOKEN: undefined,
             FX_GATEWAY_BASE_URL: gateway.baseUrl,
             FX_GATEWAY_CHAT_URL: gateway.chatUrl,
-            FX_E2E_GATEWAY_CHAT_URL: gateway.chatUrl,
+            FX_TEST_GATEWAY_CHAT_URL: gateway.chatUrl,
             FX_MODEL: FAKE_GATEWAY_MODEL,
             FX_TRACE_SCOPES: TRACE_SCOPES,
             FX_TRACE_LOG: tracePath,
@@ -402,34 +473,6 @@ describe.skipIf(SKIP)("tui: extra slash commands", () => {
   );
 
   test(
-    "/usage and /cost open the same compact local usage dashboard",
-    async () => {
-      const home = mkdtempSync(join(tmpdir(), "fx-usage-empty-home-"));
-      session = await TmuxSession.create({ env: { HOME: home } });
-      await session.waitForComposer(10_000);
-      await session.sendText("/cost");
-      const pane = await session.waitForText(
-        /Tracking has not started/,
-        5_000,
-      );
-      expect(pane).toContain("Usage · 30 days");
-      expect(pane).not.toMatch(/^● Usage/m);
-      expect(pane).toContain("←→ Scope");
-      expect(pane).toContain("R Refresh");
-      expect(pane).toContain("Esc Close");
-      await session.sendKeys("Escape");
-      await session.waitForComposer(5_000);
-      await session.sendText("/usage");
-      const aliasPane = await session.waitForText(
-        /Tracking has not started/,
-        5_000,
-      );
-      expect(aliasPane).toContain("Usage · 30 days");
-    },
-    TIMEOUT,
-  );
-
-  test(
     "/credits shows credit info",
     async () => {
       session = await launchAndWait();
@@ -440,17 +483,63 @@ describe.skipIf(SKIP)("tui: extra slash commands", () => {
     TIMEOUT,
   );
 
+});
+
+describe.skipIf(!tmuxAvailable())("tui: MCP commands", () => {
+
   test(
-    "/mcp shows MCP status",
+    "/mcp opens an inline menu without changing the transcript",
     async () => {
-      session = await launchAndWait();
-      await session.sendText("/mcp");
-      const pane = await session.waitForText(/mcp|server|no|configured/i, 5_000);
-      expect(pane.toLowerCase()).toMatch(/mcp|server|no|configured/);
+      const root = mkdtempSync(join(tmpdir(), "fx-mcp-menu-empty-"));
+      const home = join(root, "home");
+      const stderrPath = join(root, "stderr.log");
+      mkdirSync(join(home, ".fx"), { recursive: true });
+      writeFileSync(join(home, ".fx", "settings.json"), "{}");
+      // Nothing listens on port 9, so the background start fails at once.
+      writeFileSync(
+        join(home, ".fx", "mcp.json"),
+        JSON.stringify({ mcpServers: { docs: { type: "http", url: "http://127.0.0.1:9/mcp" } } }),
+      );
+
+      try {
+        session = await TmuxSession.create({
+          cwd: root,
+          stderrPath,
+          env: { HOME: home, FX_AUTO_UPGRADE: "0" },
+          width: 100,
+          height: 30,
+        });
+        await session.waitForComposer(10_000);
+        const before = await session.captureFullScrollback();
+
+        await session.sendText("/mcp");
+        await session.waitForText("MCP servers  1", 5_000);
+        await session.sendKeys("Enter");
+        await session.waitForText("esc back", 5_000);
+        await session.sendKeys("Escape");
+        await session.waitForText("MCP servers  1", 5_000);
+        await session.sendKeys("Escape");
+        const closed = await session.waitForPane(
+          (pane) => !pane.includes("MCP servers"),
+          5_000,
+        );
+        expect(hasEmptyComposer(closed)).toBe(true);
+        expect(await session.captureFullScrollback()).toBe(before);
+        expect(readFileSync(stderrPath, "utf8")).toBe("");
+      } finally {
+        if (session) {
+          await session.kill();
+          session = null;
+        }
+        rmSync(root, { recursive: true, force: true });
+      }
     },
     TIMEOUT,
   );
 
+});
+
+describe.skipIf(SKIP)("tui: extra slash commands", () => {
   test(
     "/skills opens the skills menu",
     async () => {
@@ -458,17 +547,6 @@ describe.skipIf(SKIP)("tui: extra slash commands", () => {
       await session.sendText("/skills");
       const pane = await session.waitForText(/Skills [0-9]+|No skills available|All [0-9]+/i, 5_000);
       expect(pane).not.toContain("Visible skills (");
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "/alias shows alias list",
-    async () => {
-      session = await launchAndWait();
-      await session.sendText("/alias");
-      const pane = await session.waitForText(/alias|no|none|defined/i, 5_000);
-      expect(pane.toLowerCase()).toMatch(/alias|no|none|defined/);
     },
     TIMEOUT,
   );

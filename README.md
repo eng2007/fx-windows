@@ -6,7 +6,7 @@ file handling, and session persistence.
 
 ## Windows quick start
 
-Use Windows x64, PowerShell, Git, and [Zig 0.16.0](https://ziglang.org/download/).
+Use Windows x64, PowerShell, Git, and [Zig 0.17.1](https://ziglang.org/download/).
 
 ```powershell
 git clone https://github.com/eng2007/fx-windows.git

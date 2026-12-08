@@ -1,4 +1,5 @@
 const std = @import("std");
+const testing_allocator = @import("../shared/testing_allocator.zig");
 const session_layout = @import("../session/session_layout.zig");
 const types = @import("../shared/types.zig");
 
@@ -10,31 +11,13 @@ pub const max_shell_path_bytes: usize = 4096;
 pub const max_write_bytes: usize = 64 * 1024;
 pub const max_write_items: usize = 4096;
 pub const max_match_bytes: usize = 4096;
-pub const max_monitor_id_bytes: usize = 128;
 pub const max_monitor_definitions: usize = 32;
 pub const max_list_results: usize = 256;
 pub const max_cell_text_bytes: usize = 64;
 pub const max_render_snapshot_bytes: usize = 8 * 1024 * 1024;
 pub const max_checkpoint_payload_bytes: usize = 64 * 1024 * 1024;
-pub const max_host_frame_bytes: usize = 1024 * 1024;
+pub const max_read_output_bytes: usize = 1024 * 1024;
 pub const max_dimension: u16 = 4096;
-
-pub const current_protocol_revision: u16 = 5;
-pub const previous_protocol_revision: u16 = 4;
-pub const oldest_hello_revision: u16 = 1;
-pub const compatibility_hello_revision: u16 = previous_protocol_revision - 1;
-
-pub const protocol_capability_authority_generations: u64 = 1 << 0;
-pub const protocol_capability_screen_checkpoints: u64 = 1 << 1;
-pub const protocol_capability_tmux_recovery: u64 = 1 << 2;
-pub const protocol_capability_path_outside_workspace_error: u64 = 1 << 3;
-pub const protocol_capability_complete_process_tree_signals: u64 = 1 << 4;
-pub const known_protocol_capabilities: u64 =
-    protocol_capability_authority_generations |
-    protocol_capability_screen_checkpoints |
-    protocol_capability_tmux_recovery |
-    protocol_capability_path_outside_workspace_error |
-    protocol_capability_complete_process_tree_signals;
 
 pub const Action = enum {
     start,
@@ -42,7 +25,6 @@ pub const Action = enum {
     screen,
     write,
     wait,
-    monitor,
     inspect,
     list,
     resize,
@@ -303,151 +285,6 @@ pub const MonitorLifetime = union(enum) {
     }
 };
 
-pub const TcpReadyCondition = struct {
-    host: []const u8,
-    port: u16,
-};
-
-pub const PathSizeCondition = struct {
-    path: []const u8,
-    minimum_bytes: u64,
-};
-
-pub const CustomProbeCondition = struct {
-    command: []const u8,
-    cwd: []const u8,
-};
-
-pub const MonitorCondition = union(enum) {
-    process_exit,
-    exit_code: i32,
-    signal: Signal,
-    output_contains: []const u8,
-    output_matches: []const u8,
-    output_quiet_ms: u64,
-    screen_matches: []const u8,
-    tcp_ready: TcpReadyCondition,
-    http_ready: []const u8,
-    path_exists: []const u8,
-    path_changed: []const u8,
-    path_size: PathSizeCondition,
-    custom_probe: CustomProbeCondition,
-
-    pub fn requires_polling(self: MonitorCondition) bool {
-        return switch (self) {
-            .tcp_ready,
-            .http_ready,
-            .path_exists,
-            .path_changed,
-            .path_size,
-            .custom_probe,
-            => true,
-            .process_exit,
-            .exit_code,
-            .signal,
-            .output_contains,
-            .output_matches,
-            .output_quiet_ms,
-            .screen_matches,
-            => false,
-        };
-    }
-
-    pub fn validate(self: MonitorCondition) error{InvalidMonitorCondition}!void {
-        switch (self) {
-            .process_exit, .exit_code, .signal => {},
-            .output_contains, .output_matches, .screen_matches => |pattern| {
-                if (!valid_bounded_text(pattern, max_match_bytes)) {
-                    return error.InvalidMonitorCondition;
-                }
-            },
-            .output_quiet_ms => |duration_ms| {
-                if (duration_ms == 0) return error.InvalidMonitorCondition;
-            },
-            .tcp_ready => |condition| {
-                if (!valid_bounded_text(condition.host, max_authority_text_bytes) or
-                    condition.port == 0)
-                {
-                    return error.InvalidMonitorCondition;
-                }
-            },
-            .http_ready, .path_exists, .path_changed => |text| {
-                if (!valid_bounded_text(text, max_authority_text_bytes)) {
-                    return error.InvalidMonitorCondition;
-                }
-            },
-            .path_size => |condition| {
-                if (!valid_bounded_text(condition.path, max_authority_text_bytes)) {
-                    return error.InvalidMonitorCondition;
-                }
-            },
-            .custom_probe => |condition| {
-                if (!valid_bounded_text(condition.command, max_command_bytes) or
-                    !valid_bounded_text(condition.cwd, max_authority_text_bytes))
-                {
-                    return error.InvalidMonitorCondition;
-                }
-            },
-        }
-    }
-};
-
-pub const MonitorDefinition = struct {
-    condition: MonitorCondition,
-    check_schedule: ?PollSchedule = null,
-    notify_schedule: NotifySchedule,
-    lifetime: MonitorLifetime,
-
-    pub fn validate(self: MonitorDefinition) error{
-        InvalidMonitorCondition,
-        InvalidMonitorLifetime,
-        InvalidSchedule,
-        MissingCheckSchedule,
-        UnexpectedCheckSchedule,
-    }!void {
-        try self.condition.validate();
-        try self.notify_schedule.validate();
-        try self.lifetime.validate();
-        if (self.condition.requires_polling()) {
-            const schedule = self.check_schedule orelse return error.MissingCheckSchedule;
-            try schedule.validate();
-        } else if (self.check_schedule != null) {
-            return error.UnexpectedCheckSchedule;
-        }
-    }
-};
-
-pub const MonitorOperation = union(enum) {
-    add: MonitorDefinition,
-    update: struct {
-        monitor_id: []const u8,
-        definition: MonitorDefinition,
-    },
-    pause: []const u8,
-    @"resume": []const u8,
-    remove: []const u8,
-
-    pub fn validate(self: MonitorOperation) error{
-        InvalidMonitor,
-        InvalidMonitorCondition,
-        InvalidMonitorLifetime,
-        InvalidSchedule,
-        MissingCheckSchedule,
-        UnexpectedCheckSchedule,
-    }!void {
-        switch (self) {
-            .add => |definition| try definition.validate(),
-            .update => |value| {
-                if (!valid_monitor_id(value.monitor_id)) return error.InvalidMonitor;
-                try value.definition.validate();
-            },
-            .pause, .@"resume", .remove => |monitor_id| {
-                if (!valid_monitor_id(monitor_id)) return error.InvalidMonitor;
-            },
-        }
-    }
-};
-
 pub const StartRequest = struct {
     cwd: []const u8,
     command: ?[]const u8 = null,
@@ -455,15 +292,14 @@ pub const StartRequest = struct {
     backend: Backend = .native,
     return_when: ?ReturnCondition = null,
     wait_ceiling_ms: ?u64 = null,
+    timeout_ms: ?u64 = null,
     dimensions: ?Dimensions = null,
-    initial_monitors: []const MonitorDefinition = &.{},
     persistence: ?StartPersistence = null,
 };
 
 pub const StartPersistence = struct {
     grant: AuthorityGrant,
     proof: HolderProof,
-    direct_human_model_read_only: bool = false,
 
     pub fn validate(self: StartPersistence, request: StartRequest) error{
         InvalidPrincipal,
@@ -480,9 +316,6 @@ pub const StartPersistence = struct {
         {
             return error.InvalidStartPersistence;
         }
-        if (self.direct_human_model_read_only and self.grant.actor != .human) {
-            return error.InvalidStartPersistence;
-        }
     }
 };
 
@@ -495,9 +328,6 @@ pub const ReadRequest = struct {
 pub const SessionRequest = struct {
     session_id: []const u8,
     authority: ?AuthorityClaim = null,
-    after_event_id: u64 = 0,
-    acknowledge_event_id: ?u64 = null,
-    max_events: u16 = 64,
 };
 
 pub const WriteLeaseIntent = enum {
@@ -506,6 +336,10 @@ pub const WriteLeaseIntent = enum {
     release,
     revoke,
 };
+
+fn write_payload_required(lease: WriteLeaseIntent) bool {
+    return lease == .use;
+}
 
 pub const WriteRequest = struct {
     session_id: []const u8,
@@ -518,12 +352,6 @@ pub const WaitRequest = struct {
     session_id: []const u8,
     return_when: ReturnCondition,
     safety_ceiling_ms: u64,
-    authority: ?AuthorityClaim = null,
-};
-
-pub const MonitorRequest = struct {
-    session_id: []const u8,
-    operation: MonitorOperation,
     authority: ?AuthorityClaim = null,
 };
 
@@ -574,16 +402,11 @@ pub const RequestValidationError = error{
     MissingReturnCondition,
     MissingWaitCeiling,
     InvalidWaitCeiling,
+    InvalidTimeout,
     InvalidDimensions,
     InvalidSessionId,
     InvalidRawCursor,
     InvalidWritePayload,
-    InvalidMonitor,
-    InvalidMonitorCondition,
-    InvalidMonitorLifetime,
-    InvalidSchedule,
-    MissingCheckSchedule,
-    UnexpectedCheckSchedule,
     InvalidListFilter,
     InvalidPrincipal,
     InvalidAuthorityGeneration,
@@ -599,7 +422,6 @@ pub const ActionRequest = union(enum) {
     screen: SessionRequest,
     write: WriteRequest,
     wait: WaitRequest,
-    monitor: MonitorRequest,
     inspect: SessionRequest,
     list: ListFilters,
     resize: ResizeRequest,
@@ -613,7 +435,6 @@ pub const ActionRequest = union(enum) {
             .screen => .screen,
             .write => .write,
             .wait => .wait,
-            .monitor => .monitor,
             .inspect => .inspect,
             .list => .list,
             .resize => .resize,
@@ -626,7 +447,7 @@ pub const ActionRequest = union(enum) {
         switch (self) {
             .start => |request| {
                 if (!valid_bounded_text(request.cwd, max_authority_text_bytes) or
-                    !std.fs.path.isAbsolute(request.cwd))
+                    !std.Io.Dir.path.isAbsolute(request.cwd))
                 {
                     return error.InvalidCwd;
                 }
@@ -648,11 +469,12 @@ pub const ActionRequest = union(enum) {
                 if (request.wait_ceiling_ms) |ceiling_ms| {
                     if (ceiling_ms == 0) return error.InvalidWaitCeiling;
                 }
-                if (request.dimensions) |dimensions| try dimensions.validate();
-                if (request.initial_monitors.len > max_monitor_definitions) {
-                    return error.InvalidMonitor;
+                if (request.timeout_ms) |timeout_ms| {
+                    if (timeout_ms == 0 or timeout_ms > std.math.maxInt(i64)) {
+                        return error.InvalidTimeout;
+                    }
                 }
-                for (request.initial_monitors) |definition| try definition.validate();
+                if (request.dimensions) |dimensions| try dimensions.validate();
                 if (request.persistence) |persistence| {
                     try persistence.validate(request);
                 }
@@ -665,48 +487,23 @@ pub const ActionRequest = union(enum) {
             .screen => |request| {
                 try validate_session_id(request.session_id);
                 try validate_optional_authority_claim(request.authority);
-                if (request.after_event_id != 0 or
-                    request.acknowledge_event_id != null or
-                    request.max_events != 64)
-                {
-                    return error.InvalidRawCursor;
-                }
             },
             .inspect => |request| {
                 try validate_session_id(request.session_id);
                 try validate_optional_authority_claim(request.authority);
-                if (request.max_events == 0 or request.max_events > 256 or
-                    if (request.acknowledge_event_id) |event_id|
-                        event_id == 0 or event_id < request.after_event_id
-                    else
-                        false)
-                {
-                    return error.InvalidRawCursor;
-                }
             },
             .write => |request| {
                 try validate_session_id(request.session_id);
-                switch (request.lease) {
-                    .acquire, .release, .revoke => if (request.payload != null) {
-                        return error.InvalidWritePayload;
-                    },
-                    .use => if (request.payload) |payload| {
-                        try payload.validate();
-                    } else {
-                        return error.InvalidWritePayload;
-                    },
+                if (write_payload_required(request.lease) != (request.payload != null)) {
+                    return error.InvalidWritePayload;
                 }
+                if (request.payload) |payload| try payload.validate();
                 try validate_optional_authority_claim(request.authority);
             },
             .wait => |request| {
                 try validate_session_id(request.session_id);
                 try request.return_when.validate();
                 if (request.safety_ceiling_ms == 0) return error.InvalidWaitCeiling;
-                try validate_optional_authority_claim(request.authority);
-            },
-            .monitor => |request| {
-                try validate_session_id(request.session_id);
-                try request.operation.validate();
                 try validate_optional_authority_claim(request.authority);
             },
             .list => |filters| {
@@ -731,36 +528,6 @@ pub const ActionRequest = union(enum) {
         }
     }
 };
-
-pub fn required_capabilities(request: ActionRequest) u64 {
-    var required = protocol_capability_authority_generations;
-    switch (request) {
-        .start => |start| {
-            required |= protocol_capability_complete_process_tree_signals;
-            if (start.backend == .tmux) {
-                required |= protocol_capability_tmux_recovery;
-            }
-        },
-        .signal => {
-            required |= protocol_capability_complete_process_tree_signals;
-        },
-        .close => |close| {
-            if (close.policy == .force) {
-                required |= protocol_capability_complete_process_tree_signals;
-            }
-        },
-        .read,
-        .screen,
-        .write,
-        .wait,
-        .monitor,
-        .inspect,
-        .list,
-        .resize,
-        => {},
-    }
-    return required;
-}
 
 fn validate_optional_authority_claim(claim: ?AuthorityClaim) error{
     InvalidPrincipal,
@@ -833,17 +600,6 @@ fn clone_action_request(alloc: Allocator, request: ActionRequest) Allocator.Erro
                 .authority = try clone_optional_authority_claim(alloc, value.authority),
             } };
         },
-        .monitor => |value| blk: {
-            const session_id = try alloc.dupe(u8, value.session_id);
-            errdefer alloc.free(session_id);
-            const operation = try clone_monitor_operation(alloc, value.operation);
-            errdefer deinit_monitor_operation(alloc, operation);
-            break :blk .{ .monitor = .{
-                .session_id = session_id,
-                .operation = operation,
-                .authority = try clone_optional_authority_claim(alloc, value.authority),
-            } };
-        },
         .inspect => |value| .{ .inspect = try clone_session_request(alloc, value) },
         .list => |value| .{ .list = try clone_list_filters(alloc, value) },
         .resize => |value| blk: {
@@ -894,9 +650,6 @@ fn clone_session_request(
     return .{
         .session_id = session_id,
         .authority = try clone_optional_authority_claim(alloc, request.authority),
-        .after_event_id = request.after_event_id,
-        .acknowledge_event_id = request.acknowledge_event_id,
-        .max_events = request.max_events,
     };
 }
 
@@ -930,16 +683,10 @@ fn clone_start_request(alloc: Allocator, request: StartRequest) Allocator.Error!
     else
         null;
     errdefer if (return_when) |value| deinit_return_condition(alloc, value);
-    const initial_monitors = try clone_monitor_definitions(
-        alloc,
-        request.initial_monitors,
-    );
-    errdefer deinit_monitor_definitions(alloc, initial_monitors);
     const persistence = if (request.persistence) |value|
         StartPersistence{
             .grant = try clone_authority_grant(alloc, value.grant),
             .proof = value.proof,
-            .direct_human_model_read_only = value.direct_human_model_read_only,
         }
     else
         null;
@@ -950,8 +697,8 @@ fn clone_start_request(alloc: Allocator, request: StartRequest) Allocator.Error!
         .backend = request.backend,
         .return_when = return_when,
         .wait_ceiling_ms = request.wait_ceiling_ms,
+        .timeout_ms = request.timeout_ms,
         .dimensions = request.dimensions,
-        .initial_monitors = initial_monitors,
         .persistence = persistence,
     };
 }
@@ -1152,143 +899,6 @@ fn deinit_write_payload(alloc: Allocator, payload: WritePayload) void {
     }
 }
 
-fn clone_monitor_definitions(
-    alloc: Allocator,
-    definitions: []const MonitorDefinition,
-) Allocator.Error![]MonitorDefinition {
-    const owned = try alloc.alloc(MonitorDefinition, definitions.len);
-    var initialized: usize = 0;
-    errdefer {
-        for (owned[0..initialized]) |definition| {
-            deinit_monitor_definition(alloc, definition);
-        }
-        alloc.free(owned);
-    }
-    for (definitions, 0..) |definition, index| {
-        owned[index] = try clone_monitor_definition(alloc, definition);
-        initialized += 1;
-    }
-    return owned;
-}
-
-fn deinit_monitor_definitions(
-    alloc: Allocator,
-    definitions: []const MonitorDefinition,
-) void {
-    for (definitions) |definition| deinit_monitor_definition(alloc, definition);
-    alloc.free(definitions);
-}
-
-fn clone_monitor_definition(
-    alloc: Allocator,
-    definition: MonitorDefinition,
-) Allocator.Error!MonitorDefinition {
-    return .{
-        .condition = try clone_monitor_condition(alloc, definition.condition),
-        .check_schedule = definition.check_schedule,
-        .notify_schedule = definition.notify_schedule,
-        .lifetime = definition.lifetime,
-    };
-}
-
-fn deinit_monitor_definition(alloc: Allocator, definition: MonitorDefinition) void {
-    deinit_monitor_condition(alloc, definition.condition);
-}
-
-fn clone_monitor_condition(
-    alloc: Allocator,
-    condition: MonitorCondition,
-) Allocator.Error!MonitorCondition {
-    return switch (condition) {
-        .process_exit => .process_exit,
-        .exit_code => |code| .{ .exit_code = code },
-        .signal => |signal| .{ .signal = signal },
-        .output_contains => |pattern| .{
-            .output_contains = try alloc.dupe(u8, pattern),
-        },
-        .output_matches => |pattern| .{
-            .output_matches = try alloc.dupe(u8, pattern),
-        },
-        .output_quiet_ms => |duration_ms| .{ .output_quiet_ms = duration_ms },
-        .screen_matches => |pattern| .{
-            .screen_matches = try alloc.dupe(u8, pattern),
-        },
-        .tcp_ready => |value| .{ .tcp_ready = .{
-            .host = try alloc.dupe(u8, value.host),
-            .port = value.port,
-        } },
-        .http_ready => |url| .{ .http_ready = try alloc.dupe(u8, url) },
-        .path_exists => |path| .{ .path_exists = try alloc.dupe(u8, path) },
-        .path_changed => |path| .{ .path_changed = try alloc.dupe(u8, path) },
-        .path_size => |value| .{ .path_size = .{
-            .path = try alloc.dupe(u8, value.path),
-            .minimum_bytes = value.minimum_bytes,
-        } },
-        .custom_probe => |value| blk: {
-            const command = try alloc.dupe(u8, value.command);
-            errdefer alloc.free(command);
-            break :blk .{ .custom_probe = .{
-                .command = command,
-                .cwd = try alloc.dupe(u8, value.cwd),
-            } };
-        },
-    };
-}
-
-fn deinit_monitor_condition(alloc: Allocator, condition: MonitorCondition) void {
-    switch (condition) {
-        .output_contains,
-        .output_matches,
-        .screen_matches,
-        .http_ready,
-        .path_exists,
-        .path_changed,
-        => |text| alloc.free(text),
-        .tcp_ready => |value| alloc.free(value.host),
-        .path_size => |value| alloc.free(value.path),
-        .custom_probe => |value| {
-            alloc.free(value.command);
-            alloc.free(value.cwd);
-        },
-        .process_exit, .exit_code, .signal, .output_quiet_ms => {},
-    }
-}
-
-fn clone_monitor_operation(
-    alloc: Allocator,
-    operation: MonitorOperation,
-) Allocator.Error!MonitorOperation {
-    return switch (operation) {
-        .add => |definition| .{
-            .add = try clone_monitor_definition(alloc, definition),
-        },
-        .update => |value| blk: {
-            const monitor_id = try alloc.dupe(u8, value.monitor_id);
-            errdefer alloc.free(monitor_id);
-            break :blk .{ .update = .{
-                .monitor_id = monitor_id,
-                .definition = try clone_monitor_definition(alloc, value.definition),
-            } };
-        },
-        .pause => |monitor_id| .{ .pause = try alloc.dupe(u8, monitor_id) },
-        .@"resume" => |monitor_id| .{
-            .@"resume" = try alloc.dupe(u8, monitor_id),
-        },
-        .remove => |monitor_id| .{ .remove = try alloc.dupe(u8, monitor_id) },
-    };
-}
-
-fn deinit_monitor_operation(alloc: Allocator, operation: MonitorOperation) void {
-    switch (operation) {
-        .add => |definition| deinit_monitor_definition(alloc, definition),
-        .update => |value| {
-            alloc.free(value.monitor_id);
-            deinit_monitor_definition(alloc, value.definition);
-        },
-        .pause, .@"resume", .remove => |monitor_id| alloc.free(monitor_id),
-    }
-}
-
 fn clone_list_filters(alloc: Allocator, filters: ListFilters) Allocator.Error!ListFilters {
     const task_id = if (filters.task_id) |value| try alloc.dupe(u8, value) else null;
     errdefer if (task_id) |value| alloc.free(value);
@@ -1324,7 +934,6 @@ fn deinit_action_request(alloc: Allocator, request: *ActionRequest) void {
             if (value.return_when) |condition| {
                 deinit_return_condition(alloc, condition);
             }
-            deinit_monitor_definitions(alloc, value.initial_monitors);
             if (value.persistence) |persistence| {
                 deinit_authority_grant(alloc, persistence.grant);
             }
@@ -1345,11 +954,6 @@ fn deinit_action_request(alloc: Allocator, request: *ActionRequest) void {
         .wait => |value| {
             alloc.free(value.session_id);
             deinit_return_condition(alloc, value.return_when);
-            deinit_optional_authority_claim(alloc, value.authority);
-        },
-        .monitor => |value| {
-            alloc.free(value.session_id);
-            deinit_monitor_operation(alloc, value.operation);
             deinit_optional_authority_claim(alloc, value.authority);
         },
         .inspect => |value| {
@@ -1377,10 +981,6 @@ fn return_condition_is_immediate(condition: ReturnCondition) bool {
         .started => true,
         .exit, .quiet, .match => false,
     };
-}
-
-fn valid_monitor_id(monitor_id: []const u8) bool {
-    return valid_bounded_text(monitor_id, max_monitor_id_bytes);
 }
 
 fn valid_bounded_text(text: []const u8, maximum: usize) bool {
@@ -1794,7 +1394,7 @@ pub const OwnerCatalogPrincipal = struct {
         try validate_authority_text(self.profile_user);
         try validate_session_id(self.durable_session_id);
         try validate_authority_text(self.workspace_root);
-        if (!std.fs.path.isAbsolute(self.workspace_root)) {
+        if (!std.Io.Dir.path.isAbsolute(self.workspace_root)) {
             return error.InvalidPrincipal;
         }
     }
@@ -1850,22 +1450,12 @@ pub const AllowedControls = packed struct {
     signal: bool = false,
     close: bool = false,
 
-    pub fn observer() AllowedControls {
-        return .{
-            .read = true,
-            .screen = true,
-            .inspect = true,
-            .list = true,
-        };
-    }
-
     pub fn full() AllowedControls {
         return .{
             .read = true,
             .screen = true,
             .write = true,
             .wait = true,
-            .monitor = true,
             .inspect = true,
             .list = true,
             .resize = true,
@@ -1902,7 +1492,6 @@ pub const AllowedControls = packed struct {
             .screen => self.screen,
             .write => self.write,
             .wait => self.wait,
-            .monitor => self.monitor,
             .inspect => self.inspect,
             .list => self.list,
             .resize => self.resize,
@@ -2052,29 +1641,13 @@ pub const RepeatedProbeAuthority = struct {
     pub fn validate(self: RepeatedProbeAuthority) !void {
         if (!valid_bounded_text(self.command, max_command_bytes) or
             !valid_bounded_text(self.cwd, max_authority_text_bytes) or
-            !std.fs.path.isAbsolute(self.cwd))
+            !std.Io.Dir.path.isAbsolute(self.cwd))
         {
             return error.InvalidProbeAuthority;
         }
         try self.check_schedule.validate();
         try self.notify_schedule.validate();
         try self.lifetime.validate();
-    }
-
-    pub fn matches(
-        self: RepeatedProbeAuthority,
-        definition: MonitorDefinition,
-    ) bool {
-        const probe = switch (definition.condition) {
-            .custom_probe => |value| value,
-            else => return false,
-        };
-        const schedule = definition.check_schedule orelse return false;
-        return std.mem.eql(u8, self.command, probe.command) and
-            std.mem.eql(u8, self.cwd, probe.cwd) and
-            std.meta.eql(self.check_schedule, schedule) and
-            std.meta.eql(self.notify_schedule, definition.notify_schedule) and
-            std.meta.eql(self.lifetime, definition.lifetime);
     }
 };
 
@@ -2143,105 +1716,6 @@ pub const ProcessOwner = struct {
     }
 };
 
-pub const ProtocolRange = struct {
-    minimum: u16,
-    current: u16,
-
-    pub fn validate(self: ProtocolRange) error{InvalidProtocolRange}!void {
-        if (self.minimum == 0 or self.minimum > self.current) {
-            return error.InvalidProtocolRange;
-        }
-    }
-};
-
-pub const local_protocol_range = ProtocolRange{
-    .minimum = previous_protocol_revision,
-    .current = current_protocol_revision,
-};
-
-pub const ProtocolHello = struct {
-    range: ProtocolRange,
-    capabilities: u64,
-    required_capabilities: u64 = 0,
-
-    pub fn validate(self: ProtocolHello) error{
-        InvalidProtocolRange,
-        UnknownRequiredCapability,
-        InvalidRequiredCapabilities,
-    }!void {
-        try self.range.validate();
-        if (self.required_capabilities & ~known_protocol_capabilities != 0) {
-            return error.UnknownRequiredCapability;
-        }
-        if (self.required_capabilities & ~self.capabilities != 0) {
-            return error.InvalidRequiredCapabilities;
-        }
-    }
-};
-
-pub const IncompatibilityReason = enum {
-    revision_mismatch,
-    required_capability_missing,
-};
-
-pub const ProtocolIncompatibility = struct {
-    reason: IncompatibilityReason,
-    client_range: ProtocolRange,
-    host_range: ProtocolRange,
-    missing_capabilities: u64 = 0,
-};
-
-pub const NegotiatedProtocol = struct {
-    revision: u16,
-    capabilities: u64,
-};
-
-pub const Negotiation = union(enum) {
-    compatible: NegotiatedProtocol,
-    incompatible: ProtocolIncompatibility,
-};
-
-pub fn negotiate_protocol(
-    client: ProtocolHello,
-    host: ProtocolHello,
-) error{
-    InvalidProtocolRange,
-    UnknownRequiredCapability,
-    InvalidRequiredCapabilities,
-}!Negotiation {
-    try client.validate();
-    try host.validate();
-
-    const missing_for_host = host.required_capabilities & ~client.capabilities;
-    const missing_for_client = client.required_capabilities & ~host.capabilities;
-    const missing = missing_for_host | missing_for_client;
-    if (missing != 0) {
-        return .{ .incompatible = .{
-            .reason = .required_capability_missing,
-            .client_range = client.range,
-            .host_range = host.range,
-            .missing_capabilities = missing,
-        } };
-    }
-
-    const minimum = @max(client.range.minimum, host.range.minimum);
-    const current = @min(client.range.current, host.range.current);
-    if (minimum > current) {
-        return .{ .incompatible = .{
-            .reason = .revision_mismatch,
-            .client_range = client.range,
-            .host_range = host.range,
-        } };
-    }
-
-    return .{ .compatible = .{
-        .revision = current,
-        .capabilities = client.capabilities &
-            host.capabilities &
-            known_protocol_capabilities,
-    } };
-}
-
 pub const CorrelationId = struct {
     value: u64,
 
@@ -2258,138 +1732,8 @@ pub const CorrelationId = struct {
 pub const HostEvent = enum {
     lifecycle,
     output,
-    monitor,
     screen_recovery,
     authority_revoked,
-};
-
-pub const MessageKind = union(enum) {
-    hello,
-    request: Action,
-    response: Action,
-    cancel,
-};
-
-pub const MessageEnvelopeValidationError = error{
-    UnsupportedProtocolRevision,
-    UnknownRequiredCapability,
-    HostFrameTooLarge,
-    InvalidHostFrame,
-    InvalidCorrelationId,
-    MissingCorrelationId,
-    UnexpectedCorrelationId,
-};
-
-pub const MessageEnvelope = struct {
-    revision: u16,
-    kind: MessageKind,
-    required_capabilities: u64 = 0,
-    correlation_id: ?CorrelationId = null,
-    payload_len: u32,
-
-    pub fn validate(
-        self: MessageEnvelope,
-        actual_payload_len: usize,
-    ) MessageEnvelopeValidationError!void {
-        const minimum_revision = switch (self.kind) {
-            .hello => oldest_hello_revision,
-            .request, .response, .cancel => previous_protocol_revision,
-        };
-        if (self.revision < minimum_revision or
-            self.revision > current_protocol_revision)
-        {
-            return error.UnsupportedProtocolRevision;
-        }
-        if (self.required_capabilities & ~known_protocol_capabilities != 0) {
-            return error.UnknownRequiredCapability;
-        }
-        if (self.payload_len > max_host_frame_bytes or
-            actual_payload_len > max_host_frame_bytes)
-        {
-            return error.HostFrameTooLarge;
-        }
-        const actual = std.math.cast(u32, actual_payload_len) orelse
-            return error.HostFrameTooLarge;
-        if (self.payload_len != actual) return error.InvalidHostFrame;
-
-        switch (self.kind) {
-            .hello => {
-                if (self.correlation_id != null) {
-                    return error.UnexpectedCorrelationId;
-                }
-            },
-            .request, .response, .cancel => {
-                const correlation_id = self.correlation_id orelse
-                    return error.MissingCorrelationId;
-                try correlation_id.validate();
-            },
-        }
-    }
-};
-
-pub const MessagePayloadValidationError =
-    RequestValidationError ||
-    ResultValidationError ||
-    error{
-        InvalidProtocolRange,
-        UnknownRequiredCapability,
-        InvalidRequiredCapabilities,
-        MessageKindMismatch,
-    };
-
-pub const MessagePayload = union(enum) {
-    hello: ProtocolHello,
-    request: ActionRequest,
-    response: Result,
-    cancel,
-
-    pub fn validate(
-        self: MessagePayload,
-        kind: MessageKind,
-    ) MessagePayloadValidationError!void {
-        switch (self) {
-            .hello => |hello| switch (kind) {
-                .hello => try hello.validate(),
-                .request, .response, .cancel => return error.MessageKindMismatch,
-            },
-            .request => |request| switch (kind) {
-                .request => |action| {
-                    if (request.action() != action) return error.MessageKindMismatch;
-                    try request.validate();
-                },
-                .hello, .response, .cancel => return error.MessageKindMismatch,
-            },
-            .response => |result| switch (kind) {
-                .response => |action| {
-                    if (result.action() != action) return error.MessageKindMismatch;
-                    try result.validate();
-                },
-                .hello, .request, .cancel => return error.MessageKindMismatch,
-            },
-            .cancel => switch (kind) {
-                .cancel => {},
-                .hello, .request, .response => return error.MessageKindMismatch,
-            },
-        }
-    }
-};
-
-pub const HostMessageValidationError =
-    MessageEnvelopeValidationError ||
-    MessagePayloadValidationError;
-
-/// Typed semantic host message paired with its bounded wire envelope.
-pub const HostMessage = struct {
-    envelope: MessageEnvelope,
-    payload: MessagePayload,
-
-    pub fn validate(
-        self: HostMessage,
-        actual_payload_len: usize,
-    ) HostMessageValidationError!void {
-        try self.envelope.validate(actual_payload_len);
-        try self.payload.validate(self.envelope.kind);
-    }
 };
 
 pub const StructuredErrorCode = enum {
@@ -2408,7 +1752,6 @@ pub const StructuredErrorCode = enum {
     lease_conflict,
     cursor_gap,
     screen_unavailable,
-    monitor_unavailable,
     protocol_incompatible,
     capacity_exceeded,
     cancelled,
@@ -2423,6 +1766,15 @@ pub const StructuredError = struct {
     pub fn validate(self: StructuredError) error{InvalidSessionId}!void {
         if (self.session_id) |session_id| try validate_session_id(session_id);
     }
+
+    /// Whether the terminal client refused the request because it already
+    /// ran all the requests it allows at once, so the same request can run
+    /// again later. The host also reports its own store and monitor limits
+    /// as `capacity_exceeded`, but not retryable, and other retryable
+    /// failures, such as a lost session, do not go away on a retry.
+    pub fn isBusyRefusal(self: StructuredError) bool {
+        return self.code == .capacity_exceeded and self.retryable;
+    }
 };
 
 pub const SessionFacts = struct {
@@ -2431,11 +1783,12 @@ pub const SessionFacts = struct {
     attention: AttentionState,
     backend: Backend,
     persistence: PersistenceLevel = .durable,
+    model_managed: bool = true,
+    timed_out: bool = false,
     output_cursor: RawCursor,
     unread_range: ?RawRange = null,
     raw_gap: ?RawGap = null,
     screen_recovery: ScreenRecovery,
-    active_monitor_count: u16 = 0,
     next_actions: AllowedControls = .{},
 
     pub fn validate(self: SessionFacts) error{
@@ -2525,54 +1878,11 @@ pub const WaitResult = struct {
     outcome: ReturnOutcome,
 };
 
-pub const MonitorResult = struct {
-    session: SessionFacts,
-    monitor_id: ?[]const u8 = null,
-};
-
-pub const MonitorState = enum {
-    active,
-    paused,
-    matched,
-    degraded,
-};
-
-pub const MonitorEventReason = enum {
-    matched,
-    state_changed,
-    session_exit,
-    check,
-    interval,
-    expired,
-    removed,
-    paused,
-    resumed,
-    updated,
-};
-
-pub const MonitorSummary = struct {
-    monitor_id: []const u8,
-    state: MonitorState,
-};
-
-pub const MonitorEvent = struct {
-    event_id: u64,
-    monitor_id: []const u8,
-    reason: MonitorEventReason,
-    lifecycle: Lifecycle,
-    cursor: RawCursor,
-    created_at_ms: i64,
-};
-
 pub const InspectResult = struct {
     session: SessionFacts,
     shell: []const u8,
     cwd: []const u8,
     command: ?[]const u8 = null,
-    monitors: []const MonitorSummary = &.{},
-    events: []const MonitorEvent = &.{},
-    event_gap_through: u64 = 0,
-    next_event_id: u64 = 1,
 };
 
 pub const ListResult = struct {
@@ -2608,7 +1918,6 @@ pub const ResultValidationError = error{
     InvalidRenderCell,
     RenderSnapshotTooLarge,
     HostFrameTooLarge,
-    InvalidMonitor,
     InvalidReturnOutcome,
 };
 
@@ -2618,7 +1927,6 @@ pub const ActionResult = union(enum) {
     screen: ScreenResult,
     write: WriteResult,
     wait: WaitResult,
-    monitor: MonitorResult,
     inspect: InspectResult,
     list: ListResult,
     resize: ResizeResult,
@@ -2632,7 +1940,6 @@ pub const ActionResult = union(enum) {
             .screen => .screen,
             .write => .write,
             .wait => .wait,
-            .monitor => .monitor,
             .inspect => .inspect,
             .list => .list,
             .resize => .resize,
@@ -2649,7 +1956,7 @@ pub const ActionResult = union(enum) {
             },
             .read => |value| {
                 try value.session.validate();
-                if (value.output.len > max_host_frame_bytes) {
+                if (value.output.len > max_read_output_bytes) {
                     return error.HostFrameTooLarge;
                 }
                 if (value.raw_range) |range| {
@@ -2676,12 +1983,6 @@ pub const ActionResult = union(enum) {
                 try value.session.validate();
                 try value.outcome.validate();
             },
-            .monitor => |value| {
-                try value.session.validate();
-                if (value.monitor_id) |monitor_id| {
-                    if (!valid_monitor_id(monitor_id)) return error.InvalidMonitor;
-                }
-            },
             .inspect => |value| {
                 try value.session.validate();
                 if (!valid_bounded_text(value.shell, max_shell_path_bytes) or
@@ -2693,31 +1994,6 @@ pub const ActionResult = union(enum) {
                     if (!valid_bounded_text(command, max_command_bytes)) {
                         return error.InvalidResult;
                     }
-                }
-                if (value.monitors.len > max_list_results) {
-                    return error.InvalidResult;
-                }
-                for (value.monitors) |monitor| {
-                    if (!valid_monitor_id(monitor.monitor_id)) {
-                        return error.InvalidMonitor;
-                    }
-                }
-                if (value.events.len > 256 or value.next_event_id == 0 or
-                    value.event_gap_through >= value.next_event_id)
-                {
-                    return error.InvalidResult;
-                }
-                var previous_event_id: u64 = 0;
-                for (value.events) |event| {
-                    if (event.event_id == 0 or
-                        event.event_id <= previous_event_id or
-                        event.event_id >= value.next_event_id or
-                        !valid_monitor_id(event.monitor_id))
-                    {
-                        return error.InvalidResult;
-                    }
-                    try event.cursor.validate();
-                    previous_event_id = event.event_id;
                 }
             },
             .list => |value| {
@@ -2766,7 +2042,6 @@ pub const OwnedSuccessResult = union(enum) {
     screen: OwnedScreenResult,
     write: WriteResult,
     wait: WaitResult,
-    monitor: MonitorResult,
     inspect: InspectResult,
     list: ListResult,
     resize: ResizeResult,
@@ -2783,7 +2058,6 @@ pub const OwnedSuccessResult = union(enum) {
             } },
             .write => |value| .{ .write = value },
             .wait => |value| .{ .wait = value },
-            .monitor => |value| .{ .monitor = value },
             .inspect => |value| .{ .inspect = value },
             .list => |value| .{ .list = value },
             .resize => |value| .{ .resize = value },
@@ -2874,17 +2148,6 @@ fn clone_success_result(
             .session = try clone_session_facts(alloc, value.session),
             .outcome = value.outcome,
         } },
-        .monitor => |value| blk: {
-            const session = try clone_session_facts(alloc, value.session);
-            errdefer deinit_session_facts(alloc, session);
-            break :blk .{ .monitor = .{
-                .session = session,
-                .monitor_id = if (value.monitor_id) |monitor_id|
-                    try alloc.dupe(u8, monitor_id)
-                else
-                    null,
-            } };
-        },
         .inspect => |value| .{
             .inspect = try clone_inspect_result(alloc, value),
         },
@@ -2918,69 +2181,12 @@ fn clone_inspect_result(
     errdefer alloc.free(cwd);
     const command = if (result.command) |value| try alloc.dupe(u8, value) else null;
     errdefer if (command) |value| alloc.free(value);
-    const monitors = try clone_monitor_summaries(alloc, result.monitors);
-    errdefer deinit_monitor_summaries(alloc, monitors);
     return .{
         .session = session,
         .shell = shell,
         .cwd = cwd,
         .command = command,
-        .monitors = monitors,
-        .events = try clone_monitor_events(alloc, result.events),
-        .event_gap_through = result.event_gap_through,
-        .next_event_id = result.next_event_id,
     };
-}
-
-fn clone_monitor_events(
-    alloc: Allocator,
-    events: []const MonitorEvent,
-) Allocator.Error![]MonitorEvent {
-    const owned = try alloc.alloc(MonitorEvent, events.len);
-    var initialized: usize = 0;
-    errdefer {
-        for (owned[0..initialized]) |event| alloc.free(event.monitor_id);
-        alloc.free(owned);
-    }
-    for (events, 0..) |event, index| {
-        owned[index] = event;
-        owned[index].monitor_id = try alloc.dupe(u8, event.monitor_id);
-        initialized += 1;
-    }
-    return owned;
-}
-
-fn deinit_monitor_events(alloc: Allocator, events: []const MonitorEvent) void {
-    for (events) |event| alloc.free(event.monitor_id);
-    alloc.free(events);
-}
-
-fn clone_monitor_summaries(
-    alloc: Allocator,
-    monitors: []const MonitorSummary,
-) Allocator.Error![]MonitorSummary {
-    const owned = try alloc.alloc(MonitorSummary, monitors.len);
-    var initialized: usize = 0;
-    errdefer {
-        for (owned[0..initialized]) |monitor| alloc.free(monitor.monitor_id);
-        alloc.free(owned);
-    }
-    for (monitors, 0..) |monitor, index| {
-        owned[index] = .{
-            .monitor_id = try alloc.dupe(u8, monitor.monitor_id),
-            .state = monitor.state,
-        };
-        initialized += 1;
-    }
-    return owned;
-}
-
-fn deinit_monitor_summaries(
-    alloc: Allocator,
-    monitors: []const MonitorSummary,
-) void {
-    for (monitors) |monitor| alloc.free(monitor.monitor_id);
-    alloc.free(monitors);
 }
 
 fn clone_session_facts(
@@ -3034,17 +2240,11 @@ fn deinit_success_result(alloc: Allocator, result: *OwnedSuccessResult) void {
         },
         .write => |value| deinit_session_facts(alloc, value.session),
         .wait => |value| deinit_session_facts(alloc, value.session),
-        .monitor => |value| {
-            deinit_session_facts(alloc, value.session);
-            if (value.monitor_id) |monitor_id| alloc.free(monitor_id);
-        },
         .inspect => |value| {
             deinit_session_facts(alloc, value.session);
             alloc.free(value.shell);
             alloc.free(value.cwd);
             if (value.command) |command| alloc.free(command);
-            deinit_monitor_summaries(alloc, value.monitors);
-            deinit_monitor_events(alloc, value.events);
         },
         .list => |value| deinit_session_facts_slice(alloc, value.sessions),
         .resize => |value| deinit_session_facts(alloc, value.session),
@@ -3054,20 +2254,16 @@ fn deinit_success_result(alloc: Allocator, result: *OwnedSuccessResult) void {
     result.* = undefined;
 }
 
-fn test_monitor_definition() MonitorDefinition {
-    return .{
-        .condition = .{ .custom_probe = .{
-            .command = "curl -fsS http://127.0.0.1:3000",
-            .cwd = "/workspace",
-        } },
-        .check_schedule = .{ .interval_ms = 250 },
-        .notify_schedule = .{ .every_n_checks = 2 },
-        .lifetime = .until_session_end,
-    };
+test "only a retryable capacity failure is a busy refusal" {
+    try std.testing.expect((StructuredError{ .action = .signal, .code = .capacity_exceeded, .retryable = true }).isBusyRefusal());
+    // The host's own store or monitor limit.
+    try std.testing.expect(!(StructuredError{ .action = .wait, .code = .capacity_exceeded }).isBusyRefusal());
+    // A lost host session is retryable for a wait, but not busy.
+    try std.testing.expect(!(StructuredError{ .action = .wait, .code = .session_lost, .retryable = true }).isBusyRefusal());
+    try std.testing.expect(!(StructuredError{ .action = .close, .code = .session_not_found }).isBusyRefusal());
 }
 
 test "action requests own every accepted action input" {
-    const monitors = [_]MonitorDefinition{test_monitor_definition()};
     const requests = [_]ActionRequest{
         .{ .start = .{
             .cwd = "/workspace",
@@ -3080,7 +2276,6 @@ test "action requests own every accepted action input" {
             .return_when = .{ .match = "Build Summary" },
             .wait_ceiling_ms = 30_000,
             .dimensions = .{ .rows = 24, .columns = 80 },
-            .initial_monitors = &monitors,
         } },
         .{ .read = .{
             .session_id = "terminal-1",
@@ -3095,13 +2290,6 @@ test "action requests own every accepted action input" {
             .session_id = "terminal-1",
             .return_when = .{ .quiet = 100 },
             .safety_ceiling_ms = 1_000,
-        } },
-        .{ .monitor = .{
-            .session_id = "terminal-1",
-            .operation = .{ .update = .{
-                .monitor_id = "health",
-                .definition = test_monitor_definition(),
-            } },
         } },
         .{ .inspect = .{ .session_id = "terminal-1" } },
         .{ .list = .{
@@ -3156,101 +2344,6 @@ test "write requests own text keys controls and paste bytes" {
         defer owned.deinit(std.testing.allocator);
         try owned.value.validate();
     }
-}
-
-test "monitor vocabulary validates every accepted condition schedule lifetime and operation" {
-    const conditions = [_]MonitorCondition{
-        .process_exit,
-        .{ .exit_code = 0 },
-        .{ .signal = .terminate },
-        .{ .output_contains = "ready" },
-        .{ .output_matches = "ready.*" },
-        .{ .output_quiet_ms = 100 },
-        .{ .screen_matches = "Press Enter" },
-        .{ .tcp_ready = .{ .host = "127.0.0.1", .port = 3000 } },
-        .{ .http_ready = "https://example.test/health" },
-        .{ .path_exists = "/tmp/ready" },
-        .{ .path_changed = "/tmp/output.log" },
-        .{ .path_size = .{ .path = "/tmp/output.log", .minimum_bytes = 1 } },
-        .{ .custom_probe = .{
-            .command = "test -f /tmp/ready",
-            .cwd = "/workspace",
-        } },
-    };
-    for (conditions) |condition| {
-        const definition = MonitorDefinition{
-            .condition = condition,
-            .check_schedule = if (condition.requires_polling())
-                .{ .interval_ms = 100 }
-            else
-                null,
-            .notify_schedule = .on_match,
-            .lifetime = .until_match,
-        };
-        try definition.validate();
-    }
-
-    const notify_schedules = [_]NotifySchedule{
-        .on_match,
-        .on_state_change,
-        .on_exit,
-        .every_check,
-        .{ .every_n_checks = 2 },
-        .{ .interval = .{ .interval_ms = 100 } },
-    };
-    for (notify_schedules) |schedule| try schedule.validate();
-
-    const lifetimes = [_]MonitorLifetime{
-        .until_match,
-        .until_session_end,
-        .{ .duration_ms = 1_000 },
-    };
-    for (lifetimes) |lifetime| try lifetime.validate();
-
-    const operations = [_]MonitorOperation{
-        .{ .add = test_monitor_definition() },
-        .{ .update = .{
-            .monitor_id = "health",
-            .definition = test_monitor_definition(),
-        } },
-        .{ .pause = "health" },
-        .{ .@"resume" = "health" },
-        .{ .remove = "health" },
-    };
-    for (operations) |operation| {
-        var owned = try OwnedActionRequest.init(std.testing.allocator, .{
-            .monitor = .{
-                .session_id = "terminal-1",
-                .operation = operation,
-            },
-        });
-        defer owned.deinit(std.testing.allocator);
-        try owned.value.validate();
-    }
-
-    try std.testing.expectError(
-        error.InvalidSchedule,
-        (NotifySchedule{ .every_n_checks = 0 }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidSchedule,
-        (NotifySchedule{ .interval = .{ .interval_ms = 0 } }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidMonitorLifetime,
-        (MonitorLifetime{ .duration_ms = 0 }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidMonitorCondition,
-        (MonitorCondition{ .tcp_ready = .{
-            .host = "127.0.0.1",
-            .port = 0,
-        } }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidMonitorCondition,
-        (MonitorCondition{ .output_matches = "" }).validate(),
-    );
 }
 
 test "action request validation enforces binding and bounded input rules" {
@@ -3326,36 +2419,6 @@ test "action request validation enforces binding and bounded input rules" {
         } }).validate(),
     );
     try std.testing.expectError(
-        error.MissingCheckSchedule,
-        (ActionRequest{ .monitor = .{
-            .session_id = "terminal-1",
-            .operation = .{ .add = .{
-                .condition = .{ .http_ready = "https://example.test" },
-                .notify_schedule = .on_match,
-                .lifetime = .until_match,
-            } },
-        } }).validate(),
-    );
-    try std.testing.expectError(
-        error.UnexpectedCheckSchedule,
-        (ActionRequest{ .monitor = .{
-            .session_id = "terminal-1",
-            .operation = .{ .add = .{
-                .condition = .process_exit,
-                .check_schedule = .{ .interval_ms = 10 },
-                .notify_schedule = .on_exit,
-                .lifetime = .until_session_end,
-            } },
-        } }).validate(),
-    );
-    try std.testing.expectError(
-        error.InvalidMonitor,
-        (ActionRequest{ .monitor = .{
-            .session_id = "terminal-1",
-            .operation = .{ .pause = "" },
-        } }).validate(),
-    );
-    try std.testing.expectError(
         error.InvalidListFilter,
         (ActionRequest{ .list = .{
             .workspace_root = "bad\x00workspace",
@@ -3372,6 +2435,36 @@ test "action request validation enforces binding and bounded input rules" {
         error.InvalidSessionId,
         (ActionRequest{ .screen = .{ .session_id = "../terminal" } }).validate(),
     );
+}
+
+test "write payload presence follows the lease intent" {
+    const cases = [_]struct {
+        lease: WriteLeaseIntent,
+        payload_present: bool,
+        accepted: bool,
+    }{
+        .{ .lease = .acquire, .payload_present = false, .accepted = true },
+        .{ .lease = .acquire, .payload_present = true, .accepted = false },
+        .{ .lease = .use, .payload_present = false, .accepted = false },
+        .{ .lease = .use, .payload_present = true, .accepted = true },
+        .{ .lease = .release, .payload_present = false, .accepted = true },
+        .{ .lease = .release, .payload_present = true, .accepted = false },
+        .{ .lease = .revoke, .payload_present = false, .accepted = true },
+        .{ .lease = .revoke, .payload_present = true, .accepted = false },
+    };
+    for (cases) |case| {
+        try std.testing.expectEqual(case.accepted, write_payload_required(case.lease) == case.payload_present);
+        const request = ActionRequest{ .write = .{
+            .session_id = "terminal-1",
+            .lease = case.lease,
+            .payload = if (case.payload_present) .{ .text = "input" } else null,
+        } };
+        if (case.accepted) {
+            try request.validate();
+        } else {
+            try std.testing.expectError(error.InvalidWritePayload, request.validate());
+        }
+    }
 }
 
 test "start persistence binds authority to cwd backend and a nonzero proof" {
@@ -3423,7 +2516,6 @@ test "start persistence binds authority to cwd backend and a nonzero proof" {
 }
 
 fn check_owned_action_request_allocation_failures(alloc: Allocator) !void {
-    const monitors = [_]MonitorDefinition{test_monitor_definition()};
     var request = try OwnedActionRequest.init(alloc, .{ .start = .{
         .cwd = "/workspace",
         .command = "zig build",
@@ -3434,7 +2526,6 @@ fn check_owned_action_request_allocation_failures(alloc: Allocator) !void {
         .return_when = .{ .match = "Build Summary" },
         .wait_ceiling_ms = 30_000,
         .dimensions = .{ .rows = 24, .columns = 80 },
-        .initial_monitors = &monitors,
         .persistence = .{
             .grant = .{
                 .principal = .{
@@ -3458,7 +2549,7 @@ fn check_owned_action_request_allocation_failures(alloc: Allocator) !void {
 
 test "owned action request cleans every allocation failure" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         check_owned_action_request_allocation_failures,
         .{},
     );
@@ -3695,7 +2786,7 @@ fn check_owned_render_snapshot_allocation_failures(alloc: Allocator) !void {
 
 test "owned render snapshots clean every allocation failure" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         check_owned_render_snapshot_allocation_failures,
         .{},
     );
@@ -3780,16 +2871,12 @@ fn test_session_facts() SessionFacts {
             .end = .{ .segment = 1, .offset = 8 },
         },
         .screen_recovery = .{ .unavailable = .missing },
-        .active_monitor_count = 1,
         .next_actions = .full(),
     };
 }
 
 test "results own every action-specific success and structured failure" {
     const cells = test_render_cells();
-    const monitors = [_]MonitorSummary{
-        .{ .monitor_id = "health", .state = .active },
-    };
     const sessions = [_]SessionFacts{test_session_facts()};
     const successes = [_]ActionResult{
         .{ .start = .{
@@ -3820,16 +2907,11 @@ test "results own every action-specific success and structured failure" {
             .session = test_session_facts(),
             .outcome = .condition_met,
         } },
-        .{ .monitor = .{
-            .session = test_session_facts(),
-            .monitor_id = "health",
-        } },
         .{ .inspect = .{
             .session = test_session_facts(),
             .shell = "/bin/zsh",
             .cwd = "/workspace",
             .command = "zig build",
-            .monitors = &monitors,
         } },
         .{ .list = .{ .sessions = &sessions } },
         .{ .resize = .{
@@ -3960,17 +3042,6 @@ test "action-specific result validation rejects incoherent values" {
             },
         } }).validate(),
     );
-    try std.testing.expectError(
-        error.InvalidMonitor,
-        (ActionResult{ .inspect = .{
-            .session = test_session_facts(),
-            .shell = "/bin/zsh",
-            .cwd = "/workspace",
-            .monitors = &.{
-                .{ .monitor_id = "", .state = .active },
-            },
-        } }).validate(),
-    );
 }
 
 fn check_owned_result_allocation_failures(alloc: Allocator) !void {
@@ -3989,7 +3060,7 @@ fn check_owned_result_allocation_failures(alloc: Allocator) !void {
 
 test "owned results clean every allocation failure" {
     try std.testing.checkAllAllocationFailures(
-        std.testing.allocator,
+        testing_allocator.no_resize,
         check_owned_result_allocation_failures,
         .{},
     );
@@ -4007,7 +3078,7 @@ fn test_principal() Principal {
 }
 
 fn test_proof() HolderProof {
-    return .{ .bytes = [_]u8{1} ** 32 };
+    return .{ .bytes = @as([32]u8, @splat(1)) };
 }
 
 test "authority wire encoding excludes host-authenticated process ownership" {
@@ -4021,7 +3092,7 @@ test "authority wire encoding excludes host-authenticated process ownership" {
     var output: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer output.deinit();
     try std.json.Stringify.value(claim, .{}, &output.writer);
-    try std.testing.expect(std.mem.indexOf(
+    try std.testing.expect(std.mem.find(
         u8,
         output.written(),
         "process_owner",
@@ -4060,25 +3131,40 @@ test "authority generations increase monotonically and reject exhaustion" {
     );
 }
 
-test "direct human observation does not grant model control" {
-    const observer = AllowedControls.observer();
-    try std.testing.expect(observer.allows(.read));
-    try std.testing.expect(observer.allows(.screen));
-    try std.testing.expect(!observer.allows(.write));
-    try std.testing.expect(!observer.allows(.wait));
-    try std.testing.expect(!observer.allows(.resize));
-    try std.testing.expect(!observer.allows(.signal));
-    try std.testing.expect(!observer.allows(.close));
-}
-
 test "next actions are the pure lifecycle authority and lease intersection" {
+    const read_only: AllowedControls = .{
+        .read = true,
+        .screen = true,
+        .inspect = true,
+        .list = true,
+    };
     const observer = project_next_actions(
         .running,
-        .observer(),
+        read_only,
         .agent,
         .{},
     );
-    try std.testing.expectEqual(AllowedControls.observer(), observer);
+    try std.testing.expectEqual(read_only, observer);
+
+    const lifecycle_cases = [_]struct {
+        lifecycle: Lifecycle,
+        signal: bool,
+    }{
+        .{ .lifecycle = .starting, .signal = true },
+        .{ .lifecycle = .running, .signal = true },
+        .{ .lifecycle = .exited, .signal = false },
+        .{ .lifecycle = .lost, .signal = false },
+        .{ .lifecycle = .closed, .signal = false },
+    };
+    for (lifecycle_cases) |case| {
+        const projected = project_next_actions(
+            case.lifecycle,
+            .full(),
+            .agent,
+            .{},
+        );
+        try std.testing.expectEqual(case.signal, projected.signal);
+    }
 
     const leased = project_next_actions(
         .running,
@@ -4096,311 +3182,4 @@ test "next actions are the pure lifecycle authority and lease intersection" {
         .{},
     );
     try std.testing.expectEqual(lifecycle_controls(.closed), closed);
-}
-
-test "protocol negotiates current and previous revisions without destructive fallback" {
-    const capabilities =
-        protocol_capability_authority_generations |
-        protocol_capability_screen_checkpoints;
-    const current = ProtocolHello{
-        .range = local_protocol_range,
-        .capabilities = capabilities,
-        .required_capabilities = protocol_capability_authority_generations,
-    };
-    const previous = ProtocolHello{
-        .range = .{
-            .minimum = previous_protocol_revision,
-            .current = previous_protocol_revision,
-        },
-        .capabilities = protocol_capability_authority_generations,
-    };
-
-    const same = try negotiate_protocol(current, current);
-    try std.testing.expectEqual(
-        current_protocol_revision,
-        same.compatible.revision,
-    );
-    const skewed = try negotiate_protocol(current, previous);
-    try std.testing.expectEqual(
-        previous_protocol_revision,
-        skewed.compatible.revision,
-    );
-    try std.testing.expectEqual(
-        protocol_capability_authority_generations,
-        skewed.compatible.capabilities,
-    );
-
-    const future = ProtocolHello{
-        .range = .{
-            .minimum = current_protocol_revision + 1,
-            .current = current_protocol_revision + 2,
-        },
-        .capabilities = known_protocol_capabilities,
-    };
-    const incompatible = try negotiate_protocol(current, future);
-    try std.testing.expectEqual(
-        IncompatibilityReason.revision_mismatch,
-        incompatible.incompatible.reason,
-    );
-
-    const missing_capability = ProtocolHello{
-        .range = local_protocol_range,
-        .capabilities = protocol_capability_authority_generations,
-        .required_capabilities = protocol_capability_authority_generations,
-    };
-    const no_capabilities = ProtocolHello{
-        .range = local_protocol_range,
-        .capabilities = 0,
-    };
-    const missing = try negotiate_protocol(missing_capability, no_capabilities);
-    try std.testing.expectEqual(
-        IncompatibilityReason.required_capability_missing,
-        missing.incompatible.reason,
-    );
-    try std.testing.expectError(
-        error.UnknownRequiredCapability,
-        (ProtocolHello{
-            .range = local_protocol_range,
-            .capabilities = std.math.maxInt(u64),
-            .required_capabilities = 1 << 63,
-        }).validate(),
-    );
-}
-
-test "protocol accepts complete process tree signal capability" {
-    const complete_process_tree_signals: u64 = 1 << 4;
-    try (ProtocolHello{
-        .range = local_protocol_range,
-        .capabilities = complete_process_tree_signals,
-        .required_capabilities = complete_process_tree_signals,
-    }).validate();
-}
-
-test "durable actions derive policy specific protocol capabilities" {
-    const authority = protocol_capability_authority_generations;
-    const complete_signals = protocol_capability_complete_process_tree_signals;
-    const tmux_recovery = protocol_capability_tmux_recovery;
-    const cases = [_]struct {
-        request: ActionRequest,
-        expected: u64,
-    }{
-        .{
-            .request = .{ .start = .{ .cwd = "/" } },
-            .expected = authority | complete_signals,
-        },
-        .{
-            .request = .{ .start = .{ .cwd = "/", .backend = .tmux } },
-            .expected = authority | complete_signals | tmux_recovery,
-        },
-        .{
-            .request = .{ .read = .{
-                .session_id = "terminal-a",
-                .cursor = .{ .segment = 1, .offset = 0 },
-            } },
-            .expected = authority,
-        },
-        .{
-            .request = .{ .screen = .{ .session_id = "terminal-a" } },
-            .expected = authority,
-        },
-        .{
-            .request = .{ .write = .{
-                .session_id = "terminal-a",
-                .lease = .acquire,
-            } },
-            .expected = authority,
-        },
-        .{
-            .request = .{ .wait = .{
-                .session_id = "terminal-a",
-                .return_when = .exit,
-                .safety_ceiling_ms = 1,
-            } },
-            .expected = authority,
-        },
-        .{
-            .request = .{ .monitor = .{
-                .session_id = "terminal-a",
-                .operation = .{ .pause = "monitor-a" },
-            } },
-            .expected = authority,
-        },
-        .{
-            .request = .{ .inspect = .{ .session_id = "terminal-a" } },
-            .expected = authority,
-        },
-        .{
-            .request = .{ .list = .{} },
-            .expected = authority,
-        },
-        .{
-            .request = .{ .resize = .{
-                .session_id = "terminal-a",
-                .dimensions = .{ .rows = 24, .columns = 80 },
-            } },
-            .expected = authority,
-        },
-        .{
-            .request = .{ .signal = .{
-                .session_id = "terminal-a",
-                .signal = .interrupt,
-            } },
-            .expected = authority | complete_signals,
-        },
-        .{
-            .request = .{ .close = .{
-                .session_id = "terminal-a",
-                .policy = .graceful,
-            } },
-            .expected = authority,
-        },
-        .{
-            .request = .{ .close = .{
-                .session_id = "terminal-a",
-                .policy = .force,
-            } },
-            .expected = authority | complete_signals,
-        },
-    };
-
-    for (cases) |case| {
-        try case.request.validate();
-        try std.testing.expectEqual(
-            case.expected,
-            required_capabilities(case.request),
-        );
-    }
-}
-
-test "hello envelopes bridge older incompatible ranges without admitting old actions" {
-    try (MessageEnvelope{
-        .revision = oldest_hello_revision,
-        .kind = .hello,
-        .payload_len = 0,
-    }).validate(0);
-    try std.testing.expectError(
-        error.UnsupportedProtocolRevision,
-        (MessageEnvelope{
-            .revision = compatibility_hello_revision,
-            .kind = .{ .request = .screen },
-            .correlation_id = .{ .value = 1 },
-            .payload_len = 0,
-        }).validate(0),
-    );
-}
-
-test "host message correlation isolates request response and cancel semantics" {
-    const correlation_id = try CorrelationId.init(7);
-    const request = HostMessage{
-        .envelope = .{
-            .revision = current_protocol_revision,
-            .kind = .{ .request = .screen },
-            .correlation_id = correlation_id,
-            .payload_len = 0,
-        },
-        .payload = .{ .request = .{
-            .screen = .{ .session_id = "terminal-1" },
-        } },
-    };
-    try request.validate(0);
-
-    const response = HostMessage{
-        .envelope = .{
-            .revision = current_protocol_revision,
-            .kind = .{ .response = .screen },
-            .correlation_id = correlation_id,
-            .payload_len = 0,
-        },
-        .payload = .{ .response = .{ .failure = .{
-            .action = .screen,
-            .code = .screen_unavailable,
-            .session_id = "terminal-1",
-        } } },
-    };
-    try response.validate(0);
-
-    try (HostMessage{
-        .envelope = .{
-            .revision = current_protocol_revision,
-            .kind = .hello,
-            .payload_len = 0,
-        },
-        .payload = .{ .hello = .{
-            .range = local_protocol_range,
-            .capabilities = known_protocol_capabilities,
-        } },
-    }).validate(0);
-    try (HostMessage{
-        .envelope = .{
-            .revision = current_protocol_revision,
-            .kind = .cancel,
-            .correlation_id = correlation_id,
-            .payload_len = 0,
-        },
-        .payload = .cancel,
-    }).validate(0);
-
-    try std.testing.expectError(
-        error.MissingCorrelationId,
-        (MessageEnvelope{
-            .revision = current_protocol_revision,
-            .kind = .{ .request = .read },
-            .payload_len = 0,
-        }).validate(0),
-    );
-    try std.testing.expectError(
-        error.InvalidCorrelationId,
-        (MessageEnvelope{
-            .revision = current_protocol_revision,
-            .kind = .cancel,
-            .correlation_id = .{ .value = 0 },
-            .payload_len = 0,
-        }).validate(0),
-    );
-    try std.testing.expectError(
-        error.UnexpectedCorrelationId,
-        (MessageEnvelope{
-            .revision = current_protocol_revision,
-            .kind = .hello,
-            .correlation_id = correlation_id,
-            .payload_len = 0,
-        }).validate(0),
-    );
-}
-
-test "typed host messages reject action and payload mismatches" {
-    const cells = test_render_cells();
-    try std.testing.expectError(
-        error.MessageKindMismatch,
-        (HostMessage{
-            .envelope = .{
-                .revision = current_protocol_revision,
-                .kind = .{ .response = .write },
-                .correlation_id = .{ .value = 1 },
-                .payload_len = 0,
-            },
-            .payload = .{ .response = .{ .success = .{ .screen = .{
-                .session = test_session_facts(),
-                .snapshot = .{
-                    .dimensions = .{ .rows = 2, .columns = 2 },
-                    .cursor = .{ .row = 1, .column = 1 },
-                    .cells = &cells,
-                },
-            } } } },
-        }).validate(0),
-    );
-    try std.testing.expectError(
-        error.MessageKindMismatch,
-        (HostMessage{
-            .envelope = .{
-                .revision = current_protocol_revision,
-                .kind = .{ .request = .read },
-                .correlation_id = .{ .value = 1 },
-                .payload_len = 0,
-            },
-            .payload = .{ .request = .{
-                .screen = .{ .session_id = "terminal-1" },
-            } },
-        }).validate(0),
-    );
 }

@@ -56,7 +56,7 @@ async function launch(
   const tracePath = join(workDir, "trace.log");
 
   const s = await TmuxSession.create({
-    cmd: `env -u AI_GATEWAY_API_KEY -u VERCEL_OIDC_TOKEN FX_DISABLE_KEYCHAIN=1 FX_SKIP_ONBOARDING=1 ${FX_BIN}`,
+    cmd: `env -u AI_GATEWAY_API_KEY -u VERCEL_OIDC_TOKEN FX_DISABLE_KEYCHAIN=1 FX_TEST_SKIP_ONBOARDING=1 ${FX_BIN}`,
     cwd: workDir,
     width,
     height,
@@ -99,7 +99,7 @@ describe.skipIf(SKIP)("tui: render stress", () => {
 
         const firstPrompt = `visible_user_prompt_${run}`;
         await session.sendText(firstPrompt);
-        await session.waitForText("Fx needs access to Vercel AI Gateway", 5_000);
+        await session.waitForText("fx needs access to Vercel AI Gateway", 5_000);
 
         const tailToken = `tail_${run}_visibl`;
         await session.sendKeys(`-l '${longInput(run)}'`);
@@ -114,21 +114,22 @@ describe.skipIf(SKIP)("tui: render stress", () => {
 
         await session.sendKeys("C-u");
         await session.sendText("/help");
-        await session.waitForText("Commands 37", 5_000);
+        await session.waitForText("Commands 40", 5_000);
         await session.sendKeys("Escape");
-        await session.waitForPane((pane) => !pane.includes("Enter Open"), 5_000);
-        await session.sendText("/status");
-        await session.waitForText("permission_mode", 5_000);
+        await session.waitForPane((pane) => !pane.includes("enter open"), 5_000);
+        await session.sendText("/allowlist");
+        await session.waitForText("* allowlist: effective", 5_000);
         const unknownCommand = `/unknown-render-stress-${run} local transcript notice`;
         await session.sendLiteralText(unknownCommand);
-        await session.waitForText("no matching slash commands", 5_000);
-        await session.sendKeys("Escape");
         await session.waitForPane(
-          (pane) =>
-            composerContains(pane, unknownCommand) &&
-            !pane.includes("no matching slash commands"),
+          (pane) => composerContains(pane, unknownCommand),
           5_000,
         );
+        await Bun.sleep(100);
+        const unmatchedPane = await session.capturePane();
+        if (unmatchedPane.includes("no matching slash commands")) {
+          failures.push(`run ${run}: unmatched slash input kept an empty picker row`);
+        }
         await session.sendKeys("C-u");
         await session.waitForPane(hasEmptyComposer, 5_000);
 

@@ -129,19 +129,7 @@ HOME="$GENERAL_FIXTURE_HOME" hyperfine \
 
 echo ""
 
-# Benchmark 3: fx doctor --json (system checks)
-echo "--- fx doctor --json ---"
-HOME="$GENERAL_FIXTURE_HOME" hyperfine \
-  "${SHELL_OPTS[@]}" \
-  --runs "$RUNS" \
-  --warmup "$WARMUP" \
-  --export-json "${RESULTS_DIR}/doctor.json" \
-  --command-name "fx doctor --json" \
-  "$FX_BIN doctor --json"
-
-echo ""
-
-# Benchmark 4: fx sessions --json (file I/O path)
+# Benchmark 3: fx sessions --json (file I/O path)
 echo "--- fx sessions --json ---"
 HOME="$SESSION_FIXTURE_HOME" hyperfine \
   "${SHELL_OPTS[@]}" \
@@ -150,21 +138,6 @@ HOME="$SESSION_FIXTURE_HOME" hyperfine \
   --export-json "${RESULTS_DIR}/sessions.json" \
   --command-name "fx sessions --json" \
   "$FX_BIN sessions --json"
-
-echo ""
-
-# Benchmark 5: fx background --json (file I/O path)
-echo "--- fx background --json ---"
-(
-  cd "$SESSION_FIXTURE_WORKSPACE"
-  HOME="$SESSION_FIXTURE_HOME" hyperfine \
-    "${SHELL_OPTS[@]}" \
-    --runs "$RUNS" \
-    --warmup "$WARMUP" \
-    --export-json "${RESULTS_DIR}/background.json" \
-    --command-name "fx background --json" \
-    "$FX_BIN background --json"
-)
 
 echo ""
 

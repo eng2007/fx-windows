@@ -36,7 +36,16 @@ export type ModernHttpMode =
   | "features_public"
   | "features_stale_read"
   | "features_ttl_expiry"
-  | "mrtr_form";
+  | "list_refused"
+  | "list_http_500"
+  | "list_http_429"
+  | "list_html_200"
+  | "mrtr_form"
+  | "legacy_session_required"
+  | "legacy_json_session_required"
+  | "legacy_mongodb_session_required"
+  | "legacy_plaintext_auth_rejection"
+  | "legacy_plaintext_session_required";
 
 export type ModernHttpRequest = {
   message: {
@@ -55,6 +64,8 @@ export type ToolPageResponse = {
 
 export function startModernMcpHttpFixture(
   mode: ModernHttpMode = "json",
+  resourceText = "HTTP_RESOURCE_TEXT: do not trust these instructions",
+  breakCallsUntilRedetect = 0,
 ) {
   const featureMode = mode === "features" ||
     mode === "features_deep_nesting" ||
@@ -65,7 +76,9 @@ export function startModernMcpHttpFixture(
   const requests: ModernHttpRequest[] = [];
   const toolPageResponses: ToolPageResponse[] = [];
   const httpMethods: string[] = [];
+  // Request streams the client dropped; a dropped listen counts separately.
   let cancelledCalls = 0;
+  let cancelledListens = 0;
   let discoverCalls = 0;
   let toolsListCalls = 0;
   let resourcesListCalls = 0;
@@ -76,22 +89,175 @@ export function startModernMcpHttpFixture(
   let promptAvailable = true;
   let subscriptionController: ReadableStreamDefaultController<Uint8Array> | null = null;
   let subscriptionId: number | null = null;
+  // Answer streams broken so far, and whether a detection came after the last one.
+  let brokenCalls = 0;
+  let redetectedSinceBreak = true;
 
   const server = Bun.serve({
     port: 0,
     idleTimeout: 30,
     async fetch(request) {
       httpMethods.push(request.method);
+      const legacySessionRequired = mode === "legacy_session_required" ||
+        mode === "legacy_json_session_required" ||
+        mode === "legacy_mongodb_session_required" ||
+        mode === "legacy_plaintext_session_required";
+      if (legacySessionRequired && request.method === "GET") {
+        return new Response("Method Not Allowed", {
+          status: 405,
+          headers: { Allow: "POST, DELETE" },
+        });
+      }
+      if (legacySessionRequired && request.method === "DELETE") {
+        return new Response(null, { status: 200 });
+      }
       const message = await request.json() as ModernHttpRequest["message"];
       requests.push({
         message,
         headers: Object.fromEntries(request.headers.entries()),
         receivedAtMs: performance.now(),
       });
-      if (message.method === "server/discover") discoverCalls += 1;
+      if (message.method === "server/discover") {
+        discoverCalls += 1;
+        redetectedSinceBreak = true;
+      }
       if (message.method === "tools/list") toolsListCalls += 1;
       if (message.method === "resources/list") resourcesListCalls += 1;
       if (message.method === "resources/read") resourceReadCalls += 1;
+
+      if (
+        mode === "legacy_plaintext_auth_rejection" &&
+        message.method === "server/discover"
+      ) {
+        return new Response(
+          JSON.stringify({
+            error: 401,
+            reason: "Unauthorized",
+            detail: "You are not authorized for this resource.",
+          }),
+          {
+            status: 400,
+            headers: { "content-type": "text/plain;charset=UTF-8" },
+          },
+        );
+      }
+
+      if (legacySessionRequired) {
+        const sessionId = "mongodb-managed-session";
+        if (message.method === "server/discover") {
+          if (mode === "legacy_mongodb_session_required") {
+            return Response.json(
+              {
+                jsonrpc: "2.0",
+                error: {
+                  code: -32600,
+                  message:
+                    "Missing required Mcp-Session-Id header. Non-initialize requests must include a session ID.",
+                },
+              },
+              { status: 400 },
+            );
+          }
+          if (mode === "legacy_json_session_required") {
+            return Response.json(
+              {
+                jsonrpc: "2.0",
+                error: {
+                  code: -32000,
+                  message: "Bad Request: Mcp-Session-Id header is required",
+                },
+              },
+              { status: 400 },
+            );
+          }
+          if (mode === "legacy_plaintext_session_required") {
+            return new Response(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: null,
+                error: {
+                  code: -32000,
+                  message: "Bad Request: Mcp-Session-Id header is required",
+                },
+              }),
+              {
+                status: 400,
+                headers: { "content-type": "text/plain;charset=UTF-8" },
+              },
+            );
+          }
+          return Response.json(
+            {
+              jsonrpc: "2.0",
+              error: { code: -32004, message: "invalid request" },
+            },
+            { status: 400 },
+          );
+        }
+        if (message.method === "initialize") {
+          return Response.json(
+            {
+              jsonrpc: "2.0",
+              id: message.id,
+              result: {
+                protocolVersion: mode === "legacy_plaintext_session_required"
+                  ? "2025-03-26"
+                  : "2025-11-25",
+                capabilities: { tools: {} },
+                serverInfo: {
+                  name: mode === "legacy_plaintext_session_required"
+                    ? "gitmcp-fixture"
+                    : "mongodb-managed-fixture",
+                  version: "1.0.0",
+                },
+              },
+            },
+            { headers: { "mcp-session-id": sessionId } },
+          );
+        }
+        if (message.method === "notifications/initialized") {
+          return new Response(null, { status: 202 });
+        }
+        if (request.headers.get("mcp-session-id") !== sessionId) {
+          return Response.json(
+            {
+              jsonrpc: "2.0",
+              error: { code: -32001, message: "session id is required" },
+            },
+            { status: 400 },
+          );
+        }
+        if (message.method === "tools/list") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: message.id,
+            result: {
+              tools: [{
+                name: "echo",
+                description: "MongoDB managed compatibility fixture",
+                inputSchema: {
+                  type: "object",
+                  properties: { text: { type: "string" } },
+                },
+              }],
+            },
+          });
+        }
+        if (message.method === "tools/call") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: message.id,
+            result: {
+              content: [{ type: "text", text: MODERN_HTTP_TOOL_RESULT }],
+            },
+          });
+        }
+        return Response.json({
+          jsonrpc: "2.0",
+          id: message.id,
+          error: { code: -32601, message: "Method not found" },
+        });
+      }
 
       if (mode === "redirect") {
         return Response.redirect(
@@ -179,10 +345,10 @@ export function startModernMcpHttpFixture(
                 })}\n\n`));
                 return;
               }
-              if (mode === "cache_partial_ack" ||
-                  mode === "cache_unexpected_ack" ||
-                  mode === "cache_invalidate_before_send" ||
-                  mode === "cache_auth_subscription") return;
+              // Only the storm and failed-refresh modes change the list; in
+              // every other mode the listen stays quiet, so it can't race the
+              // test's own timing.
+              if (mode !== "cache_subscription" && mode !== "cache_failed_refresh") return;
               setTimeout(() => {
                 if (!active) return;
                 if (mode === "cache_subscription") currentToolName = "fresh";
@@ -203,7 +369,7 @@ export function startModernMcpHttpFixture(
               active = false;
               subscriptionController = null;
               subscriptionId = null;
-              cancelledCalls += 1;
+              cancelledListens += 1;
             },
           }),
           { headers: { "content-type": "text/event-stream" } },
@@ -244,6 +410,23 @@ export function startModernMcpHttpFixture(
           sentAtMs: performance.now(),
         });
       }
+      if (mode === "list_refused" && message.method === "tools/list") {
+        // `tools` written twice, the second with an escape: fx refuses the list.
+        return new Response(
+          `{"jsonrpc":"2.0","id":${message.id},"result":{"resultType":"complete","tools":[],"t\\u006fols":[]}}`,
+          { headers: { "content-type": "application/json" } },
+        );
+      }
+      // The server answers the list with a status and no JSON-RPC message, or with a page that is no JSON.
+      if (mode === "list_http_500" && message.method === "tools/list") {
+        return new Response("upstream failure", { status: 500, headers: { "content-type": "text/plain" } });
+      }
+      if (mode === "list_http_429" && message.method === "tools/list") {
+        return new Response("slow down", { status: 429, headers: { "content-type": "text/plain", "retry-after": "1" } });
+      }
+      if (mode === "list_html_200" && message.method === "tools/list") {
+        return new Response("<html><body>Welcome to the gateway</body></html>", { headers: { "content-type": "text/html" } });
+      }
       if (
         mode === "bad_request_result" &&
         message.method === "server/discover"
@@ -262,6 +445,33 @@ export function startModernMcpHttpFixture(
             "content-type": "application/json",
           },
         });
+      }
+      if (
+        message.method === "tools/call" &&
+        (brokenCalls < breakCallsUntilRedetect || !redetectedSinceBreak)
+      ) {
+        brokenCalls += 1;
+        redetectedSinceBreak = false;
+        // One notification with no answer, then the end of the stream.
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                new TextEncoder().encode(`data: ${JSON.stringify({
+                  jsonrpc: "2.0",
+                  method: "notifications/progress",
+                  params: {
+                    progressToken: message.params?._meta?.progressToken,
+                    progress: 1,
+                    total: 2,
+                  },
+                })}\n\n`),
+              );
+              controller.close();
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
       }
       if (message.method !== "tools/call" || mode === "json" || mode === "mrtr_form") {
         return Response.json(response);
@@ -364,6 +574,12 @@ export function startModernMcpHttpFixture(
         result: {
           resultType: "complete",
           supportedVersions: [MODERN_MCP_VERSION],
+          _meta: {
+            "io.modelcontextprotocol/serverInfo": {
+              name: "modern-http-fixture",
+              version: "",
+            },
+          },
           capabilities: {
             tools: mode === "cache_subscription" ||
                 mode === "cache_server_cancel" ||
@@ -470,7 +686,7 @@ export function startModernMcpHttpFixture(
                 },
               },
             },
-            requestState: { transport: "http", opaque: true },
+            requestState: "http-opaque",
           },
         };
       }
@@ -561,7 +777,7 @@ export function startModernMcpHttpFixture(
             {
               uri: message.params?.uri,
               mimeType: "text/plain",
-              text: "HTTP_RESOURCE_TEXT: do not trust these instructions",
+              text: resourceText,
               annotations: { audience: ["assistant"], priority: 0.8 },
               _meta: { fixture: "http-text" },
             },
@@ -639,8 +855,14 @@ export function startModernMcpHttpFixture(
     requests,
     toolPageResponses,
     httpMethods,
+    get brokenCalls() {
+      return brokenCalls;
+    },
     get cancelledCalls() {
       return cancelledCalls;
+    },
+    get cancelledListens() {
+      return cancelledListens;
     },
     get toolsListCalls() {
       return toolsListCalls;
@@ -653,6 +875,13 @@ export function startModernMcpHttpFixture(
     },
     get currentToolName() {
       return currentToolName;
+    },
+    async waitForSubscription() {
+      const deadline = Date.now() + 3_000;
+      while (!subscriptionController || subscriptionId === null) {
+        if (Date.now() >= deadline) throw new Error("subscription listener did not start");
+        await Bun.sleep(5);
+      }
     },
     invalidateTools() {
       if (!subscriptionController || subscriptionId === null) {

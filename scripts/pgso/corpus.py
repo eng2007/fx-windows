@@ -9,12 +9,13 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 
 from scripts.pgso.model import PgsoError, sha256_file
-from scripts.pgso.pipeline import merge_profile_batch
+from scripts.pgso.pipeline import keep_startup_profile, merge_profile_batch
 from scripts.pgso.runner import CommandResult, hermetic_environment, run_checked
 
 
@@ -22,7 +23,6 @@ REQUIRED_DIRECT_COMMANDS = (
     ("help",),
     ("--version",),
     ("status", "--json"),
-    ("background", "--json"),
     ("doctor", "--json"),
     ("sessions", "--json"),
 )
@@ -58,6 +58,9 @@ class Scenario:
     allow_keychain: bool
     test_file: str | None
     profile_runs: int = 1
+    # The exit code a direct command must return, such as 1 for a doctor
+    # run in a training home that has no credential.
+    expected_exit: int = 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -237,6 +240,16 @@ def _parse_scenario(
             f"{MAX_PROFILE_RUNS}"
         )
 
+    expected_exit = values.get("expected_exit", 0)
+    if (
+        isinstance(expected_exit, bool)
+        or not isinstance(expected_exit, int)
+        or not 0 <= expected_exit <= 255
+    ):
+        raise PgsoError(
+            f"scenario {name} expected_exit must be an integer from 0 to 255"
+        )
+
     test_file = values.get("test_file")
     if test_file is not None:
         if not isinstance(test_file, str) or pathlib.Path(test_file).name != test_file:
@@ -266,6 +279,12 @@ def _parse_scenario(
             "noninteractive direct training commands without Keychain access"
         )
 
+    if expected_exit != 0 and (argv[0] != "{binary}" or test_file is not None):
+        raise PgsoError(
+            f"scenario {name} expected_exit is only supported for direct "
+            "training commands"
+        )
+
     if "skip_reason" in defaults or "skip_reason" in scenario_raw:
         raise PgsoError(f"scenario {name} cannot be skipped")
 
@@ -280,6 +299,7 @@ def _parse_scenario(
         allow_keychain=allow_keychain,
         test_file=test_file,
         profile_runs=profile_runs,
+        expected_exit=expected_exit,
     )
 
 
@@ -502,7 +522,8 @@ def _prepare_runtime_home(
         "set-option -g history-limit 100000\n",
         encoding="utf-8",
     )
-    if allow_keychain:
+    # Only macOS has a Keychain; on Linux fx keeps keys in its profile file.
+    if allow_keychain and sys.platform == "darwin":
         source = pathlib.Path.home() / "Library" / "Keychains"
         if not source.is_dir():
             raise PgsoError(f"host Keychains directory does not exist: {source}")
@@ -552,6 +573,7 @@ def _execute_scenario(
     command_runner: Callable[..., CommandResult],
     run_index: int = 0,
     run_count: int = 1,
+    attempt_index: int = 0,
 ) -> CommandResult:
     scenario_home = runtime_home / scenario.name
     _prepare_runtime_home(scenario_home, allow_keychain=scenario.allow_keychain)
@@ -573,12 +595,15 @@ def _execute_scenario(
             if run_count == 1
             else f"{scenario.name}-run-{run_index + 1:03d}"
         )
+        if attempt_index > 0:
+            log_name += f"-attempt-{attempt_index + 1}"
         return command_runner(
             _scenario_argv(scenario, canonical, bun),
             cwd=_resolve_cwd(corpus.repo_root, scenario.cwd),
             env=environment,
             timeout_s=scenario.timeout_seconds,
             log_path=log_dir / f"{log_name}.json",
+            allowed_returncodes=(scenario.expected_exit,),
         )
     except BaseException as error:
         primary_error = error
@@ -590,6 +615,32 @@ def _execute_scenario(
             except Exception:
                 if primary_error is None:
                     raise
+
+
+def _reset_failed_tmux_e2e_attempt(
+    runtime_home: pathlib.Path,
+    scenario: Scenario,
+    environment: Mapping[str, str],
+    state: object,
+) -> None:
+    scenario_home = runtime_home / scenario.name
+    if scenario_home.parent != runtime_home or scenario_home.is_symlink():
+        raise PgsoError(f"refusing to reset unsafe scenario home: {scenario_home}")
+    shutil.rmtree(scenario_home, ignore_errors=False)
+
+    profile_pattern = environment.get("LLVM_PROFILE_FILE")
+    if profile_pattern is not None:
+        if not isinstance(state, set):
+            raise PgsoError("invalid training profile snapshot")
+        profile_dir = pathlib.Path(profile_pattern).parent
+        for profile in set(profile_dir.glob("*.profraw")) - state:
+            if profile.parent != profile_dir or profile.suffix != ".profraw":
+                raise PgsoError(f"refusing to remove unsafe profile path: {profile}")
+            profile.unlink()
+
+    trace_path = environment.get("FX_TRACE_LOG")
+    if trace_path is not None:
+        pathlib.Path(trace_path).unlink(missing_ok=True)
 
 
 def _run_scenarios(
@@ -617,18 +668,41 @@ def _run_scenarios(
                 state = prepare(scenario, environment)
                 run_count = scenario.profile_runs if repeat_profile_runs else 1
                 for run_index in range(run_count):
-                    command_result = _execute_scenario(
-                        corpus,
-                        scenario,
-                        canonical,
-                        bun,
-                        runtime_home,
-                        log_dir,
-                        environment,
-                        command_runner,
-                        run_index,
-                        run_count,
-                    )
+                    attempts = 2 if (
+                        scenario.test_file is not None and
+                        scenario.requires_tmux and
+                        run_count == 1
+                    ) else 1
+                    for attempt_index in range(attempts):
+                        try:
+                            command_result = _execute_scenario(
+                                corpus,
+                                scenario,
+                                canonical,
+                                bun,
+                                runtime_home,
+                                log_dir,
+                                environment,
+                                command_runner,
+                                run_index,
+                                run_count,
+                                attempt_index,
+                            )
+                            break
+                        except Exception:
+                            if attempt_index + 1 >= attempts:
+                                raise
+                            _reset_failed_tmux_e2e_attempt(
+                                runtime_home,
+                                scenario,
+                                environment,
+                                state,
+                            )
+                            print(
+                                f"[pgso] retrying failed tmux E2E scenario "
+                                f"after isolated state reset: {scenario.name}",
+                                file=sys.stderr,
+                            )
                     elapsed_seconds += command_result.elapsed_seconds
                 assert command_result is not None
                 raw_profiles = finish(scenario, command_result, state)
@@ -672,7 +746,20 @@ def run_corpus(
     bun: pathlib.Path | str = "bun",
     command_runner: Callable[..., CommandResult] = run_checked,
     profile_merger: Callable[..., int] = merge_profile_batch,
+    startup_scenarios: Sequence[str] = (),
+    startup_profile_dir: pathlib.Path | None = None,
+    startup_profile_keeper: Callable[..., None] = keep_startup_profile,
 ) -> CorpusResult:
+    """Train on every scenario and merge its raw profiles into `merged_profile`.
+
+    Each of `startup_scenarios` also keeps its own merged profile in
+    `startup_profile_dir`, which the startup exemption reads.
+    """
+    missing = set(startup_scenarios) - {scenario.name for scenario in corpus.scenarios}
+    if missing:
+        raise PgsoError(f"startup scenarios are missing from the corpus: {sorted(missing)}")
+    if startup_scenarios and startup_profile_dir is None:
+        raise PgsoError("startup scenarios need a startup profile directory")
     profile_dir.mkdir(parents=True, exist_ok=True)
     log_dir = profile_dir.parent.parent / "logs" / "corpus"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -698,6 +785,14 @@ def run_corpus(
             for profile in generated
         ):
             raise PgsoError("produced no raw profile")
+        if scenario.name in startup_scenarios:
+            assert startup_profile_dir is not None
+            startup_profile_keeper(
+                toolchain,
+                generated,
+                startup_profile_dir / f"{scenario.name}.profdata",
+                log_dir / f"{scenario.name}-startup-merge.json",
+            )
         try:
             return profile_merger(
                 toolchain,

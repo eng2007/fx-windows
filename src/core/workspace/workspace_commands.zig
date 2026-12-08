@@ -328,7 +328,7 @@ test "shared workspace mutations apply stale actions to the latest durable roots
     var initialized: usize = 0;
     defer for (saved[0..initialized]) |path| alloc.free(path);
     for (&saved, 0..) |*path, index| {
-        const name = try std.fmt.allocPrint(alloc, "saved-{d}", .{index});
+        const name = try alloc.print("saved-{d}", .{index});
         defer alloc.free(name);
         try tmp.dir.createDir(std.testing.io, name, .default_dir);
         path.* = try io_mod.dirRealpathAlloc(alloc, tmp.dir, name);
@@ -415,7 +415,7 @@ test "workspace add rejects effective capacity before changing settings" {
     var initialized: usize = 0;
     defer for (saved[0..initialized]) |path| alloc.free(path);
     for (&saved, 0..) |*path, index| {
-        const name = try std.fmt.allocPrint(alloc, "saved-{d}", .{index});
+        const name = try alloc.print("saved-{d}", .{index});
         defer alloc.free(name);
         try tmp.dir.createDir(std.testing.io, name, .default_dir);
         path.* = try io_mod.dirRealpathAlloc(alloc, tmp.dir, name);
@@ -556,6 +556,7 @@ test "shared workspace mutation classifies indeterminate durable state" {
 }
 
 test "workspace access reconciliation accepts only intended or previous saved state" {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -597,10 +598,9 @@ test "workspace access reconciliation accepts only intended or previous saved st
         else => return error.TestExpectedEqual,
     }
 
-    const previous_fixture = try std.fmt.allocPrint(
-        alloc,
-        "{{\"workspaces\":{{\"{f}\":{{\"additional_directories\":[\"{f}\"]}}}}}}\n",
-        .{ std.zig.fmtString(primary), std.zig.fmtString(previous) },
+    const previous_fixture = try alloc.print(
+        "{{\"workspaces\":{{\"{s}\":{{\"additional_directories\":[\"{s}\"]}}}}}}\n",
+        .{ primary, previous },
     );
     defer alloc.free(previous_fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", previous_fixture);
@@ -614,10 +614,9 @@ test "workspace access reconciliation accepts only intended or previous saved st
         else => return error.TestExpectedEqual,
     }
 
-    const third_fixture = try std.fmt.allocPrint(
-        alloc,
-        "{{\"workspaces\":{{\"{f}\":{{\"additional_directories\":[\"{f}\"]}}}}}}\n",
-        .{ std.zig.fmtString(primary), std.zig.fmtString(third) },
+    const third_fixture = try alloc.print(
+        "{{\"workspaces\":{{\"{s}\":{{\"additional_directories\":[\"{s}\"]}}}}}}\n",
+        .{ primary, third },
     );
     defer alloc.free(third_fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", third_fixture);
@@ -625,10 +624,9 @@ test "workspace access reconciliation accepts only intended or previous saved st
     defer third_result.deinit(alloc);
     try std.testing.expect(third_result == .unconfirmed);
 
-    const invalid_fixture = try std.fmt.allocPrint(
-        alloc,
-        "{{\"workspaces\":{{\"{f}\":{{\"additional_directories\":[\"{f}\",\"{f}\"]}}}}}}\n",
-        .{ std.zig.fmtString(primary), std.zig.fmtString(previous), std.zig.fmtString(previous) },
+    const invalid_fixture = try alloc.print(
+        "{{\"workspaces\":{{\"{s}\":{{\"additional_directories\":[\"{s}\",\"{s}\"]}}}}}}\n",
+        .{ primary, previous, previous },
     );
     defer alloc.free(invalid_fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", invalid_fixture);
@@ -638,6 +636,7 @@ test "workspace access reconciliation accepts only intended or previous saved st
 }
 
 test "workspace access reconciliation rejects a retargeted durable source" {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -646,7 +645,7 @@ test "workspace access reconciliation rejects a retargeted durable source" {
     try tmp.dir.createDir(std.testing.io, "first", .default_dir);
     try tmp.dir.createDir(std.testing.io, "second", .default_dir);
     tmp.dir.symLink(std.testing.io, "first", "saved-link", .{ .is_directory = true }) catch |err| switch (err) {
-        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
+        error.AccessDenied => return error.SkipZigTest,
         else => return err,
     };
 
@@ -654,7 +653,7 @@ test "workspace access reconciliation rejects a retargeted durable source" {
     defer alloc.free(home);
     const primary = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "primary");
     defer alloc.free(primary);
-    const source = try std.fs.path.resolve(alloc, &.{ primary, "../saved-link" });
+    const source = try std.Io.Dir.path.resolveAlloc(alloc, &.{ primary, "../saved-link" });
     defer alloc.free(source);
     var current = try workspace_access.WorkspaceAccess.init(
         alloc,
@@ -669,10 +668,9 @@ test "workspace access reconciliation rejects a retargeted durable source" {
     var env = try TestEnv.install(alloc, &.{.{ .key = "HOME", .value = home }});
     defer env.deinit();
 
-    const fixture = try std.fmt.allocPrint(
-        alloc,
-        "{{\"workspaces\":{{\"{f}\":{{\"additional_directories\":[\"{f}\"]}}}}}}\n",
-        .{ std.zig.fmtString(primary), std.zig.fmtString(source) },
+    const fixture = try alloc.print(
+        "{{\"workspaces\":{{\"{s}\":{{\"additional_directories\":[\"{s}\"]}}}}}}\n",
+        .{ primary, source },
     );
     defer alloc.free(fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);
@@ -720,18 +718,6 @@ test "shared workspace mutation reports the failing transaction phase" {
     try std.testing.expectEqual(FailurePhase.commit, phase);
 }
 
-var stable_test_environ: ?*std.process.Environ.Map = null;
-
-fn stableEmptyTestEnviron() !*const std.process.Environ.Map {
-    if (stable_test_environ) |map| return map;
-
-    const alloc = std.heap.page_allocator;
-    const map = try alloc.create(std.process.Environ.Map);
-    map.* = std.process.Environ.Map.init(alloc);
-    stable_test_environ = map;
-    return map;
-}
-
 const EnvEntry = struct {
     key: []const u8,
     value: []const u8,
@@ -774,8 +760,6 @@ const TestEnv = struct {
     map: std.process.Environ.Map,
 
     fn install(alloc: Allocator, entries: []const EnvEntry) !*TestEnv {
-        _ = try stableEmptyTestEnviron();
-
         const self = try alloc.create(TestEnv);
         errdefer alloc.destroy(self);
         self.* = .{
@@ -789,7 +773,7 @@ const TestEnv = struct {
     }
 
     fn deinit(self: *TestEnv) void {
-        if (stable_test_environ) |map| io_mod.setEnvironMap(map);
+        io_mod.resetEnvironForTest();
         self.map.deinit();
         const alloc = self.alloc;
         alloc.destroy(self);

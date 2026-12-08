@@ -1,13 +1,20 @@
 const std = @import("std");
-const compat = @import("../../compat.zig");
+const profile_paths = @import("../shared/profile_paths.zig");
+const agents = @import("../agents/agents.zig");
 const runtime_profile = @import("../hosts/runtime_profile.zig");
 const app_permission_runtime = @import("app_permission_runtime.zig");
 const app_session_runtime = @import("app_session_runtime.zig");
+const session_display_metadata = @import("../session/session_display_metadata.zig");
+const app_bootstrap_runtime = @import("app_bootstrap_runtime.zig");
 const io_mod = @import("../shared/io.zig");
+const shell_snapshot = @import("../terminal/shell_snapshot.zig");
 const auth_runtime = @import("../auth/auth_runtime.zig");
 const credentials = @import("../auth/credentials.zig");
-const background_commands = @import("../background/background_commands.zig");
+const credits_lookup = @import("credits_lookup.zig");
 const gateway_provider = @import("../gateway/gateway_provider.zig");
+const token_pass = @import("../gateway/token_pass.zig");
+const token_pass_check = @import("token_pass_check.zig");
+const update_target = @import("../upgrade/update_target.zig");
 const host = @import("../hosts/host.zig");
 const change_tracker_mod = @import("../workspace/change_tracker.zig");
 const command_router = @import("../slash_commands/command_router.zig");
@@ -19,12 +26,8 @@ const settings_catalog = @import("../config/settings_catalog.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const feedback_runtime = @import("../feedback/runtime.zig");
 const output_contracts = @import("../output/output_contracts.zig");
-const diagnostics = @import("../workspace/diagnostics.zig");
 const workspace_commands = @import("../workspace/workspace_commands.zig");
 const image_commands = @import("../images/image_commands.zig");
-const mcp_auth = @import("../mcp/mcp_auth.zig");
-const mcp_command_provider = @import("../mcp/command_provider.zig");
-const mcp_runtime = @import("../mcp/mcp_runtime.zig");
 const app_mcp_runtime = @import("app_mcp_runtime.zig");
 const model_cache_runtime = @import("model_cache_runtime.zig");
 const provider_runtime = @import("provider_runtime.zig");
@@ -33,20 +36,18 @@ const session_permission_state = @import("../permissions/session_permission_stat
 const skill_commands = @import("../skills/skill_commands.zig");
 const skill_runtime = @import("../skills/skill_runtime.zig");
 const text_utils = @import("../shared/text_utils.zig");
+const trace_report = @import("trace_report.zig");
 const session_commands = @import("../session/session_commands.zig");
-const usage_recovery = @import("../session/usage_recovery.zig");
-const usage_report = @import("../session/usage_report.zig");
+const info_panel = @import("../input/info_panel.zig");
+const usage = @import("../../usage/usage.zig");
+const usage_host = @import("usage_host.zig");
 const types = @import("../shared/types.zig");
-const assistant_presentation = @import("../agent/assistant_presentation.zig");
 const worker_runtime = @import("../agent/worker_runtime.zig");
-const transcript_blocks = @import("../../ui/render_engine/transcript_blocks.zig");
-const ui_subagents = @import("../../ui/subagent/runtime.zig");
 const transcript_runtime = @import("../../ui/transcript/runtime.zig");
 const test_builtin_skills = if (@import("builtin").is_test)
     @import("../../builtins/skills.zig")
 else
     struct {};
-const TranscriptEntry = transcript_runtime.TranscriptEntry;
 
 fn finish_trace_notice(app: anytype, entry_id: u32, tone: types.NoticeTone, body: []const u8) !void {
     const notice: types.SemanticNotice = .{
@@ -67,10 +68,12 @@ const TraceReportDisposition = union(enum) {
     unavailable,
 };
 
-/// Returns an owned trace notice whose bytes belong to the caller.
+/// Returns an owned trace notice whose bytes belong to the caller. When the
+/// trace includes a saved crash report, the notice says so, with its time.
 fn format_trace_notice(
     alloc: std.mem.Allocator,
     disposition: TraceReportDisposition,
+    crash: ?trace_report.IncludedCrash,
 ) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
@@ -81,72 +84,14 @@ fn format_trace_notice(
         .saved => |path| try out.writer.print("Trace saved at {s}. Review and redact it before sharing.", .{path}),
         .unavailable => try out.writer.writeAll("Could not create trace."),
     }
+    // A trace that was not written contains no crash report to name.
+    if (crash) |included| if (disposition != .unavailable) try writeIncludedCrash(&out.writer, included);
     return out.toOwnedSlice();
 }
 
-fn formatMcpPublishedReload(
-    alloc: std.mem.Allocator,
-    published: app_mcp_runtime.PublishedReload,
-) ![]u8 {
-    if (published.health == .ready) {
-        return alloc.dupe(
-            u8,
-            if (published.configured_server_count == 0)
-                "MCP configuration reloaded. No servers are configured."
-            else
-                "MCP configuration reloaded successfully.",
-        );
-    }
-
-    if (published.unavailable_server_names.len == 0) {
-        return alloc.dupe(
-            u8,
-            "MCP configuration reloaded, but some servers are unavailable. Run /mcp list for details.",
-        );
-    }
-
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    errdefer out.deinit();
-    if (published.unavailable_server_names.len == 1) {
-        try out.writer.print(
-            "MCP configuration reloaded, but server '{s}' is unavailable. Run /mcp list for details.",
-            .{published.unavailable_server_names[0]},
-        );
-        return out.toOwnedSlice();
-    }
-
-    try out.writer.print(
-        "MCP configuration reloaded, but {d} servers are unavailable: ",
-        .{published.unavailable_server_names.len},
-    );
-    for (published.unavailable_server_names, 0..) |name, index| {
-        if (index > 0) try out.writer.writeAll(", ");
-        try out.writer.print("'{s}'", .{name});
-    }
-    try out.writer.writeAll(". Run /mcp list for details.");
-    return out.toOwnedSlice();
-}
-
-fn formatMcpIssuerMismatch(
-    alloc: std.mem.Allocator,
-    server_name: []const u8,
-    mismatch: mcp_auth.IssuerMismatch,
-) ![]u8 {
-    var expected = try text_utils.encodeTerminalSafe(alloc, mismatch.expected, 1024);
-    defer expected.deinit(alloc);
-    var returned = try text_utils.encodeTerminalSafe(alloc, mismatch.returned, 1024);
-    defer returned.deinit(alloc);
-
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    errdefer out.deinit();
-    try out.writer.print("MCP authentication for '{s}' was rejected: expected issuer ", .{server_name});
-    try std.json.Stringify.value(expected.bytes, .{}, &out.writer);
-    try out.writer.writeAll(" but metadata returned ");
-    try std.json.Stringify.value(returned.bytes, .{}, &out.writer);
-    try out.writer.writeAll(". Add \"oauth\":{\"issuer\":");
-    try std.json.Stringify.value(returned.bytes, .{}, &out.writer);
-    try out.writer.writeAll("} to this server's entry in ~/.fx/mcp.json and retry.");
-    return out.toOwnedSlice();
+fn writeIncludedCrash(writer: *std.Io.Writer, included: trace_report.IncludedCrash) !void {
+    var time_buf: [32]u8 = undefined;
+    try writer.print(" Includes the crash report from {s}.", .{try trace_report.formatUtcMinute(&time_buf, included.at_ms)});
 }
 
 fn persistUserPreferences(
@@ -177,7 +122,7 @@ fn persistUserPreferences(
 }
 
 fn clearSessionForClearCommand(app: anytype) !void {
-    try app.clearSession();
+    try app.clearSession(agents.screenAgentOf(app));
 }
 
 noinline fn parseWorkspaceCommand(rest: []const u8) !?workspace_commands.Action {
@@ -202,35 +147,44 @@ noinline fn parseWorkspaceCommand(rest: []const u8) !?workspace_commands.Action 
 }
 
 noinline fn tryBeginWorkspaceMutation(app: anytype) bool {
-    const queued_review_active = if (comptime @hasField(@TypeOf(app.*), "queued_prompt_review"))
-        app.queued_prompt_review.active()
-    else
-        false;
-    if (app.stream.active or queued_review_active) return false;
-    return app.worker.tryHoldTurnStart();
+    if (agents.screenAgentOf(app).stream.active) return false;
+    return agents.screenAgentOf(app).worker.tryHoldTurnStart();
 }
 
 fn refreshWorkspaceAvailabilityForList(app: anytype) !void {
     if (!tryBeginWorkspaceMutation(app)) return;
-    defer app.worker.releaseTurnStartHold();
+    defer agents.screenAgentOf(app).worker.releaseTurnStartHold();
     if (comptime @hasDecl(@TypeOf(app.*), "refreshWorkspaceAccess")) {
         _ = try app.refreshWorkspaceAccess();
     }
 }
 
+fn handleShellCommand(app: anytype, rest: []const u8) !void {
+    if (!std.mem.eql(u8, std.mem.trim(u8, rest, " \t"), "reload")) {
+        try app.writeDomainNotice(.{ .topic = "", .tone = .@"error", .body = "usage: /shell reload" }, true);
+        return;
+    }
+    shell_snapshot.processOwner().markDirty(.user_reload);
+    try app.writeDomainNotice(.{
+        .topic = "shell",
+        .tone = .neutral,
+        .body = "The next command reloads your shell startup files. Remembered command approvals were reset.",
+    }, true);
+}
+
 fn handleWorkspaceCommand(app: anytype, rest: []const u8) !void {
     const maybe_action = parseWorkspaceCommand(rest) catch {
         try app.writeDomainNotice(.{
-            .topic = "workspace",
+            .topic = "",
             .tone = .@"error",
-            .body = "Use: /workspace [add PATH|remove PATH|clear]",
+            .body = "usage: /workspace [add PATH|remove PATH|clear]",
         }, true);
         return;
     };
     const action = maybe_action orelse {
         refreshWorkspaceAvailabilityForList(app) catch |err| {
             const reason = output_contracts.workspaceErrorMessage(err) orelse "workspace refresh failed";
-            const message = try std.fmt.allocPrint(app.alloc, "Workspace refresh rejected: {s}", .{reason});
+            const message = try app.alloc.print("Workspace refresh rejected: {s}", .{reason});
             defer app.alloc.free(message);
             try app.writeDomainNotice(.{
                 .topic = "workspace",
@@ -250,7 +204,7 @@ fn handleWorkspaceCommand(app: anytype, rest: []const u8) !void {
         }, true);
         return;
     }
-    defer app.worker.releaseTurnStartHold();
+    defer agents.screenAgentOf(app).worker.releaseTurnStartHold();
 
     var failure_phase: workspace_commands.FailurePhase = .stage;
     var result = workspace_commands.execute(
@@ -266,7 +220,7 @@ fn handleWorkspaceCommand(app: anytype, rest: []const u8) !void {
             .commit => "Workspace settings were not changed",
             .reconcile => "Workspace settings are uncertain and could not be reloaded",
         };
-        const message = try std.fmt.allocPrint(app.alloc, "{s}: {s}", .{ prefix, reason });
+        const message = try app.alloc.print("{s}: {s}", .{ prefix, reason });
         defer app.alloc.free(message);
         try app.writeDomainNotice(.{
             .topic = "workspace",
@@ -320,12 +274,13 @@ fn writeWorkspaceSnapshot(
 
 fn requestResumeExit(app: anytype) void {
     const App = @TypeOf(app.*);
-    app_session_runtime.Runtime(App).requestResumeHandoff(app);
+    app_session_runtime.Runtime(App).requestResumeHandoff(agents.screenAgentOf(app));
     app.should_exit = true;
 }
 
 pub fn Handlers(comptime App: type) type {
     return struct {
+        const AppAgent = if (@hasField(App, "main_agent")) @FieldType(App, "main_agent") else struct {};
         pub fn route(app: *App, cmd: []const u8) !void {
             const handlers = commandHandlers(app);
             try command_router.route(app.slashRegistry(), &handlers, cmd);
@@ -337,22 +292,22 @@ pub fn Handlers(comptime App: type) type {
                 .quit = commandQuit,
                 .clear_screen = commandClearScreen,
                 .new_session = commandNewSession,
+                .launch_instance = commandLaunchInstance,
+                .close_instance = commandCloseInstance,
+                .show_agents = commandShowAgents,
                 .reset_session = commandResetSession,
                 .resume_session = commandResumeSession,
-                .continue_recovery = commandContinueRecovery,
+                .fork_session = commandForkSession,
+
                 .show_help = commandShowHelp,
                 .login = commandLogin,
                 .logout = commandLogout,
-                .setup = commandSetup,
+                .provider = commandProvider,
                 .show_status = commandShowStatus,
-                .show_background = commandShowBackground,
-                .stop_background = commandStopBackground,
-                .open_background = commandOpenBackground,
-                .show_background_logs = commandShowBackgroundLogs,
                 .attach_image = commandAttachImage,
                 .manage_images = commandManageImages,
                 .handle_model = commandHandleModel,
-                .show_models = commandShowModels,
+                .handle_effort = commandHandleEffort,
                 .handle_permissions = commandHandlePermissions,
                 .handle_allowlist = commandHandleAllowlist,
                 .show_stats = commandShowStats,
@@ -365,146 +320,55 @@ pub fn Handlers(comptime App: type) type {
                 .create_trace = commandCreateTrace,
                 .compact_history = commandCompactHistory,
                 .handle_settings = commandHandleSettings,
-                .handle_alias = commandHandleAlias,
                 .show_credits = commandShowCredits,
                 .paste_clipboard = commandPasteClipboard,
-                .toggle_fast = commandToggleFast,
+                .handle_fast = commandHandleFast,
+                .handle_ultrafast = commandHandleUltrafast,
                 .handle_statusline = commandHandleStatusline,
                 .rename_session = commandRenameSession,
                 .handle_notifications = commandHandleNotifications,
                 .handle_workspace = commandHandleWorkspace,
+                .handle_shell = commandHandleShell,
                 .show_version = commandShowVersion,
                 .unknown = commandUnknown,
             };
         }
 
-        pub fn collectMcpReloadFacts(app: *App) !void {
-            if (comptime !@hasDecl(App, "takeMcpReloadCompletion")) return;
-            var completion = (try app.takeMcpReloadCompletion()) orelse return;
-            defer completion.deinit(app.alloc);
-            var warning = false;
-            const body = switch (completion) {
-                .outcome => |outcome| switch (outcome) {
-                    .published => |published| published: {
-                        warning = published.health != .ready;
-                        if (published.generation) |generation| {
-                            debug_trace.logf(
-                                "mcp",
-                                "profile reload published health={s} runtime_generation={d} configured_servers={d} unavailable_servers={d}",
-                                .{
-                                    @tagName(published.health),
-                                    generation,
-                                    published.configured_server_count,
-                                    published.unavailable_server_names.len,
-                                },
-                            );
-                        } else {
-                            debug_trace.logf(
-                                "mcp",
-                                "profile reload published health={s} runtime_generation=none configured_servers={d} unavailable_servers={d}",
-                                .{
-                                    @tagName(published.health),
-                                    published.configured_server_count,
-                                    published.unavailable_server_names.len,
-                                },
-                            );
-                        }
-                        break :published try formatMcpPublishedReload(app.alloc, published);
-                    },
-                    .retained_required_failure => |failure| retained: {
-                        warning = true;
-                        debug_trace.logf(
-                            "mcp",
-                            "profile reload retained current runtime required_server_failure={s}",
-                            .{failure},
-                        );
-                        break :retained try std.fmt.allocPrint(
-                            app.alloc,
-                            "MCP configuration could not be reloaded. Your existing MCP servers are still active. {s} Check the configuration or run /mcp list for details.",
-                            .{failure},
-                        );
-                    },
-                },
-                .failed => |err| failed: {
-                    warning = true;
-                    debug_trace.logf(
-                        "mcp",
-                        "profile reload retained current runtime err={s}",
-                        .{@errorName(err)},
-                    );
-                    break :failed try app.alloc.dupe(
-                        u8,
-                        "MCP configuration could not be reloaded. Your existing MCP servers are still active. Check the configuration and run /mcp list for details before trying again.",
-                    );
-                },
-            };
-            defer app.alloc.free(body);
-            try app.writeDomainNotice(.{
-                .topic = "mcp",
-                .tone = if (warning) .warning else .neutral,
-                .body = body,
-            }, true);
+        /// What the MCP host and `/mcp` have to say, and the reload a `/mcp` change asked for.
+        fn closeOtherMenusForMcp(app: *App, agent: *AppAgent) void {
+            closeModelMenuIfPresent(app);
+            closeHelpMenuIfPresent(app);
+            closeInlineCommandMenusIfPresent(app);
+            if (comptime @hasField(App, "skills")) app.skills.closeMenu();
+            if (comptime @hasField(App, "input_runtime")) {
+                if (comptime @hasField(@TypeOf(app.input_runtime), "settings_menu")) {
+                    app.input_runtime.settings_menu.close();
+                }
+            }
+            if (comptime agents.hasAgentField(App, "session_persistence")) {
+                agent.session_persistence.session_picker.active = false;
+            }
         }
 
-        pub fn collectMcpAuthenticationFacts(app: *App) !void {
-            if (comptime !@hasDecl(App, "takeMcpAuthenticationCompletion")) return;
-            var completion = (try app.takeMcpAuthenticationCompletion()) orelse return;
-            defer completion.deinit(app.alloc);
-
-            if (completion.result) |authentication| {
-                switch (authentication) {
-                    .authenticated => {
-                        const success = try std.fmt.allocPrint(
-                            app.alloc,
-                            "Authenticated MCP server '{s}'.",
-                            .{completion.server_name},
-                        );
-                        defer app.alloc.free(success);
-                        app.beginMcpReload() catch |err| {
-                            const body = try std.fmt.allocPrint(
-                                app.alloc,
-                                "{s}\nMCP configuration could not be reloaded. Your existing MCP servers are still active. Check the configuration and run /mcp list for details before trying again.",
-                                .{success},
-                            );
-                            defer app.alloc.free(body);
-                            debug_trace.logf("mcp", "profile reload retained current runtime err={s}", .{@errorName(err)});
-                            try app.writeDomainNotice(.{ .topic = "mcp", .tone = .warning, .body = body }, true);
-                            return;
-                        };
-                        const body = try std.fmt.allocPrint(
-                            app.alloc,
-                            "{s}\nMCP reconnection started. Your existing MCP servers will stay active while the new configuration is checked.",
-                            .{success},
-                        );
-                        defer app.alloc.free(body);
-                        try app.writeDomainNotice(.{ .topic = "mcp", .tone = .neutral, .body = body }, true);
-                    },
-                    .issuer_mismatch => |mismatch| {
-                        const body = try formatMcpIssuerMismatch(
-                            app.alloc,
-                            completion.server_name,
-                            mismatch,
-                        );
-                        defer app.alloc.free(body);
-                        try app.writeDomainNotice(.{ .topic = "mcp", .tone = .warning, .body = body }, true);
-                    },
-                }
-            } else |err| {
-                const body = if (err == error.Cancelled)
-                    try std.fmt.allocPrint(
-                        app.alloc,
-                        "MCP authentication for '{s}' was cancelled.",
-                        .{completion.server_name},
-                    )
-                else
-                    try std.fmt.allocPrint(
-                        app.alloc,
-                        "MCP authentication for '{s}' failed: {s}.",
-                        .{ completion.server_name, @errorName(err) },
-                    );
-                defer app.alloc.free(body);
-                try app.writeDomainNotice(.{ .topic = "mcp", .tone = .warning, .body = body }, true);
+        pub fn collectMcpHostFacts(app: *App, agent: *AppAgent) !void {
+            if (comptime !@hasDecl(App, "takeMcpHostNotices")) return;
+            // A reload that fails leaves its warning among the notices.
+            app.applyMcpHostReload(agent);
+            const notices = app.takeMcpHostNotices();
+            defer {
+                for (notices) |n| std.heap.c_allocator.free(n.text);
+                std.heap.c_allocator.free(notices);
             }
+            for (notices) |n| try app.writeDomainNotice(.{ .topic = "mcp", .tone = if (n.warning) .warning else .neutral, .body = n.text }, true);
+            app.refreshMcpCompletion();
+            app.refreshMcpHostMenu();
+            app.refreshMcpHostStatus();
+        }
+
+        pub fn collectShellSnapshotFacts(app: *App) !void {
+            var buffer: [shell_snapshot.max_notice_bytes]u8 = undefined;
+            const notice = shell_snapshot.processOwner().takeUiNotice(&buffer) orelse return;
+            try app.writeDomainNotice(.{ .topic = "shell", .tone = .warning, .body = notice }, true);
         }
 
         fn handleFeedback(app: *App) !void {
@@ -537,14 +401,14 @@ pub fn Handlers(comptime App: type) type {
             app.shell.render_requests.request(.transcript);
             try app.flushBeforeBlockingExternalWork();
 
-            const report = buildTraceReport(app) catch {
+            const built = trace_report.build(app) catch {
                 try finish_trace_notice(app, progress_entry_id, .@"error", "Failed to build trace.");
                 return;
             };
-            defer app.alloc.free(report);
+            defer app.alloc.free(built.bytes);
 
             const builtin = @import("builtin");
-            const report_path: ?[]u8 = writeTraceReportFile(app.alloc, report) catch null;
+            const report_path: ?[]u8 = trace_report.writeFile(app.alloc, built.bytes) catch null;
             defer if (report_path) |path| app.alloc.free(path);
             const disposition: TraceReportDisposition = if (report_path) |path| blk: {
                 const copied = if (comptime @hasDecl(App, "clipboard"))
@@ -552,12 +416,12 @@ pub fn Handlers(comptime App: type) type {
                 else
                     false;
                 if (copied) break :blk .{ .copied_file = path };
-                if (builtin.os.tag == .macos) break :blk .{ .copy_failed = path };
+                if (builtin.target.os.tag == .macos) break :blk .{ .copy_failed = path };
                 break :blk .{ .saved = path };
             } else blk: {
                 break :blk .unavailable;
             };
-            const body = try format_trace_notice(app.alloc, disposition);
+            const body = try format_trace_notice(app.alloc, disposition, built.crash);
             defer app.alloc.free(body);
             const tone: types.NoticeTone = switch (disposition) {
                 .copied_file, .saved => .neutral,
@@ -578,12 +442,37 @@ pub fn Handlers(comptime App: type) type {
 
         fn commandResetSession(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            try app.resetSession();
+            try app.resetSession(agents.screenAgentOf(app));
         }
 
         fn commandNewSession(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            try app.newSession();
+            try app.newSession(agents.screenAgentOf(app));
+        }
+
+        /// `/launch [profile]` starts another instance on the host with a
+        /// fresh session, in `profile` or the launch profile, and shows it.
+        fn commandLaunchInstance(ctx: *anyopaque, rest: []const u8) !void {
+            const app: *App = @ptrCast(@alignCast(ctx));
+            if (comptime !@hasDecl(App, "launchInstance")) return;
+            const name = std.mem.trim(u8, rest, " \t\r\n");
+            try app.launchInstance(if (name.len == 0) null else name);
+        }
+
+        /// `/close` closes the instance on screen; closing the last one ends
+        /// fx.
+        fn commandCloseInstance(ctx: *anyopaque) !void {
+            const app: *App = @ptrCast(@alignCast(ctx));
+            if (comptime !@hasDecl(App, "closeInstanceOnScreen")) return;
+            try app.closeInstanceOnScreen();
+        }
+
+        /// `/agents` lists the open instances to switch to one; with one
+        /// open it says how to start another.
+        fn commandShowAgents(ctx: *anyopaque) !void {
+            const app: *App = @ptrCast(@alignCast(ctx));
+            if (comptime !@hasDecl(App, "openAgentsMenu")) return;
+            try app.openAgentsMenu();
         }
 
         fn commandResumeSession(ctx: *anyopaque) !void {
@@ -596,28 +485,20 @@ pub fn Handlers(comptime App: type) type {
                 }, true);
                 return;
             }
-            try app_session_runtime.Runtime(App).openSessionPicker(app);
+            try app_session_runtime.Runtime(App).openSessionPicker(app, agents.screenAgentOf(app));
         }
 
-        fn commandContinueRecovery(ctx: *anyopaque) !void {
+        fn commandForkSession(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            const queued = app.continuePausedRecovery() catch |err| switch (err) {
-                error.RecoveryBusy => {
-                    try app.writeDomainNotice(.{
-                        .topic = "recovery",
-                        .tone = .neutral,
-                        .body = "wait for the current response to finish before continuing recovery",
-                    }, true);
-                    return;
-                },
-                else => return err,
-            };
-            if (queued) return;
-            try app.writeDomainNotice(.{
-                .topic = "recovery",
-                .tone = .neutral,
-                .body = "there is no paused model response to continue",
-            }, true);
+            if (comptime !runtime_profile.allows(App, .durable_sessions)) {
+                try app.writeDomainNotice(.{
+                    .topic = "session",
+                    .tone = .warning,
+                    .body = "Session forking is owned by the embedding SDK for this host.",
+                }, true);
+                return;
+            }
+            try app_session_runtime.Runtime(App).openForkMenu(app, agents.screenAgentOf(app));
         }
 
         fn commandRenameSession(ctx: *anyopaque, rest: []const u8) !void {
@@ -636,7 +517,7 @@ pub fn Handlers(comptime App: type) type {
         fn commandLogin(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
             if (comptime @hasDecl(App, "runLoginCommand")) {
-                try app.runLoginCommand();
+                try app.runLoginCommand(agents.screenAgentOf(app));
             } else {
                 try app.writeDomainNotice(.{
                     .topic = "auth",
@@ -649,7 +530,7 @@ pub fn Handlers(comptime App: type) type {
         fn commandLogout(ctx: *anyopaque, rest: []const u8) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
             if (comptime @hasDecl(App, "runLogoutCommand")) {
-                try app.runLogoutCommand(rest);
+                try app.runLogoutCommand(agents.screenAgentOf(app), rest);
             } else {
                 try app.writeDomainNotice(.{
                     .topic = "auth",
@@ -659,42 +540,48 @@ pub fn Handlers(comptime App: type) type {
             }
         }
 
-        fn commandSetup(ctx: *anyopaque) !void {
+        fn commandProvider(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            if (comptime @hasDecl(App, "openSetupHub")) {
-                try app.openSetupHub();
+            if (comptime @hasDecl(App, "runProviderCommand")) {
+                try app.runProviderCommand(agents.screenAgentOf(app));
             } else {
                 try app.writeDomainNotice(.{
-                    .topic = "setup",
+                    .topic = "provider",
                     .tone = .@"error",
-                    .body = "setup is not available in this runtime",
+                    .body = "provider selection is not available in this runtime",
                 }, true);
             }
         }
 
+        /// `/status` opens its panel in the footer, like `/usage`, and
+        /// writes nothing to the transcript.
         fn commandShowStatus(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            try session_commands.Commands(App).showStatus(app);
+            openInfoPanel(app, try session_commands.Commands(App).openStatusSnapshot(app, agents.screenAgentOf(app)));
         }
 
-        fn commandShowBackground(ctx: *anyopaque) !void {
-            const app: *App = @ptrCast(@alignCast(ctx));
-            try background_commands.Commands(App).show(app);
+        /// Shows `snapshot` in place of any other footer menu. Takes ownership.
+        fn openInfoPanel(app: *App, snapshot: info_panel.Snapshot) void {
+            closeFooterMenus(app);
+            app.input_runtime.info_panel.open(snapshot);
+            app.shell.render_requests.request(.footer);
         }
 
-        fn commandStopBackground(ctx: *anyopaque, target: []const u8) !void {
-            const app: *App = @ptrCast(@alignCast(ctx));
-            try background_commands.Commands(App).stop(app, target);
-        }
-
-        fn commandOpenBackground(ctx: *anyopaque, target: []const u8) !void {
-            const app: *App = @ptrCast(@alignCast(ctx));
-            try background_commands.Commands(App).open(app, target);
-        }
-
-        fn commandShowBackgroundLogs(ctx: *anyopaque, target: []const u8) !void {
-            const app: *App = @ptrCast(@alignCast(ctx));
-            try background_commands.Commands(App).logs(app, target);
+        /// Rebuilds the open `/status` or `/permissions` panel when a running
+        /// turn changed what it shows. Returns whether it did, so the footer
+        /// repaints.
+        pub fn collectInfoPanelFacts(app: *App) !bool {
+            const panel = &app.input_runtime.info_panel;
+            if (!panel.active) return false;
+            const shown = if (panel.snapshot) |*snapshot| snapshot else return false;
+            // The panel shows the agent on screen, so it refreshes from it.
+            const agent = agents.screenAgentOf(app);
+            const next = (switch (shown.kind()) {
+                .status => try session_commands.Commands(App).refreshedStatusSnapshot(app, agent, shown),
+                .permissions => try session_commands.Commands(App).refreshedPermissionsSnapshot(app, agent, shown),
+            }) orelse return false;
+            panel.replace(next);
+            return true;
         }
 
         fn commandAttachImage(ctx: *anyopaque, path: []const u8) !void {
@@ -704,73 +591,50 @@ pub fn Handlers(comptime App: type) type {
 
         fn commandManageImages(ctx: *anyopaque, rest: []const u8) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            try image_commands.Commands(App).managePending(app, rest);
+            try image_commands.Commands(App).managePending(app, agents.screenAgentOf(app), rest);
         }
 
         fn commandHandleModel(ctx: *anyopaque, query: []const u8) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            try session_commands.Commands(App).handleModel(app, query);
+            try session_commands.Commands(App).handleModel(app, agents.screenAgentOf(app), query);
         }
 
-        fn commandShowModels(ctx: *anyopaque) !void {
+        /// Bare `/effort` opens the menu of the current model's reasoning
+        /// effort levels; `/effort <level>` applies one.
+        fn commandHandleEffort(ctx: *anyopaque, rest: []const u8) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            app.ensureModelCache();
-            if (comptime @hasField(App, "skills")) app.skills.closeMenu();
-            closeHelpMenuIfPresent(app);
-            try app.model_cache.openMenu();
-            app.shell.render_requests.request(.footer);
+            // `/effort` sets the agent on screen's effort, as `/model` sets its model.
+            const agent = agents.screenAgentOf(app);
+            switch (try session_commands.Commands(App).handleEffort(app, agent, rest)) {
+                .done => {},
+                .open_menu => |capabilities| {
+                    if (comptime @hasField(App, "skills")) app.skills.closeMenu();
+                    if (comptime @hasField(App, "model_cache")) app.model_cache.closeMenu();
+                    closeHelpMenuIfPresent(app);
+                    app.input_runtime.settings_menu.close();
+                    closeInlineCommandMenusIfPresent(app);
+                    try app.input_runtime.effort_menu.open(app.alloc, provider_runtime.modelOf(app, agent), capabilities, agent.effort);
+                    app.shell.render_requests.request(.footer);
+                },
+            }
         }
 
+        /// Bare `/permissions` opens its panel and writes nothing to the
+        /// transcript; a subcommand changes the mode or a saved-session rule.
         fn commandHandlePermissions(ctx: *anyopaque, rest: []const u8) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            if (try handlePermissionRuleManagement(app, rest)) return;
-            try session_commands.Commands(App).handlePermissions(app, rest);
+            const agent = agents.screenAgentOf(app);
             if (std.mem.trim(u8, rest, " \t").len == 0) {
-                try writeSessionPermissionRules(app);
-            }
-        }
-
-        fn writeSessionPermissionRules(app: *App) !void {
-            if (comptime !@hasField(App, "session") or
-                !@hasDecl(@TypeOf(app.session), "snapshotPermissionState"))
-            {
+                openInfoPanel(app, try session_commands.Commands(App).openPermissionsSnapshot(app, agent));
                 return;
-            } else {
-                var snapshot = try app.session.snapshotPermissionState(app.alloc);
-                defer snapshot.deinit(app.alloc);
-                var out: std.Io.Writer.Allocating = .init(app.alloc);
-                defer out.deinit();
-                if (snapshot.rules.items.len == 0) {
-                    try out.writer.writeAll("saved-session permission rules: none");
-                } else {
-                    try out.writer.print(
-                        "saved-session permission rules ({d}):",
-                        .{snapshot.rules.items.len},
-                    );
-                    for (snapshot.rules.items) |rule| {
-                        var identity = try text_utils.encodeTerminalSafe(
-                            app.alloc,
-                            rule.display_identity,
-                            session_permission_state.max_display_identity_bytes,
-                        );
-                        defer identity.deinit(app.alloc);
-                        try out.writer.print(
-                            "\n{d} {s} {s}",
-                            .{ rule.id.value, @tagName(rule.decision), identity.bytes },
-                        );
-                    }
-                }
-                try app.writeDomainNotice(.{
-                    .topic = "permissions",
-                    .tone = .neutral,
-                    .body = out.writer.buffered(),
-                }, true);
             }
+            if (try handlePermissionRuleManagement(app, agent, rest)) return;
+            try session_commands.Commands(App).handlePermissions(app, agent, rest);
         }
 
-        fn handlePermissionRuleManagement(app: *App, rest: []const u8) !bool {
-            if (comptime !@hasField(App, "approval_prompt") or
-                !@hasField(App, "session_persistence") or
+        fn handlePermissionRuleManagement(app: *App, agent: *AppAgent, rest: []const u8) !bool {
+            if (comptime !agents.hasAgentField(App, "approval_prompt") or
+                !agents.hasAgentField(App, "session_persistence") or
                 !@hasDecl(App, "preparePermissionStateAction"))
             {
                 return false;
@@ -781,7 +645,7 @@ pub fn Handlers(comptime App: type) type {
                 const revoke = std.ascii.eqlIgnoreCase(action.word, "revoke");
                 if (!remember and !revoke) return false;
                 debug_trace.logf("permission", "event=rule_management_begin action={s}", .{action.word});
-                if (app_session_runtime.Runtime(App).activeSessionId(app) == null) {
+                if (app_session_runtime.Runtime(App).activeSessionId(agent) == null) {
                     try writePermissionManagementNotice(
                         app,
                         .@"error",
@@ -790,7 +654,7 @@ pub fn Handlers(comptime App: type) type {
                     return true;
                 }
                 debug_trace.logf("permission", "event=rule_management_session_ready", .{});
-                if (app.approval_prompt.isActive()) {
+                if (agent.approval_prompt.isActive()) {
                     try writePermissionManagementNotice(
                         app,
                         .warning,
@@ -800,7 +664,7 @@ pub fn Handlers(comptime App: type) type {
                 }
 
                 debug_trace.logf("permission", "event=rule_management_snapshot_start", .{});
-                var snapshot = try app.session.snapshotPermissionState(app.alloc);
+                var snapshot = try agent.session.snapshotPermissionState(app.alloc);
                 defer snapshot.deinit(app.alloc);
                 debug_trace.logf("permission", "event=rule_management_snapshot_done rules={d}", .{snapshot.rules.items.len});
                 if (remember) {
@@ -829,6 +693,7 @@ pub fn Handlers(comptime App: type) type {
                     defer arena_state.deinit();
                     debug_trace.logf("permission", "event=rule_management_prepare_start tool={s}", .{tool_word.word});
                     const prepared = app.preparePermissionStateAction(
+                        agent,
                         arena_state.allocator(),
                         .{
                             .id = "permission-rule-management",
@@ -848,7 +713,7 @@ pub fn Handlers(comptime App: type) type {
                         snapshot,
                         prepared.key,
                     );
-                    try app.approval_prompt.syncRuleManagement(
+                    try agent.approval_prompt.syncRuleManagement(
                         app.alloc,
                         .{
                             .id = debug_trace.nextStepId(),
@@ -902,7 +767,7 @@ pub fn Handlers(comptime App: type) type {
                     );
                     return true;
                 };
-                try app.approval_prompt.syncRuleManagement(
+                try agent.approval_prompt.syncRuleManagement(
                     app.alloc,
                     .{
                         .id = debug_trace.nextStepId(),
@@ -938,11 +803,12 @@ pub fn Handlers(comptime App: type) type {
         }
 
         fn writePermissionManagementUsage(app: *App) !void {
-            try writePermissionManagementNotice(
-                app,
-                .@"error",
-                "usage: /permissions remember <allow|deny> <tool-name> <arguments-json>\n       /permissions revoke <rule-id>",
-            );
+            // Usage lines name the command; a topic tag would repeat it.
+            try app.writeDomainNotice(.{
+                .topic = "",
+                .tone = .@"error",
+                .body = "usage: /permissions remember <allow|deny> <tool-name> <arguments-json>\n       /permissions revoke <rule-id>",
+            }, true);
         }
 
         fn writePermissionManagementNotice(
@@ -959,13 +825,13 @@ pub fn Handlers(comptime App: type) type {
 
         fn commandHandleAllowlist(ctx: *anyopaque, rest: []const u8) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            try session_commands.Commands(App).handleAllowlist(app, rest);
+            try session_commands.Commands(App).handleAllowlist(app, agents.screenAgentOf(app), rest);
         }
 
         fn commandShowStats(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
             var buf: [256]u8 = undefined;
-            const body = try std.fmt.bufPrint(
+            const body = try std.mem.print(
                 &buf,
                 "ansi_bytes={d}, redraws={d}, debounced_resizes={d}, footer_updates={d}, stream_chunks={d}",
                 .{ app.metrics.ansi_bytes, app.metrics.full_redraws, app.metrics.debounced_resizes, app.metrics.footer_line_updates, app.metrics.stream_chunks },
@@ -979,13 +845,11 @@ pub fn Handlers(comptime App: type) type {
 
         fn commandShowUsage(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            if (comptime !runtime_profile.allows(App, .profile_usage)) {
-                var usage = try app.session.usage.reportSnapshot(app.alloc);
-                defer usage.deinit(app.alloc);
+            if (comptime !@hasField(App, "usage_dashboard")) {
                 try app.writeDomainNotice(.{
                     .topic = "usage",
                     .tone = .neutral,
-                    .body = "Durable profile usage is unavailable in this host; active session usage remains in memory.",
+                    .body = "Usage is not available in this host.",
                 }, true);
                 return;
             }
@@ -994,90 +858,63 @@ pub fn Handlers(comptime App: type) type {
             closeHelpMenuIfPresent(app);
             app.input_runtime.settings_menu.close();
             closeInlineCommandMenusIfPresent(app);
-            var usage = loadUsageSnapshot(app, .days_30) catch |err| {
-                debug_trace.logf(
-                    "usage",
-                    "usage dashboard open failed scope={s} reason={s}",
-                    .{ @tagName(usage_report.Scope.days_30), @errorName(err) },
-                );
-                try app.input_runtime.usage_menu.openError(
-                    app.alloc,
-                    .days_30,
-                    "Local usage data is unavailable",
-                );
-                app.shell.render_requests.request(.footer);
-                return;
-            };
-            errdefer usage.deinit(app.alloc);
-            app.input_runtime.usage_menu.openOwned(app.alloc, usage);
-            app.shell.render_requests.request(.footer);
-        }
-
-        pub fn refreshUsageMenu(
-            app: *App,
-            scope: usage_report.Scope,
-        ) !void {
-            var usage = loadUsageSnapshot(app, scope) catch |err| {
-                debug_trace.logf(
-                    "usage",
-                    "usage dashboard refresh failed scope={s} reason={s}",
-                    .{ @tagName(scope), @errorName(err) },
-                );
-                try app.input_runtime.usage_menu.recordRefreshFailure(
-                    app.alloc,
-                    scope,
-                    "Local usage data is unavailable",
-                );
-                app.shell.render_requests.request(.footer);
-                return;
-            };
-            errdefer usage.deinit(app.alloc);
-            if (app.input_runtime.usage_menu.active) {
-                app.input_runtime.usage_menu.replaceOwned(app.alloc, usage);
+            var label_buf: usage_host.LabelBuffer = undefined;
+            if (usage_host.credential(&app.auth, &label_buf)) |credential| {
+                app.usage_dashboard.open(credential);
             } else {
-                app.input_runtime.usage_menu.openOwned(app.alloc, usage);
+                app.usage_dashboard.openUnavailable(usage_host.missingReason(&app.auth));
             }
-            app.shell.render_requests.request(.footer);
+            try installUsageSnapshot(app);
         }
 
-        fn loadUsageSnapshot(
-            app: *App,
-            scope: usage_report.Scope,
-        ) !usage_report.Snapshot {
-            if (scope == .session) {
-                return app.session.usage.reportSnapshot(app.alloc);
-            }
-            const home = io_mod.getenv("HOME") orelse return error.HomeNotSet;
-            const availability = try app.session.ensureProfileUsageReadable(
-                app.alloc,
-                home,
-            );
-            if (availability == .unavailable) {
-                return app.session.profile_usage.lastError() orelse
-                    error.ProfileUsageUnavailable;
-            }
-            const snapshot_time_ms = @max(io_mod.milliTimestamp(), 0);
-            var recovery = try usage_recovery.collectFromHomeConservative(
-                app.alloc,
-                home,
-            );
-            defer recovery.deinit(app.alloc);
-            return app.session.profile_usage.snapshot(
-                app.alloc,
-                scope,
-                snapshot_time_ms,
-                .{
-                    .facts = recovery.facts,
-                    .incidents = recovery.incidents,
-                    .pending = recovery.pending,
-                    .unknown_pending = recovery.unknown_pending,
-                },
-            );
+        /// Tab and ←→: lists `period` in the model table; never fetches.
+        pub fn refreshUsageMenu(app: *App, period: usage.Period) !void {
+            if (comptime !@hasField(App, "usage_dashboard")) return;
+            if (app.input_runtime.usage_menu.setPeriod(period)) app.shell.render_requests.request(.footer);
+        }
+
+        /// `r`: fetches unless a fetch is already running, then redraws.
+        pub fn reloadUsageMenu(app: *App, period: usage.Period) !void {
+            if (comptime !@hasField(App, "usage_dashboard")) return;
+            _ = period;
+            _ = app.usage_dashboard.refresh();
+            try installUsageSnapshot(app);
+        }
+
+        /// Runs on every event-loop pass while `/usage` is open: starts the
+        /// periodic refresh when due, and redraws when the dashboard changed
+        /// or the minute turned ("updated 2m ago", and today at midnight).
+        pub fn collectUsageDashboardFacts(app: *App) !bool {
+            if (comptime !@hasField(App, "usage_dashboard")) return false;
+            const menu = &app.input_runtime.usage_menu;
+            if (!menu.active) return false;
+            app.usage_dashboard.tick();
+            const changed = app.usage_dashboard.generationCount() != menu.generation;
+            const shown_minute = if (menu.snapshot) |*s| @divFloor(s.now_ms, std.time.ms_per_min) else 0;
+            const minute_turned = @divFloor(app.usage_dashboard.nowMs(), std.time.ms_per_min) != shown_minute;
+            if (!changed and !minute_turned) return false;
+            try installUsageSnapshot(app);
+            return true;
+        }
+
+        pub fn closeUsageMenu(app: *App) void {
+            app.input_runtime.usage_menu.close();
+            if (comptime @hasField(App, "usage_dashboard")) app.usage_dashboard.close();
+        }
+
+        fn installUsageSnapshot(app: *App) !void {
+            // Read the generation first, so a fetch finishing in between
+            // still triggers a redraw.
+            const generation = app.usage_dashboard.generationCount();
+            const snapshot = try app.usage_dashboard.snapshot(app.alloc);
+            const menu = &app.input_runtime.usage_menu;
+            if (menu.active) menu.replace(snapshot, generation) else menu.open(snapshot, generation);
+            app.shell.render_requests.request(.footer);
         }
 
         fn commandUndoLast(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            const result = app.change_tracker.undoLast(std.heap.c_allocator);
+            const result = agents.screenAgentOf(app).change_tracker.undoLast(std.heap.c_allocator);
             const msg = switch (result) {
                 .restored => |path| blk: {
                     var display_path = try text_utils.encodeTerminalSafe(
@@ -1086,7 +923,7 @@ pub fn Handlers(comptime App: type) type {
                         std.Io.Dir.max_path_bytes,
                     );
                     defer display_path.deinit(app.alloc);
-                    break :blk try std.fmt.allocPrint(app.alloc, "Restored {s}", .{display_path.bytes});
+                    break :blk try app.alloc.print("Restored {s}", .{display_path.bytes});
                 },
                 .deleted => |path| blk: {
                     var display_path = try text_utils.encodeTerminalSafe(
@@ -1095,7 +932,19 @@ pub fn Handlers(comptime App: type) type {
                         std.Io.Dir.max_path_bytes,
                     );
                     defer display_path.deinit(app.alloc);
-                    break :blk try std.fmt.allocPrint(app.alloc, "Deleted {s} (was newly created)", .{display_path.bytes});
+                    break :blk try app.alloc.print("Deleted {s} (was newly created)", .{display_path.bytes});
+                },
+                .unavailable => |path| blk: {
+                    var display_path = try text_utils.encodeTerminalSafe(
+                        app.alloc,
+                        path,
+                        std.Io.Dir.max_path_bytes,
+                    );
+                    defer display_path.deinit(app.alloc);
+                    break :blk try app.alloc.print(
+                        "Could not undo {s}",
+                        .{display_path.bytes},
+                    );
                 },
                 .empty => try app.alloc.dupe(u8, "Nothing to undo."),
             };
@@ -1103,6 +952,7 @@ pub fn Handlers(comptime App: type) type {
             switch (result) {
                 .restored => |path| std.heap.c_allocator.free(path),
                 .deleted => |path| std.heap.c_allocator.free(path),
+                .unavailable => |path| std.heap.c_allocator.free(path),
                 .empty => {},
             }
             try app.writeDomainNotice(.{
@@ -1113,328 +963,23 @@ pub fn Handlers(comptime App: type) type {
         }
 
         fn commandHandleMcp(ctx: *anyopaque, rest: []const u8) !void {
+            if (comptime !@hasDecl(App, "runMcpVerbs")) return;
             const app: *App = @ptrCast(@alignCast(ctx));
-            const result = try app.mcpCommandProvider().handle(app.alloc, rest, .{
-                .home = io_mod.getenv("HOME"),
-                .list_ctx = @ptrCast(app),
-                .summarize_servers = summarizeMcpServers,
-                .list_servers_and_tools = listMcpServersAndTools,
-                .auth_ctx = @ptrCast(app),
-                .validate_authentication_server = validateMcpAuthenticationServer,
-                .authenticate_server = authenticateMcpServer,
-                .logout_server = logoutMcpServer,
-                .feature_ctx = @ptrCast(app),
-                .list_resources = listMcpResources,
-                .read_resource = readMcpResource,
-                .list_prompts = listMcpPrompts,
-                .get_prompt = getMcpPrompt,
-                .complete_prompt = completeMcpPrompt,
-                .complete_resource = completeMcpResource,
-            });
-            defer result.deinit(app.alloc);
-            const command_body = switch (result.display) {
-                .block => |text| text,
-                .line => |text| text,
-            };
-
-            var reload_notice: ?[]u8 = null;
-            defer if (reload_notice) |notice| app.alloc.free(notice);
-            var reload_warning = false;
-            if (result.reload) {
-                app.beginMcpReload() catch |err| {
-                    reload_warning = true;
-                    reload_notice = if (result.report_reload)
-                        try app.alloc.dupe(
-                            u8,
-                            "MCP configuration could not be reloaded. Your existing MCP servers are still active. Check the configuration and run /mcp list for details before trying again.",
-                        )
-                    else
-                        try std.fmt.allocPrint(
-                            app.alloc,
-                            "{s}\nMCP configuration could not be reloaded. Your existing MCP servers are still active. Check the configuration and run /mcp list for details before trying again.",
-                            .{command_body},
-                        );
-                    debug_trace.logf("mcp", "profile reload retained current runtime err={s}", .{@errorName(err)});
-                    const notice = reload_notice.?;
-                    try app.writeDomainNotice(.{ .topic = "mcp", .tone = .warning, .body = notice }, true);
-                    return;
-                };
-                const started = "MCP reconnection started. Your existing MCP servers will stay active while the new configuration is checked.";
-                reload_notice = if (result.report_reload)
-                    try app.alloc.dupe(u8, started)
-                else
-                    try std.fmt.allocPrint(
-                        app.alloc,
-                        "{s}\n{s}",
-                        .{ command_body, started },
-                    );
+            if (comptime !runtime_profile.allows(App, .mcp)) {
+                try app.writeDomainNotice(.{
+                    .topic = "mcp",
+                    .tone = .warning,
+                    .body = "MCP servers are unavailable in this host; the embedding app provides MCP tools.",
+                }, true);
+                return;
             }
-            const body = reload_notice orelse command_body;
-            try app.writeDomainNotice(.{
-                .topic = "mcp",
-                .tone = if (reload_warning) .warning else .neutral,
-                .body = body,
-            }, true);
-        }
-
-        fn listMcpServersAndTools(ctx: *anyopaque, alloc: std.mem.Allocator) ![]u8 {
-            const app: *App = @ptrCast(@alignCast(ctx));
-            return app.listMcpServersAndTools(alloc);
-        }
-
-        fn summarizeMcpServers(ctx: *anyopaque, alloc: std.mem.Allocator) ![]u8 {
-            const app: *App = @ptrCast(@alignCast(ctx));
-            return app.summarizeMcpServers(alloc);
-        }
-
-        fn listMcpResources(
-            ctx: *anyopaque,
-            alloc: std.mem.Allocator,
-            server_name: []const u8,
-            templates: bool,
-        ) ![]u8 {
-            if (comptime !@hasDecl(App, "acquireMcpRuntime")) {
-                return error.McpRuntimeUnavailable;
-            }
-            const app: *App = @ptrCast(@alignCast(ctx));
-            var lease = app.acquireMcpRuntime() orelse return error.McpRuntimeUnavailable;
-            defer lease.deinit();
-            var result = try lease.runtime.listResources(alloc, server_name, templates, null, .unrestricted);
-            defer result.deinit(alloc);
-            var out: std.Io.Writer.Allocating = .init(alloc);
-            defer out.deinit();
-            try out.writer.print("MCP {s} from {s} ({d}):\n", .{
-                if (templates) "resource templates" else "resources",
-                server_name,
-                result.items.len,
-            });
-            for (result.items) |item| {
-                try out.writer.print("  {s} :: {s}", .{ item.server_name, item.uri });
-                try out.writer.print(" — {s}", .{item.title orelse item.name});
-                try out.writer.writeByte('\n');
-            }
-            return try out.toOwnedSlice();
-        }
-
-        fn readMcpResource(
-            ctx: *anyopaque,
-            alloc: std.mem.Allocator,
-            server_name: []const u8,
-            uri: []const u8,
-        ) ![]u8 {
-            if (comptime !@hasDecl(App, "acquireMcpRuntime")) {
-                return error.McpRuntimeUnavailable;
-            }
-            const app: *App = @ptrCast(@alignCast(ctx));
-            var lease = app.acquireMcpRuntime() orelse return error.McpRuntimeUnavailable;
-            defer lease.deinit();
-            var protocol_diagnostic: ?[]u8 = null;
-            defer if (protocol_diagnostic) |diagnostic| alloc.free(diagnostic);
-            var result = lease.runtime.readResource(alloc, server_name, uri, .{
-                .protocol_diagnostic = &protocol_diagnostic,
-            }) catch |err| {
-                if (err == error.McpProtocolError) {
-                    if (protocol_diagnostic) |diagnostic| {
-                        protocol_diagnostic = null;
-                        return diagnostic;
-                    }
-                }
-                return err;
-            };
-            defer result.deinit(alloc);
-            var out: std.Io.Writer.Allocating = .init(alloc);
-            defer out.deinit();
-            try out.writer.print("[untrusted MCP resource content] {s} :: {s}\n", .{ result.server_name, result.uri });
-            for (result.contents) |content| {
-                try out.writer.print("\n{s}", .{content.uri});
-                if (content.mime_type) |mime_type| try out.writer.print(" ({s})", .{mime_type});
-                try out.writer.writeByte('\n');
-                switch (content.data) {
-                    .text => |text| try out.writer.writeAll(text),
-                    .blob => |blob| try out.writer.print("<base64 blob: {d} bytes encoded>", .{blob.len}),
-                }
-                try out.writer.writeByte('\n');
-            }
-            return try out.toOwnedSlice();
-        }
-
-        fn listMcpPrompts(ctx: *anyopaque, alloc: std.mem.Allocator, server_name: []const u8) ![]u8 {
-            if (comptime !@hasDecl(App, "acquireMcpRuntime")) {
-                return error.McpRuntimeUnavailable;
-            }
-            const app: *App = @ptrCast(@alignCast(ctx));
-            var lease = app.acquireMcpRuntime() orelse return error.McpRuntimeUnavailable;
-            defer lease.deinit();
-            var result = try lease.runtime.listPrompts(alloc, server_name, null, .unrestricted);
-            defer result.deinit(alloc);
-            var out: std.Io.Writer.Allocating = .init(alloc);
-            defer out.deinit();
-            try out.writer.print("MCP prompts from {s} ({d}):\n", .{ server_name, result.items.len });
-            for (result.items) |item| {
-                try out.writer.print("  {s} :: {s}", .{ item.server_name, item.name });
-                if (item.title) |label| {
-                    try out.writer.print(" — {s}", .{label});
-                } else if (item.description) |label| {
-                    try out.writer.print(" — {s}", .{label});
-                }
-                if (item.arguments.len > 0) {
-                    try out.writer.writeAll(" [");
-                    for (item.arguments, 0..) |argument, index| {
-                        if (index > 0) try out.writer.writeAll(", ");
-                        try out.writer.print("{s}{s}", .{ argument.name, if (argument.required) "*" else "" });
-                    }
-                    try out.writer.writeByte(']');
-                }
-                try out.writer.writeByte('\n');
-            }
-            return try out.toOwnedSlice();
-        }
-
-        fn getMcpPrompt(
-            ctx: *anyopaque,
-            alloc: std.mem.Allocator,
-            server_name: []const u8,
-            prompt_name: []const u8,
-            arguments_json: []const u8,
-        ) ![]u8 {
-            if (comptime !@hasDecl(App, "acquireMcpRuntime")) {
-                return error.McpRuntimeUnavailable;
-            }
-            const app: *App = @ptrCast(@alignCast(ctx));
-            var lease = app.acquireMcpRuntime() orelse return error.McpRuntimeUnavailable;
-            defer lease.deinit();
-            var protocol_diagnostic: ?[]u8 = null;
-            defer if (protocol_diagnostic) |diagnostic| alloc.free(diagnostic);
-            var result = lease.runtime.getPrompt(alloc, server_name, prompt_name, arguments_json, .{
-                .protocol_diagnostic = &protocol_diagnostic,
-            }) catch |err| {
-                if (err == error.McpProtocolError) {
-                    if (protocol_diagnostic) |diagnostic| {
-                        protocol_diagnostic = null;
-                        return diagnostic;
-                    }
-                }
-                return err;
-            };
-            defer result.deinit(alloc);
-            var out: std.Io.Writer.Allocating = .init(alloc);
-            defer out.deinit();
-            try out.writer.print("[untrusted MCP prompt content] {s} :: {s}\n", .{ result.server_name, result.name });
-            if (result.description) |description| try out.writer.print("{s}\n", .{description});
-            for (result.messages) |message| {
-                try out.writer.print("\n{s} ({s}):\n{s}\n", .{
-                    @tagName(message.role),
-                    @tagName(message.content_kind),
-                    message.content_json,
-                });
-            }
-            return try out.toOwnedSlice();
-        }
-
-        fn completeMcpPrompt(
-            ctx: *anyopaque,
-            alloc: std.mem.Allocator,
-            server_name: []const u8,
-            prompt_name: []const u8,
-            argument_name: []const u8,
-            value: []const u8,
-        ) ![]u8 {
-            if (comptime !@hasDecl(App, "acquireMcpRuntime")) {
-                return error.McpRuntimeUnavailable;
-            }
-            const app: *App = @ptrCast(@alignCast(ctx));
-            var lease = app.acquireMcpRuntime() orelse return error.McpRuntimeUnavailable;
-            defer lease.deinit();
-            var result = try lease.runtime.completePromptArgument(
-                alloc,
-                server_name,
-                prompt_name,
-                .{ .name = argument_name, .value = value },
-                &.{},
-                null,
-                .unrestricted,
-            );
-            defer result.deinit(alloc);
-            return renderMcpCompletions(alloc, &result);
-        }
-
-        fn completeMcpResource(
-            ctx: *anyopaque,
-            alloc: std.mem.Allocator,
-            server_name: []const u8,
-            uri_template: []const u8,
-            variable_name: []const u8,
-            value: []const u8,
-        ) ![]u8 {
-            if (comptime !@hasDecl(App, "acquireMcpRuntime")) {
-                return error.McpRuntimeUnavailable;
-            }
-            const app: *App = @ptrCast(@alignCast(ctx));
-            var lease = app.acquireMcpRuntime() orelse return error.McpRuntimeUnavailable;
-            defer lease.deinit();
-            var result = try lease.runtime.completeResourceTemplateArgument(
-                alloc,
-                server_name,
-                uri_template,
-                .{ .name = variable_name, .value = value },
-                &.{},
-                null,
-                .unrestricted,
-            );
-            defer result.deinit(alloc);
-            return renderMcpCompletions(alloc, &result);
-        }
-
-        fn renderMcpCompletions(alloc: std.mem.Allocator, result: *const mcp_runtime.CompletionResult) ![]u8 {
-            var out: std.Io.Writer.Allocating = .init(alloc);
-            defer out.deinit();
-            try out.writer.print("MCP completions from {s} ({d}", .{ result.server_name, result.values.len });
-            if (result.total) |total| try out.writer.print(" of {d}", .{total});
-            try out.writer.writeAll("):\n");
-            for (result.values) |value| try out.writer.print("  {s}\n", .{value});
-            if (result.has_more == true) try out.writer.writeAll("  … more available\n");
-            return try out.toOwnedSlice();
-        }
-
-        fn authenticateMcpServer(
-            ctx: *anyopaque,
-            name: []const u8,
-        ) !mcp_command_provider.AuthenticationStart {
-            if (comptime !@hasDecl(App, "startMcpAuthentication")) {
-                return error.McpAuthenticationUnavailable;
-            }
-            const app: *App = @ptrCast(@alignCast(ctx));
-            return app.startMcpAuthentication(name);
-        }
-
-        fn validateMcpAuthenticationServer(ctx: *anyopaque, name: []const u8) !void {
-            if (comptime !@hasDecl(App, "acquireMcpRuntime")) {
-                return error.McpAuthenticationUnavailable;
-            }
-            const app: *App = @ptrCast(@alignCast(ctx));
-            var lease = app.acquireMcpRuntime() orelse return error.McpServerNotFound;
-            defer lease.deinit();
-            try lease.runtime.validateAuthenticationServer(name);
-        }
-
-        fn logoutMcpServer(
-            ctx: *anyopaque,
-            name: []const u8,
-        ) !mcp_command_provider.LogoutResult {
-            if (comptime !@hasDecl(App, "acquireMcpRuntime")) {
-                return error.McpAuthenticationUnavailable;
-            }
-            const app: *App = @ptrCast(@alignCast(ctx));
-            if (comptime @hasDecl(App, "mcpAuthenticationPending")) {
-                if (app.mcpAuthenticationPending(name)) return .{ .busy = true };
-            }
-            var lease = app.acquireMcpRuntime() orelse return error.McpServerNotFound;
-            defer lease.deinit();
-            const result = try lease.runtime.logoutServer(name);
-            return .{
-                .removed = result.removed,
-                .revocation_failed = result.revocation_failed,
-            };
+            const command = std.mem.trim(u8, rest, " \t");
+            // `/mcp` alone opens the menu, and `/mcp VERB` runs the verbs
+            // `fx mcp` has.
+            if (command.len > 0) return app.runMcpVerbs(command);
+            closeOtherMenusForMcp(app, agents.screenAgentOf(app));
+            app.openMcpHostMenu();
+            app.shell.render_requests.request(.footer);
         }
 
         noinline fn commandHandleSkills(ctx: *anyopaque, rest: []const u8) !void {
@@ -1450,12 +995,76 @@ pub fn Handlers(comptime App: type) type {
             const provider = app.skillsCommandProvider();
             const command = provider.parseCommand(rest);
 
-            try app.reloadSkills();
-            try writeSkillDiagnosticNotice(app);
+            if (comptime @hasDecl(App, "requestSkillsRefresh")) switch (command) {
+                .list => {
+                    const generation = try app.requestSkillsRefresh();
+                    try app.skills.queueRefreshAction(app.alloc, generation, .list);
+                    try collectSkillsRefreshFacts(app, agents.screenAgentOf(app));
+                    return;
+                },
+                .show => |name| {
+                    const generation = try app.requestSkillsRefresh();
+                    try app.skills.queueRefreshAction(
+                        app.alloc,
+                        generation,
+                        .{ .show = name },
+                    );
+                    try collectSkillsRefreshFacts(app, agents.screenAgentOf(app));
+                    return;
+                },
+                .install, .create, .remove, .path, .usage => {},
+            };
+            try executeSkillsCommand(app, agents.screenAgentOf(app), provider, command);
+            try collectSkillsRefreshFacts(app, agents.screenAgentOf(app));
+        }
+
+        pub fn collectSkillsRefreshFacts(app: *App, agent: *AppAgent) !void {
+            var ready = app.skills.takeReadyRefreshAction() orelse return;
+            defer ready.deinit(app.alloc);
+            if (!ready.succeeded) {
+                try app.writeDomainNotice(.{
+                    .topic = "skills",
+                    .tone = .@"error",
+                    .body = if (ready.action == .startup_notice)
+                        "Skills could not be loaded. Run /skills to try again."
+                    else
+                        "Skills could not be refreshed. The previous catalog was not shown as current.",
+                }, true);
+                return;
+            }
+            switch (ready.action) {
+                .startup_notice => try app_bootstrap_runtime.Runtime(App).writeSkillDiagnosticsNotice(app, agent),
+                .list => try executeSkillsCommand(
+                    app,
+                    agent,
+                    app.skillsCommandProvider(),
+                    .list,
+                ),
+                .show => |name| try executeSkillsCommand(
+                    app,
+                    agent,
+                    app.skillsCommandProvider(),
+                    .{ .show = name },
+                ),
+                .notice => |body| try app.writeDomainNotice(.{
+                    .topic = noticeTopicForBody("skills", body),
+                    .tone = .neutral,
+                    .body = body,
+                }, true),
+            }
+        }
+
+        fn executeSkillsCommand(
+            app: *App,
+            agent: *AppAgent,
+            provider: skill_commands.Provider,
+            command: skill_commands.Command,
+        ) !void {
+            try writeSkillDiagnosticNotice(app, agent);
 
             switch (command) {
                 .install => |install| {
-                    const install_notice = try std.fmt.allocPrint(app.alloc, "Installing from {s}...", .{install.source});
+                    const install_notice = try app.alloc.print("Installing from {s}...", .{install.source});
                     defer app.alloc.free(install_notice);
                     try app.writeDomainNotice(.{
                         .topic = "skills",
@@ -1487,6 +1096,11 @@ pub fn Handlers(comptime App: type) type {
             try applySkillsCommandResult(app, &result);
         }
 
+        /// Usage lines name the command; a topic tag would repeat it.
+        fn noticeTopicForBody(comptime default: []const u8, body: []const u8) []const u8 {
+            return if (std.mem.startsWith(u8, body, "usage:")) "" else default;
+        }
+
         fn findSkillForProvider(ctx: *anyopaque, name: []const u8) ?skill_commands.SkillInfo {
             const app: *App = @ptrCast(@alignCast(ctx));
             var fallback: ?skill_runtime.Skill = null;
@@ -1507,7 +1121,7 @@ pub fn Handlers(comptime App: type) type {
             };
         }
 
-        fn writeSkillDiagnosticNotice(app: *App) !void {
+        fn writeSkillDiagnosticNotice(app: *App, agent: *AppAgent) !void {
             if (app.skills.diagnostics.len == 0) return;
 
             var out: std.Io.Writer.Allocating = .init(app.alloc);
@@ -1515,13 +1129,14 @@ pub fn Handlers(comptime App: type) type {
             try skill_runtime.writeDiagnosticSummary(app.alloc, &out.writer, app.skills.diagnostics);
             const body = try out.toOwnedSlice();
             defer app.alloc.free(body);
-            if (comptime @hasField(App, "session") and @hasDecl(@TypeOf(app.session), "claimContextNotice")) {
-                _ = try app.session.claimContextNotice(app.alloc, body);
+            if (comptime agents.hasAgentField(App, "session") and @hasDecl(@TypeOf(agent.session), "claimContextNotice")) {
+                _ = try agent.session.claimContextNotice(app.alloc, body);
             }
             try app.writeDomainNotice(.{
                 .topic = "skills",
                 .tone = .warning,
                 .body = body,
+                .visibility = .full_only,
             }, true);
         }
 
@@ -1541,12 +1156,15 @@ pub fn Handlers(comptime App: type) type {
                     }
                 },
                 .notice => |notice| {
-                    try app.writeDomainNotice(.{
-                        .topic = "skills",
-                        .tone = .neutral,
-                        .body = notice.text,
-                    }, true);
-                    if (notice.reload) try app.reloadSkills();
+                    if (notice.reload and comptime @hasDecl(App, "requestSkillsRefresh")) {
+                        try queueSkillsNoticeAfterRefresh(app, notice.text);
+                    } else {
+                        try app.writeDomainNotice(.{
+                            .topic = noticeTopicForBody("skills", notice.text),
+                            .tone = .neutral,
+                            .body = notice.text,
+                        }, true);
+                    }
                 },
                 .installed => |install_result| {
                     var installed_notice: std.Io.Writer.Allocating = .init(app.alloc);
@@ -1558,14 +1176,29 @@ pub fn Handlers(comptime App: type) type {
 
                     const msg = try installed_notice.toOwnedSlice();
                     defer app.alloc.free(msg);
-                    try app.writeDomainNotice(.{
-                        .topic = "skills",
-                        .tone = .neutral,
-                        .body = std.mem.trimEnd(u8, msg, "\n"),
-                    }, true);
-                    try app.reloadSkills();
+                    if (comptime @hasDecl(App, "requestSkillsRefresh")) {
+                        try queueSkillsNoticeAfterRefresh(
+                            app,
+                            std.mem.trimEnd(u8, msg, "\n"),
+                        );
+                    } else {
+                        try app.writeDomainNotice(.{
+                            .topic = "skills",
+                            .tone = .neutral,
+                            .body = std.mem.trimEnd(u8, msg, "\n"),
+                        }, true);
+                    }
                 },
             }
+        }
+
+        fn queueSkillsNoticeAfterRefresh(app: *App, body: []const u8) !void {
+            const generation = try app.requestSkillsRefresh();
+            try app.skills.queueRefreshAction(
+                app.alloc,
+                generation,
+                .{ .notice = body },
+            );
         }
 
         fn closeModelMenuIfPresent(app: *App) void {
@@ -1580,17 +1213,29 @@ pub fn Handlers(comptime App: type) type {
             }
         }
 
+        /// Closes every footer menu and panel, so another can open in its place.
+        pub fn closeFooterMenus(app: *App) void {
+            if (comptime @hasField(App, "skills")) app.skills.closeMenu();
+            if (comptime @hasField(App, "model_cache")) app.model_cache.closeMenu();
+            closeHelpMenuIfPresent(app);
+            app.input_runtime.settings_menu.close();
+            closeInlineCommandMenusIfPresent(app);
+        }
+
         fn closeInlineCommandMenusIfPresent(app: *App) void {
+            if (comptime @hasDecl(App, "closeAgentsMenu")) app.closeAgentsMenu();
             if (comptime !@hasField(App, "input_runtime")) return;
             const InputRuntime = @TypeOf(app.input_runtime);
             if (comptime @hasField(InputRuntime, "statusline_menu")) app.input_runtime.statusline_menu.close();
-            if (comptime @hasField(InputRuntime, "usage_menu")) app.input_runtime.usage_menu.close(app.alloc);
+            if (comptime @hasField(InputRuntime, "info_panel")) app.input_runtime.info_panel.close();
+            if (comptime @hasField(InputRuntime, "usage_menu")) closeUsageMenu(app);
             if (comptime @hasField(InputRuntime, "workspace_menu")) app.input_runtime.workspace_menu.close();
+            if (comptime @hasField(InputRuntime, "effort_menu")) app.input_runtime.effort_menu.close(app.alloc);
         }
 
         fn commandCopyLast(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            const last_reply = app.session.lastAssistantReply() orelse {
+            const last_reply = agents.screenAgentOf(app).session.lastAssistantReply() orelse {
                 try app.writeDomainNotice(.{
                     .topic = "clipboard",
                     .tone = .neutral,
@@ -1626,11 +1271,13 @@ pub fn Handlers(comptime App: type) type {
 
         fn commandCompactHistory(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            try app_session_runtime.Runtime(App).compactHistory(app);
+            if (comptime @hasDecl(App, "request_context_compaction")) {
+                return app.request_context_compaction(agents.screenAgentOf(app));
+            }
             try app.writeDomainNotice(.{
                 .topic = "context",
                 .tone = .neutral,
-                .body = "Context compacted.",
+                .body = "No context to compact.",
             }, true);
         }
 
@@ -1655,26 +1302,105 @@ pub fn Handlers(comptime App: type) type {
             try session_commands.Commands(App).handleSettings(app, rest);
         }
 
-        fn commandHandleAlias(ctx: *anyopaque, _: []const u8) !void {
-            const app: *App = @ptrCast(@alignCast(ctx));
-            try app.writeDomainNotice(.{
-                .topic = "aliases",
-                .tone = .neutral,
-                .body = "Aliases are not yet configurable.",
-            }, true);
-        }
-
         fn commandShowCredits(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            var snapshot = app.creditsProvider().fetch(app.alloc, .{
+            // The lookup runs in a `std.Io` task so a slow Gateway or issuer
+            // never holds the input loop; `collectCreditsFacts` writes its result.
+            if (comptime @hasField(App, "credits_lookup") and !@import("builtin").single_threaded) {
+                return startCreditsLookup(app);
+            }
+            const input: gateway_provider.CreditsLookupInput = .{
                 .credential = app.auth.apiKey(),
                 .credential_source = if (comptime @hasDecl(@TypeOf(app.auth), "credentialSource"))
                     app.auth.credentialSource()
                 else
                     null,
                 .tenant = app.auth.gatewayTeam(),
-            });
+            };
+            var snapshot = app.creditsProvider().fetch(app.alloc, input);
             defer snapshot.deinit(app.alloc);
+            try writeCreditsNotice(app, snapshot, .current_credential);
+        }
+
+        const CreditsLookupArgs = struct {
+            input: gateway_provider.CreditsLookupInput,
+            renewal: ?credits_lookup.Renewal,
+        };
+
+        fn creditsLookupArgs(app: *App) CreditsLookupArgs {
+            // A due token still names the session; the task renews it before
+            // asking for credits.
+            const queued = app.auth.queuedPromptCredential();
+            const source = app.auth.credentialSource();
+            const renewal: ?credits_lookup.Renewal = if (source) |active|
+                if (credentials.sourceRefreshable(active) and app.auth.credentialNeedsRefresh())
+                    .{ .transport = app.auth.oauthTransport(), .source = active, .account_id = app.auth.accountId() }
+                else
+                    null
+            else
+                null;
+            return .{
+                .input = .{
+                    .credential = if (queued) |credential| credential.api_key else null,
+                    .credential_source = source,
+                    .tenant = if (queued) |credential| credential.gateway_team else null,
+                },
+                .renewal = renewal,
+            };
+        }
+
+        fn startCreditsLookup(app: *App) !void {
+            const args = creditsLookupArgs(app);
+            const started = app.credits_lookup.start(app.creditsProvider(), args.input, args.renewal, tokenPassEpoch(app)) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                debug_trace.logf("credits", "lookup start failed err={s}", .{@errorName(err)});
+                return app.writeDomainNotice(.{
+                    .topic = "credits",
+                    .tone = .@"error",
+                    .body = "fx could not start a background task to check credits. Try again.",
+                }, true);
+            };
+            try app.writeDomainNotice(.{
+                .topic = "credits",
+                .tone = .neutral,
+                .body = switch (started) {
+                    .started => "Checking credits…",
+                    .busy => "Credits are still loading.",
+                },
+            }, true);
+        }
+
+        /// Writes the `/credits` result once its background lookup finishes,
+        /// after adopting a credential the lookup renewed.
+        pub fn collectCreditsFacts(app: *App) !void {
+            if (comptime !@hasField(App, "credits_lookup")) return;
+            var result = app.credits_lookup.take() orelse return;
+            defer result.deinit();
+            if (result.renewed) |*renewed| try app.adoptRenewedCredential(renewed);
+            // A reply that started before the credential changed says
+            // nothing about the current team's Token Pass.
+            const current = result.epoch == tokenPassEpoch(app);
+            if (!current) debug_trace.logf("credits", "token pass reply ignored reason=credential_changed", .{});
+            try writeCreditsNotice(app, result.snapshot, if (current) .current_credential else .earlier_credential);
+        }
+
+        fn tokenPassEpoch(app: *App) u32 {
+            if (comptime !@hasField(App, "model_cache")) return 0;
+            return app.model_cache.token_pass_epoch;
+        }
+
+        /// Which credential a credits reply belongs to.
+        const ReplyFor = enum {
+            /// The credential fx uses now: the reply may update Token Pass state.
+            current_credential,
+            /// An earlier credential: show the reply, but it says nothing
+            /// about the current team.
+            earlier_credential,
+        };
+
+        /// Writes the credits notice, and records what it says about Token
+        /// Pass when it belongs to the current credential.
+        fn writeCreditsNotice(app: *App, snapshot: output_contracts.CreditsSnapshot, reply_for: ReplyFor) !void {
             const text = snapshot.renderInteractiveBody(app.alloc) catch {
                 try app.writeDomainNotice(.{
                     .topic = "credits",
@@ -1689,6 +1415,22 @@ pub fn Handlers(comptime App: type) type {
                 .tone = if (snapshot.err_message == null) .neutral else .@"error",
                 .body = text,
             }, true);
+            if (reply_for == .earlier_credential) return;
+            if (comptime @hasField(App, "model_cache")) {
+                if (snapshot.err_message == null) {
+                    if (token_pass_check.answerOf(snapshot)) |answer| {
+                        token_pass_check.Runtime(App).record(app, answer, "credits");
+                    } else if (app.model_cache.tokenPassStatus() == .active) {
+                        // The team uses Token Pass, but this reply does not
+                        // mention Token Pass: point at the tab that has it.
+                        try app.writeDomainNotice(.{
+                            .topic = "credits",
+                            .tone = .neutral,
+                            .body = "Token Pass credit is a separate balance. See it in the Token Pass tab: " ++ token_pass.dashboard_url,
+                        }, true);
+                    }
+                }
+            }
         }
 
         fn commandPasteClipboard(ctx: *anyopaque) !void {
@@ -1696,9 +1438,14 @@ pub fn Handlers(comptime App: type) type {
             try image_commands.Commands(App).attachClipboard(app);
         }
 
-        fn commandToggleFast(ctx: *anyopaque) !void {
+        fn commandHandleFast(ctx: *anyopaque, rest: []const u8) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
-            try session_commands.Commands(App).toggleFast(app);
+            try session_commands.Commands(App).handleFast(app, agents.screenAgentOf(app), rest);
+        }
+
+        fn commandHandleUltrafast(ctx: *anyopaque, rest: []const u8) !void {
+            const app: *App = @ptrCast(@alignCast(ctx));
+            try session_commands.Commands(App).handleUltrafast(app, agents.screenAgentOf(app), rest);
         }
 
         fn commandHandleStatusline(ctx: *anyopaque, rest: []const u8) !void {
@@ -1721,6 +1468,11 @@ pub fn Handlers(comptime App: type) type {
             try handleNotificationsCommand(app, rest);
         }
 
+        fn commandHandleShell(ctx: *anyopaque, rest: []const u8) !void {
+            const app: *App = @ptrCast(@alignCast(ctx));
+            try handleShellCommand(app, rest);
+        }
+
         fn commandHandleWorkspace(ctx: *anyopaque, rest: []const u8) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
             if (comptime !@hasDecl(App, "workspaceAccess")) {
@@ -1734,7 +1486,7 @@ pub fn Handlers(comptime App: type) type {
             if (std.mem.trim(u8, rest, " \t").len == 0) {
                 refreshWorkspaceAvailabilityForList(app) catch |err| {
                     const reason = output_contracts.workspaceErrorMessage(err) orelse "workspace refresh failed";
-                    const message = try std.fmt.allocPrint(app.alloc, "Workspace refresh rejected: {s}", .{reason});
+                    const message = try app.alloc.print("Workspace refresh rejected: {s}", .{reason});
                     defer app.alloc.free(message);
                     try app.writeDomainNotice(.{
                         .topic = "workspace",
@@ -1757,958 +1509,29 @@ pub fn Handlers(comptime App: type) type {
 
         fn commandShowVersion(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
+            var label_buf: [update_target.max_version_label_bytes]u8 = undefined;
+            const build: update_target.CurrentBuild = .{
+                .channel = if (@hasDecl(App, "build_update_channel")) App.build_update_channel else .stable,
+                .version = App.app_version,
+                .revision = if (@hasDecl(App, "build_revision")) App.build_revision else "",
+            };
+            const label = try build.writeVersionLabel(&label_buf);
             try app.writeDomainNotice(.{
                 .topic = "version",
                 .tone = .neutral,
-                .body = App.app_version,
+                .body = label,
             }, true);
         }
 
-        fn commandUnknown(ctx: *anyopaque, _: []const u8) !void {
+        fn commandUnknown(ctx: *anyopaque, cmd: []const u8) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
             try app.writeDomainNotice(.{
                 .topic = "command",
                 .tone = .@"error",
-                .body = "Unknown command. Try /help.",
+                .body = command_router.removedSlashNotice(cmd) orelse "Unknown command. Try /help.",
             }, true);
         }
     };
-}
-
-const trace_transcript_max_line_bytes: usize = 300;
-
-fn traceFilePermissions() std.Io.File.Permissions {
-    const builtin = @import("builtin");
-    return switch (builtin.os.tag) {
-        .windows => .default_file,
-        else => compat.filePermissionsFromMode(0o600),
-    };
-}
-
-fn writeTraceReportFile(alloc: std.mem.Allocator, contents: []const u8) ![]u8 {
-    const tmp_dir = io_mod.getenv("TMPDIR") orelse "/tmp";
-    const trimmed = std.mem.trimEnd(u8, tmp_dir, "/");
-    const now_ms = io_mod.milliTimestamp();
-    const now_secs: i64 = @max(@divFloor(now_ms, 1000), 0);
-    const epoch_secs: std.time.epoch.EpochSeconds = .{ .secs = @intCast(now_secs) };
-    const day_seconds = epoch_secs.getDaySeconds();
-    const year_day = epoch_secs.getEpochDay().calculateYearDay();
-    const month_day = year_day.calculateMonthDay();
-    var attempts: u8 = 0;
-    while (attempts < 8) : (attempts += 1) {
-        var random_bytes: [6]u8 = undefined;
-        io_mod.getIo().random(&random_bytes);
-        const random_hex = std.fmt.bytesToHex(random_bytes, .lower);
-        const path = try std.fmt.allocPrint(alloc, "{s}/fx-trace-{d}-{d:0>2}-{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{s}.md", .{
-            trimmed,
-            year_day.year,
-            month_day.month.numeric(),
-            month_day.day_index + 1,
-            day_seconds.getHoursIntoDay(),
-            day_seconds.getMinutesIntoHour(),
-            day_seconds.getSecondsIntoMinute(),
-            random_hex,
-        });
-        errdefer alloc.free(path);
-
-        var file = std.Io.Dir.createFileAbsolute(io_mod.getIo(), path, .{
-            .truncate = false,
-            .exclusive = true,
-            .permissions = traceFilePermissions(),
-        }) catch |err| switch (err) {
-            error.PathAlreadyExists => {
-                alloc.free(path);
-                continue;
-            },
-            else => return err,
-        };
-        defer file.close(io_mod.getIo());
-        try file.writeStreamingAll(io_mod.getIo(), contents);
-        try file.sync(io_mod.getIo());
-
-        return path;
-    }
-    return error.PathAlreadyExists;
-}
-
-fn buildTraceReport(app: anytype) ![]u8 {
-    const App = @TypeOf(app.*);
-    const builtin = @import("builtin");
-
-    var out: std.Io.Writer.Allocating = .init(app.alloc);
-    defer out.deinit();
-
-    try out.writer.writeAll("# fx trace\n\n");
-    try out.writer.writeAll("Private diagnostic report. It may include prompts, file paths, command output, and file snippets.\n\n");
-
-    try out.writer.writeAll("## Summary\n");
-    const now_secs: i64 = @divFloor(io_mod.milliTimestamp(), 1000);
-    if (now_secs >= 0) {
-        const epoch_secs: std.time.epoch.EpochSeconds = .{ .secs = @intCast(now_secs) };
-        const day_seconds = epoch_secs.getDaySeconds();
-        const year_day = epoch_secs.getEpochDay().calculateYearDay();
-        const month_day = year_day.calculateMonthDay();
-        try out.writer.print("generated: {d}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z\n", .{
-            year_day.year,
-            month_day.month.numeric(),
-            month_day.day_index + 1,
-            day_seconds.getHoursIntoDay(),
-            day_seconds.getMinutesIntoHour(),
-            day_seconds.getSecondsIntoMinute(),
-        });
-    }
-    const build_options = @import("build_options");
-    try out.writer.print("version: {s} ({s})\n", .{ App.app_version, build_options.git_commit });
-    try out.writer.print("platform: {s}/{s}\n", .{ @tagName(builtin.os.tag), @tagName(builtin.cpu.arch) });
-    try out.writer.print("build: {s}\n", .{@tagName(builtin.mode)});
-    try out.writer.print("model: {s}\n", .{provider_runtime.model(app)});
-    if (app.fast_mode) try out.writer.writeAll("fast_mode: on\n");
-    const perm_label = permissions.permissionModeLabel(app.permission_engine.mode);
-    try out.writer.print("permission_mode: {s}\n", .{perm_label});
-    try out.writer.print("workspace: {s}\n", .{app.workspace_root});
-
-    try writeCurrentStateSummary(&out.writer, app, app.alloc);
-    try writeProblemsSummary(&out.writer, app, app.alloc);
-    try writeLastInterruptedDetail(&out.writer, app.session.history.items, app.alloc);
-    try writeNetworkCallsSummary(&out.writer);
-    try writeToolCallsSummary(&out.writer, app.alloc);
-    try writeSubagentsSummary(&out.writer, app.alloc, &app.subagents);
-    try writePermissionsSummary(&out.writer, app.permission_engine.grants.items);
-    try writeRuntimeContextSummary(&out.writer, app, app.alloc);
-    try writeRendererState(&out.writer, app, app.alloc);
-
-    if (app.shell.entries.items.len > 0) {
-        try out.writer.writeAll("\n## Transcript Timeline\n");
-        try out.writer.writeAll("ansi stripped; only obvious secrets masked\n");
-        try writeTranscriptTimeline(&out.writer, app.alloc, app.shell.entries.items);
-    } else {
-        try out.writer.writeAll("\n## Transcript Timeline\n(empty)\n");
-    }
-
-    const trace_path: ?[]const u8 = debug_trace.activeLogPath() orelse io_mod.getenv("FX_TRACE_LOG");
-    if (trace_path) |path| {
-        try writeTraceLogTail(&out.writer, app.alloc, path);
-    }
-
-    return try out.toOwnedSlice();
-}
-
-fn mcpServerStateLabel(state: mcp_runtime.ServerState) []const u8 {
-    return switch (state) {
-        .disconnected => "disconnected",
-        .disabled => "disabled",
-        .ready => "ready",
-        .failed => "failed",
-    };
-}
-
-noinline fn writeMaskedInline(writer: *std.Io.Writer, alloc: std.mem.Allocator, text: []const u8) !void {
-    const masked = try text_utils.maskSecrets(alloc, text);
-    defer if (masked.ptr != text.ptr) alloc.free(masked);
-    try writer.writeAll(masked);
-}
-
-fn writeCurrentStateSummary(writer: *std.Io.Writer, app: anytype, alloc: std.mem.Allocator) !void {
-    const App = @TypeOf(app.*);
-    try writer.writeAll("\n## Current State\n");
-    if (comptime @hasField(App, "session_persistence")) {
-        if (app_session_runtime.Runtime(App).activeSessionId(app)) |id| {
-            try writer.print("session_id: {s}\n", .{id});
-        }
-        const session_dir =
-            try app_session_runtime.Runtime(App).activeSessionDisplayPath(
-                app,
-                alloc,
-            );
-        if (session_dir) |dir| {
-            defer alloc.free(dir);
-            try writer.print("session_dir: {s}\n", .{dir});
-        }
-    }
-    if (comptime @hasField(App, "agent_step_limit")) try writer.print("agent_step_limit: {d}\n", .{app.agent_step_limit});
-    if (comptime @hasField(App, "effort")) try writer.print("effort: {s}\n", .{app.effort.label()});
-    if (comptime @hasField(App, "total_input_tokens") and @hasField(App, "total_output_tokens")) {
-        try writer.print("tokens_total: {d}->{d}\n", .{ app.total_input_tokens, app.total_output_tokens });
-    }
-    if (comptime @hasField(App, "total_web_search_requests")) {
-        try writer.print("web_search_requests_total: {d}\n", .{app.total_web_search_requests});
-    }
-    try writeAuthStateSummary(writer, app);
-    try writeProcessSummary(writer, alloc);
-    if (comptime @hasField(App, "worker")) {
-        const snapshot = app.worker.snapshotState(alloc) catch null;
-        if (snapshot) |state| {
-            defer state.deinit(alloc);
-            try writer.print("worker: processing={s} queued={d} cancel={s}\n", .{ boolLabel(state.processing), state.queued_count, boolLabel(state.cancel_requested) });
-            if (state.pending_permission_request) |request| {
-                try writer.writeAll("pending_permission: ");
-                try writeMaskedInline(writer, alloc, request.label);
-                try writer.writeByte('\n');
-            }
-        }
-        const pending_questions = app.worker.snapshotPendingQuestionBatch(alloc) catch null;
-        if (pending_questions) |questions| {
-            defer questions.deinit(alloc);
-            try writer.print("pending_questions: {d}\n", .{questions.entries.len});
-            for (questions.entries, 0..) |entry, idx| {
-                if (idx >= 3) {
-                    try writer.print("  ... {d} more pending questions\n", .{questions.entries.len - idx});
-                    break;
-                }
-                try writer.writeAll("  - ");
-                try writeMaskedInline(writer, alloc, entry.question);
-                try writer.print(" options={d}\n", .{entry.options.len});
-            }
-        }
-    }
-    if (comptime @hasField(App, "pending_images")) {
-        if (app.pending_images.items.len > 0) {
-            try writer.print("pending_images: {d}\n", .{app.pending_images.items.len});
-            for (app.pending_images.items, 0..) |image, idx| {
-                if (idx >= 3) {
-                    try writer.print("  ... {d} more pending images\n", .{app.pending_images.items.len - idx});
-                    break;
-                }
-                try writer.print("  - media={s} path=", .{image.media_type});
-                try writeMaskedInline(writer, alloc, image.path);
-                try writer.writeByte('\n');
-            }
-        }
-    }
-    if (comptime @hasField(App, "context_enabled") and @hasField(App, "context_snapshot")) {
-        try writer.print("project_context: enabled={s}", .{boolLabel(app.context_enabled)});
-        const context_bytes = app.context_snapshot.modelVisibleBytes();
-        if (context_bytes.len > 0) try writer.print(" bytes={d}", .{context_bytes.len}) else try writer.writeAll(" not_loaded");
-        try writer.writeByte('\n');
-    }
-    try writeDebugEnvSummary(writer, alloc);
-    if (comptime @hasField(App, "stream")) {
-        try writer.print("stream: active={s} chunks={d} reads={d} lists={d} writes={d} edits={d} commands={d} subagents={d}", .{
-            boolLabel(app.stream.active),
-            app.stream.chunks,
-            app.stream.read_count,
-            app.stream.list_count,
-            app.stream.write_count,
-            app.stream.edit_count,
-            app.stream.command_count,
-            app.stream.subagent_count,
-        });
-        if (app.stream.last_activity_kind) |kind| try writer.print(" last_activity={s}", .{@tagName(kind)});
-        try writer.writeByte('\n');
-    }
-    try writer.print("terminal: {d} cols x {d} rows\n", .{ app.shell.layout.cols, app.shell.layout.rows });
-    try writer.print("metrics: ansi_bytes={d} full_redraws={d} debounced_resizes={d} footer_updates={d} stream_chunks={d}\n", .{
-        app.metrics.ansi_bytes,
-        app.metrics.full_redraws,
-        app.metrics.debounced_resizes,
-        app.metrics.footer_line_updates,
-        app.metrics.stream_chunks,
-    });
-}
-
-fn writeProcessSummary(writer: *std.Io.Writer, alloc: std.mem.Allocator) !void {
-    const pid = std.c.getpid();
-    try writer.print("process: pid={d}", .{compat.pidInt(pid)});
-    if (countOpenFileDescriptors()) |fd_count| try writer.print(" open_fds={d}", .{fd_count});
-    try writer.writeByte('\n');
-
-    const ps = processMemorySnapshot(alloc, pid) catch null;
-    if (ps) |text| {
-        defer alloc.free(text);
-        const trimmed = std.mem.trim(u8, text, " \t\r\n");
-        if (trimmed.len > 0) {
-            try writer.writeAll("process_memory:\n");
-            var it = std.mem.splitScalar(u8, trimmed, '\n');
-            while (it.next()) |line| {
-                try writer.writeAll("  ");
-                try writer.writeAll(std.mem.trimEnd(u8, line, " \t\r"));
-                try writer.writeByte('\n');
-            }
-        }
-    }
-}
-
-fn countOpenFileDescriptors() ?usize {
-    const builtin = @import("builtin");
-    const fd_dir = switch (builtin.os.tag) {
-        .linux => "/proc/self/fd",
-        .macos => "/dev/fd",
-        else => return null,
-    };
-    var dir = std.Io.Dir.openDirAbsolute(io_mod.getIo(), fd_dir, .{ .iterate = true }) catch return null;
-    defer dir.close(io_mod.getIo());
-
-    var count: usize = 0;
-    var it = dir.iterate();
-    while (it.next(io_mod.getIo()) catch return null) |entry| {
-        if (std.mem.eql(u8, entry.name, ".") or std.mem.eql(u8, entry.name, "..")) continue;
-        count += 1;
-    }
-    return count;
-}
-
-fn processMemorySnapshot(alloc: std.mem.Allocator, pid: std.c.pid_t) ![]u8 {
-    const pid_text = try std.fmt.allocPrint(alloc, "{d}", .{compat.pidInt(pid)});
-    defer alloc.free(pid_text);
-    const result = try std.process.run(alloc, io_mod.getIo(), .{
-        .argv = &.{ "ps", "-o", "pid,ppid,rss,vsz,etime,stat", "-p", pid_text },
-    });
-    defer alloc.free(result.stderr);
-    if (result.term != .exited or result.term.exited != 0) {
-        alloc.free(result.stdout);
-        return error.ProcessSnapshotFailed;
-    }
-    return result.stdout;
-}
-
-fn writeDebugEnvSummary(writer: *std.Io.Writer, alloc: std.mem.Allocator) !void {
-    try writer.print("FX_TRACE: {s}\n", .{if (envTruthy("FX_TRACE")) "on" else "off"});
-    if (debug_trace.activeLogPath() orelse io_mod.getenv("FX_TRACE_LOG")) |path| {
-        try writer.writeAll("trace_log: ");
-        try writeMaskedInline(writer, alloc, path);
-        try writer.writeByte('\n');
-    }
-}
-
-fn envTruthy(name: []const u8) bool {
-    const raw = io_mod.getenv(name) orelse return false;
-    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
-    return std.ascii.eqlIgnoreCase(trimmed, "1") or
-        std.ascii.eqlIgnoreCase(trimmed, "true") or
-        std.ascii.eqlIgnoreCase(trimmed, "yes") or
-        std.ascii.eqlIgnoreCase(trimmed, "on");
-}
-
-fn writeAuthStateSummary(writer: *std.Io.Writer, app: anytype) !void {
-    const App = @TypeOf(app.*);
-    if (comptime !@hasField(App, "auth")) return;
-
-    const auth_view = app.auth.view();
-    try writer.print(
-        "auth: source={s} refreshable={s} gateway_team={s}\n",
-        .{
-            auth_view.activeSourceLabel(),
-            boolLabel(auth_view.refreshable),
-            auth_view.gatewayTeamStatus().label(),
-        },
-    );
-}
-
-fn writeProblemsSummary(writer: *std.Io.Writer, app: anytype, alloc: std.mem.Allocator) !void {
-    try writer.writeAll("\n## Problems\n");
-    var count: usize = 0;
-
-    const state = app.worker.snapshotState(alloc) catch null;
-    if (state) |snapshot| {
-        defer snapshot.deinit(alloc);
-        if (snapshot.processing or app.stream.active) {
-            count += 1;
-            try writer.print("- report captured an active turn; state may be partial processing={s} stream_active={s} queued={d}\n", .{ boolLabel(snapshot.processing), boolLabel(app.stream.active), snapshot.queued_count });
-        }
-    }
-
-    if (lastInterruptedTurn(app.session.history.items)) |entry| {
-        count += 1;
-        try writer.writeAll("- interrupted turn");
-        if (entry.tool_call) |call| try writer.print(" in_flight_tool={s}", .{call.name});
-        if (entry.completed_tool_names.len > 0) try writer.print(" completed_tools={d}", .{entry.completed_tool_names.len});
-        try writer.writeByte('\n');
-    }
-
-    var network_buf: [diagnostics.network_ring_capacity]diagnostics.NetworkCall = undefined;
-    const network_n = diagnostics.snapshotNetworkCalls(&network_buf);
-    var network_reported: usize = 0;
-    var ni = network_n;
-    while (ni > 0 and network_reported < 3) {
-        ni -= 1;
-        const call = network_buf[ni];
-        if (!networkCallIsError(call)) continue;
-        count += 1;
-        network_reported += 1;
-        try writer.writeAll("- network ");
-        try writeNetworkCallCompact(writer, call);
-    }
-
-    var tool_buf: [diagnostics.tool_call_ring_capacity]diagnostics.ToolCallMetric = undefined;
-    const tool_n = diagnostics.snapshotToolCalls(&tool_buf);
-    var tool_reported: usize = 0;
-    var ti = tool_n;
-    while (ti > 0 and tool_reported < 5) {
-        ti -= 1;
-        const call = tool_buf[ti];
-        if (call.ok) continue;
-        count += 1;
-        tool_reported += 1;
-        try writer.writeAll("- tool ");
-        try writeToolCallCompact(writer, call);
-    }
-
-    const entries = app.subagents.snapshotEntries(alloc) catch &.{};
-    defer if (entries.len > 0) alloc.free(entries);
-    for (entries) |entry| {
-        if (entry.status != .failed) continue;
-        count += 1;
-        try writer.print("- subagent failed id={s} label=", .{entry.id});
-        try writeMaskedInline(writer, alloc, entry.label);
-        try writer.writeByte('\n');
-    }
-
-    var mcp_lease = if (comptime @hasDecl(@TypeOf(app.*), "acquireMcpRuntime"))
-        app.acquireMcpRuntime()
-    else
-        null;
-    defer if (mcp_lease) |*lease| lease.deinit();
-    if (mcp_lease) |lease| {
-        const mcp = lease.runtime;
-        if (mcp.isDiscovering()) {
-            count += 1;
-            try writer.writeAll("- mcp discovery in progress\n");
-        } else {
-            var diagnostics_snapshot = try mcp.snapshotServerDiagnostics(alloc);
-            defer diagnostics_snapshot.deinit(alloc);
-            for (diagnostics_snapshot.items) |server| {
-                if (server.state != .failed) continue;
-                count += 1;
-                try writer.print("- mcp server failed name={s}", .{server.name});
-                if (server.last_error) |err| {
-                    try writer.writeAll(" error=");
-                    try writeMaskedInline(writer, alloc, err);
-                }
-                try writer.writeByte('\n');
-            }
-        }
-    }
-
-    if (count == 0) try writer.writeAll("- no obvious errors captured in recent network, tool, subagent, or MCP state\n");
-}
-
-fn writeRuntimeContextSummary(writer: *std.Io.Writer, app: anytype, alloc: std.mem.Allocator) !void {
-    try writer.writeAll("\n## Runtime Context\n");
-    try writer.print("TERM: {s}\n", .{io_mod.getenv("TERM") orelse "(unset)"});
-    try writer.print("TERM_PROGRAM: {s}\n", .{io_mod.getenv("TERM_PROGRAM") orelse "(unset)"});
-    try writer.print("LANG: {s}\n", .{io_mod.getenv("LANG") orelse "(unset)"});
-
-    const tasks = app.background.snapshotTasks(alloc) catch null;
-    if (tasks) |snapshot| {
-        defer snapshot.deinit(alloc);
-        if (snapshot.items.len == 0) {
-            try writer.writeAll("background_tasks: none\n");
-        } else {
-            try writer.print("background_tasks ({d}):\n", .{snapshot.items.len});
-            for (snapshot.items) |task| {
-                try writer.print("  - id={d} state={s} pid={s} cwd=", .{ task.id, @tagName(task.state), task.pid });
-                try writeMaskedInline(writer, alloc, task.cwd);
-                try writer.writeAll(" command=");
-                try writeMaskedInline(writer, alloc, task.command);
-                try writer.writeAll(" log=");
-                try writeMaskedInline(writer, alloc, task.log_path);
-                if (task.server_url) |url| {
-                    try writer.writeAll(" url=");
-                    try writeMaskedInline(writer, alloc, url);
-                }
-                try writer.writeByte('\n');
-            }
-        }
-    }
-
-    var mcp_lease = if (comptime @hasDecl(@TypeOf(app.*), "acquireMcpRuntime"))
-        app.acquireMcpRuntime()
-    else
-        null;
-    defer if (mcp_lease) |*lease| lease.deinit();
-    if (mcp_lease) |lease| {
-        const mcp = lease.runtime;
-        if (mcp.isDiscovering()) {
-            try writer.writeAll("mcp_servers: discovery in progress\n");
-        } else {
-            var diagnostics_snapshot = try mcp.snapshotServerDiagnostics(alloc);
-            defer diagnostics_snapshot.deinit(alloc);
-            if (diagnostics_snapshot.items.len == 0) {
-                try writer.writeAll("mcp_servers: none\n");
-            } else {
-                try writer.print("mcp_servers ({d}):\n", .{diagnostics_snapshot.items.len});
-                for (diagnostics_snapshot.items) |server| {
-                    try writer.print("  - {s} state={s} tools={d} command=", .{ server.name, mcpServerStateLabel(server.state), server.tool_count });
-                    try writeMaskedInline(writer, alloc, server.command);
-                    try writer.writeByte('\n');
-                    if (server.last_error) |err| {
-                        try writer.writeAll("    error: ");
-                        try writeMaskedInline(writer, alloc, err);
-                        try writer.writeByte('\n');
-                    }
-                }
-            }
-        }
-    } else {
-        try writer.writeAll("mcp_servers: runtime not loaded\n");
-    }
-}
-
-fn writeRendererState(writer: *std.Io.Writer, app: anytype, alloc: std.mem.Allocator) !void {
-    const transcript_commit = app.shell.transcriptCommitDiagnostic();
-    try writer.writeAll("\n## Renderer State\n");
-    try writer.print(
-        "layout: cols={d} rows={d} content_bottom={d} divider_top={d} input_row={d}\n",
-        .{ app.shell.layout.cols, app.shell.layout.rows, app.shell.layout.content_bottom, app.shell.layout.divider_top_row, app.shell.layout.input_row },
-    );
-    try writer.print(
-        "cursor: row={d} col={d} viewport_top={d} owned_top={d} last_visible_top={d} last_start_line={d} partial_skip={d}\n",
-        .{
-            app.shell.cursor_row,
-            app.shell.cursor_col,
-            app.shell.viewport_top_row,
-            app.shell.owned_top_row,
-            app.shell.last_visible_transcript_top_row,
-            app.shell.last_visible_transcript_start_line,
-            app.shell.last_visible_transcript_partial_skip_rows,
-        },
-    );
-    try writer.print(
-        "transcript: bytes={d} entries={d} last_rendered_cols={d} dirty={s} has_painted={s} commit_state={s} committed_start_line={d} pending_compact={s}\n",
-        .{
-            app.shell.transcript.items.len,
-            app.shell.entries.items.len,
-            app.shell.last_rendered_cols,
-            boolLabel(app.shell.transcript_band_dirty),
-            boolLabel(app.shell.has_painted_transcript),
-            @tagName(transcript_commit.state),
-            transcript_commit.stable_start_line orelse 0,
-            boolLabel(app.shell.pending_scroll_compact),
-        },
-    );
-    try writer.print(
-        "replaceable: active={s} row={d} start={d}\n",
-        .{ boolLabel(app.shell.replaceable_last_line), app.shell.replaceable_row, app.shell.replaceable_start },
-    );
-
-    const grid = app.shell.shadow_vt orelse {
-        try writer.writeAll("shadow_grid: unavailable\n");
-        return;
-    };
-    try writer.print(
-        "shadow_grid: cols={d} rows={d} cursor={d},{d} visible={s} sync_active={s}\n",
-        .{ grid.cols, grid.rows, grid.cursor_row, grid.cursor_col, boolLabel(grid.cursor_visible), boolLabel(grid.sync_active) },
-    );
-    try writer.writeAll("shadow_grid_visible_rows:\n");
-    var emitted_any = false;
-    var row: u16 = 1;
-    while (row <= grid.rows) : (row += 1) {
-        var row_text: std.ArrayList(u8) = .empty;
-        defer row_text.deinit(alloc);
-        try grid.rowTextTrimmed(row, &row_text);
-        const trimmed = std.mem.trimEnd(u8, row_text.items, " \t\r");
-        if (trimmed.len == 0) continue;
-        emitted_any = true;
-        const masked = try text_utils.maskSecrets(alloc, trimmed);
-        defer if (masked.ptr != trimmed.ptr) alloc.free(masked);
-        try writer.print("  {d:0>3}: {s}\n", .{ row, masked });
-    }
-    if (!emitted_any) try writer.writeAll("  (empty)\n");
-}
-
-fn boolLabel(value: bool) []const u8 {
-    return if (value) "true" else "false";
-}
-
-fn lastInterruptedTurn(items: []const types.HistoryTurn) ?types.InterruptedHistoryTurn {
-    if (items.len == 0) return null;
-    return switch (items[items.len - 1]) {
-        .interrupted => |entry| entry,
-        else => null,
-    };
-}
-
-const trace_tool_args_max_bytes: usize = 1200;
-
-fn networkCallIsError(call: diagnostics.NetworkCall) bool {
-    return call.errorName().len > 0 or (call.status != 0 and call.status >= 400);
-}
-
-fn writeNetworkCallCompact(writer: *std.Io.Writer, call: diagnostics.NetworkCall) !void {
-    try writeTraceTimestampUtc(writer, call.started_at_ms);
-    try writer.print(" model={s}", .{call.model()});
-    if (call.kind != .gateway) try writer.print(" kind={s}", .{@tagName(call.kind)});
-    if (call.subagent_id != 0) try writer.print(" source=subagent#{d}", .{call.subagent_id}) else try writer.writeAll(" source=parent");
-    if (call.errorName().len > 0) {
-        try writer.print(" err={s}", .{call.errorName()});
-    } else if (call.status != 0) {
-        try writer.print(" status={d}", .{call.status});
-    }
-    try writer.print(" duration={d}ms bytes={d}", .{ call.duration_ms, call.response_bytes });
-    if (call.input_tokens > 0 or call.output_tokens > 0) try writer.print(" tokens={d}->{d}", .{ call.input_tokens, call.output_tokens });
-    if (call.is_web_search) try writer.print(" web_search_requests={d}", .{call.web_search_requests});
-    if (call.terminalStopReason().len > 0) try writer.print(" stop_reason={s}", .{call.terminalStopReason()});
-    if (call.turn_id != 0) try writer.print(" turn={d}", .{call.turn_id});
-    if (call.step_id != 0) try writer.print(" step={d}", .{call.step_id});
-    if (call.gatewaySchemaDiagnostic().len > 0) try writer.print(" gateway_schema=\"{s}\"", .{call.gatewaySchemaDiagnostic()});
-    if (call.gatewayRequestShape().len > 0) try writer.print(" request_shape=\"{s}\"", .{call.gatewayRequestShape()});
-    try writer.writeByte('\n');
-}
-
-fn writeNetworkCallsSummary(writer: *std.Io.Writer) !void {
-    var buf: [diagnostics.network_ring_capacity]diagnostics.NetworkCall = undefined;
-    const n = diagnostics.snapshotNetworkCalls(&buf);
-    if (n == 0) {
-        try writer.writeAll("\n## Network Calls\n(none recorded)\n");
-        return;
-    }
-
-    var ok_count: u32 = 0;
-    var error_count: u32 = 0;
-    var total_ms: u64 = 0;
-    var max_ms: u32 = 0;
-    var min_ms: u32 = std.math.maxInt(u32);
-    for (buf[0..n]) |call| {
-        if (networkCallIsError(call)) error_count += 1 else ok_count += 1;
-        total_ms += call.duration_ms;
-        if (call.duration_ms > max_ms) max_ms = call.duration_ms;
-        if (call.duration_ms < min_ms) min_ms = call.duration_ms;
-    }
-    const avg_ms: u64 = if (n > 0) total_ms / n else 0;
-
-    try writer.print("\n## Network Calls\nlast={d} ok={d} errors={d} avg={d}ms min={d}ms max={d}ms\n", .{ n, ok_count, error_count, avg_ms, min_ms, max_ms });
-    for (buf[0..n]) |call| {
-        try writeNetworkCallCompact(writer, call);
-    }
-}
-
-fn writePermissionsSummary(writer: *std.Io.Writer, grants: []const types.PermissionGrant) !void {
-    if (grants.len == 0) {
-        try writer.writeAll("\n## Permissions\npermission grants: none\n");
-        return;
-    }
-    try writer.print("\n## Permissions\npermission grants ({d}):\n", .{grants.len});
-    for (grants) |grant| {
-        try writer.print("  - {s} :: {s}\n", .{ grant.tool_name, grant.target_path });
-    }
-}
-
-fn writeSubagentsSummary(writer: *std.Io.Writer, alloc: std.mem.Allocator, controller: anytype) !void {
-    const entries = controller.snapshotEntries(alloc) catch {
-        try writer.writeAll("\n## Subagents\n(snapshot failed)\n");
-        return;
-    };
-    defer alloc.free(entries);
-    if (entries.len == 0) {
-        try writer.writeAll("\n## Subagents\n(none)\n");
-        return;
-    }
-    try writer.print("\n## Subagents\ncount={d}\n", .{entries.len});
-    for (entries) |entry| {
-        try writer.print("[{s}] ", .{entry.id});
-        try writeMaskedInline(writer, alloc, entry.label);
-        try writer.print(" status={s} unread={d}", .{ ui_subagents.statusLabelPublic(entry.status), entry.unread_count });
-        if (entry.external_busy) try writer.writeAll(" external_busy=true");
-        try writer.writeByte('\n');
-    }
-}
-
-fn writeToolCallCompact(writer: *std.Io.Writer, call: diagnostics.ToolCallMetric) !void {
-    try writeTraceTimestampUtc(writer, call.started_at_ms);
-    try writer.print(" name={s} status={s} duration={d}ms", .{ call.name(), if (call.ok) "ok" else "err", call.duration_ms });
-    if (call.subagent_id != 0) try writer.print(" source=subagent#{d}", .{call.subagent_id}) else try writer.writeAll(" source=parent");
-    try writer.writeByte('\n');
-}
-
-noinline fn writeToolCallsSummary(writer: *std.Io.Writer, alloc: std.mem.Allocator) !void {
-    var buf: [diagnostics.tool_call_ring_capacity]diagnostics.ToolCallMetric = undefined;
-    const n = diagnostics.snapshotToolCalls(&buf);
-    if (n == 0) {
-        try writer.writeAll("\n## Tool Calls\n(none recorded)\n");
-        return;
-    }
-
-    var ok_count: u32 = 0;
-    var error_count: u32 = 0;
-    var total_ms: u64 = 0;
-    for (buf[0..n]) |call| {
-        if (call.ok) ok_count += 1 else error_count += 1;
-        total_ms += call.duration_ms;
-    }
-
-    try writer.print("\n## Tool Calls\nlast={d} ok={d} errors={d} total={d}ms\n", .{ n, ok_count, error_count, total_ms });
-    if (error_count > 0) {
-        try writer.writeAll("errors first:\n");
-        for (buf[0..n]) |call| {
-            if (call.ok) continue;
-            try writeToolCallCompact(writer, call);
-            try writeToolFieldBlock(writer, alloc, "args", call.args(), call.args_len, call.args_total_bytes);
-            try writeToolFieldBlock(writer, alloc, "result", call.result(), call.result_len, call.result_total_bytes);
-        }
-        try writer.writeAll("recent successes (compact):\n");
-    } else {
-        try writer.writeAll("recent successes (compact):\n");
-    }
-    for (buf[0..n]) |call| {
-        if (!call.ok) continue;
-        try writeToolCallCompact(writer, call);
-        try writeToolFieldBlock(writer, alloc, "args", call.args(), call.args_len, call.args_total_bytes);
-        try writeToolResultPreview(writer, alloc, call.result(), call.result_total_bytes);
-    }
-}
-
-fn writeToolResultPreview(writer: *std.Io.Writer, alloc: std.mem.Allocator, body: []const u8, total_bytes: u32) !void {
-    if (total_bytes == 0) return;
-    const raw_trimmed = std.mem.trim(u8, body, " \t\r\n");
-    const masked = try text_utils.maskSecrets(alloc, raw_trimmed);
-    defer if (masked.ptr != raw_trimmed.ptr) alloc.free(masked);
-    const trimmed = std.mem.trim(u8, masked, " \t\r\n");
-    if (trimmed.len == 0) return;
-
-    const preview = firstUsefulPreviewLine(trimmed);
-    try writer.writeAll("  result_preview: ");
-    if (preview.len > 180) {
-        try writer.writeAll(preview[0..180]);
-        try writer.writeAll(" ...");
-    } else {
-        try writer.writeAll(preview);
-    }
-    if (total_bytes > preview.len) try writer.print(" ({d} bytes total)", .{total_bytes});
-    try writer.writeByte('\n');
-}
-
-fn firstUsefulPreviewLine(text: []const u8) []const u8 {
-    var it = std.mem.splitScalar(u8, text, '\n');
-    while (it.next()) |line| {
-        const trimmed = std.mem.trim(u8, line, " \t\r");
-        if (trimmed.len == 0) continue;
-        if (std.mem.eql(u8, trimmed, ":")) continue;
-        return trimmed;
-    }
-    return text[0..@min(text.len, 180)];
-}
-
-fn writeToolFieldBlock(writer: *std.Io.Writer, alloc: std.mem.Allocator, label: []const u8, body: []const u8, body_len: u16, total_bytes: u32) !void {
-    if (total_bytes == 0) return;
-    const raw_trimmed = std.mem.trim(u8, body, " \t\r\n");
-    const masked = try text_utils.maskSecrets(alloc, raw_trimmed);
-    defer if (masked.ptr != raw_trimmed.ptr) alloc.free(masked);
-    const trimmed = std.mem.trim(u8, masked, " \t\r\n");
-    if (trimmed.len == 0) return;
-
-    if (std.mem.findScalar(u8, trimmed, '\n') == null) {
-        try writer.print("  {s}: {s}", .{ label, trimmed });
-        if (total_bytes > body_len) {
-            try writer.print(" ... ({d} more bytes)", .{total_bytes - body_len});
-        }
-        try writer.writeByte('\n');
-        return;
-    }
-
-    try writer.print("  {s}:\n", .{label});
-    var it = std.mem.splitScalar(u8, trimmed, '\n');
-    while (it.next()) |line| {
-        try writer.print("    {s}\n", .{std.mem.trimEnd(u8, line, " \t\r")});
-    }
-    if (total_bytes > body_len) {
-        try writer.print("    ... ({d} more bytes)\n", .{total_bytes - body_len});
-    }
-}
-
-fn writeLastInterruptedDetail(writer: *std.Io.Writer, items: []const types.HistoryTurn, alloc: std.mem.Allocator) !void {
-    if (items.len == 0) return;
-    const last = items[items.len - 1];
-    switch (last) {
-        .interrupted => |t| {
-            try writer.writeAll("\n## Interrupted Turn\nlast turn was interrupted by user\n");
-            if (t.tool_call) |call| {
-                try writer.print("  in_flight_tool: {s}\n", .{call.name});
-                if (call.arguments_json.len > 0) {
-                    try writer.writeAll("  in_flight_args:\n");
-                    if (call.arguments_json.len > trace_tool_args_max_bytes) {
-                        try writer.writeAll("    ");
-                        try writeMaskedInline(writer, alloc, call.arguments_json[0..trace_tool_args_max_bytes]);
-                        try writer.print("\n    ... (truncated, {d} more bytes)\n", .{call.arguments_json.len - trace_tool_args_max_bytes});
-                    } else {
-                        try writer.writeAll("    ");
-                        try writeMaskedInline(writer, alloc, call.arguments_json);
-                        try writer.writeByte('\n');
-                    }
-                }
-            }
-            if (t.completed_tool_names.len > 0) {
-                try writer.print("  completed_tools ({d}):", .{t.completed_tool_names.len});
-                for (t.completed_tool_names) |name| try writer.print(" {s}", .{name});
-                try writer.writeByte('\n');
-            }
-        },
-        else => {},
-    }
-}
-
-const trace_tail_bytes: usize = 6 * 1024;
-const trace_max_lines: usize = 80;
-
-fn writeTraceLogTail(writer: *std.Io.Writer, alloc: std.mem.Allocator, path: []const u8) !void {
-    var file = std.Io.Dir.openFileAbsolute(io_mod.getIo(), path, .{}) catch return;
-    defer file.close(io_mod.getIo());
-
-    var stat_buf: std.Io.File.Stat = undefined;
-    stat_buf = file.stat(io_mod.getIo()) catch return;
-    const total_size: usize = @intCast(stat_buf.size);
-    if (total_size == 0) return;
-
-    const read_size = @min(total_size, trace_tail_bytes);
-    const offset: u64 = total_size - read_size;
-
-    const buf = alloc.alloc(u8, read_size) catch return;
-    defer alloc.free(buf);
-    const n = io_mod.readFilePositionalAll(&file, buf, offset) catch return;
-    if (n == 0) return;
-
-    try writer.print("\n## Trace Tail\npath={s} last_bytes={d}\n", .{ path, n });
-    try writer.writeAll("only obvious secrets masked\n");
-    if (offset > 0) try writer.writeAll("... (older lines truncated)\n");
-
-    var lines: std.ArrayList([]const u8) = .empty;
-    defer lines.deinit(alloc);
-    var it = std.mem.splitScalar(u8, buf[0..n], '\n');
-    while (it.next()) |line| {
-        const trimmed = std.mem.trimEnd(u8, line, " \t\r");
-        if (trimmed.len == 0) continue;
-        try lines.append(alloc, trimmed);
-    }
-
-    const start = if (lines.items.len > trace_max_lines)
-        lines.items.len - trace_max_lines
-    else
-        0;
-
-    for (lines.items[start..]) |line| {
-        const masked = try text_utils.maskSecrets(alloc, line);
-        defer if (masked.ptr != line.ptr) alloc.free(masked);
-        if (masked.len > trace_transcript_max_line_bytes) {
-            try writer.writeAll(masked[0..trace_transcript_max_line_bytes]);
-            try writer.writeAll(" ...\n");
-        } else {
-            try writer.writeAll(masked);
-            try writer.writeByte('\n');
-        }
-    }
-}
-
-fn writeTraceTimestampUtc(writer: *std.Io.Writer, ms: i64) !void {
-    if (ms <= 0) {
-        try writer.writeAll("[----------T--:--:--Z]");
-        return;
-    }
-    const secs: u64 = @intCast(@divFloor(ms, 1000));
-    const ms_part: u64 = @intCast(@mod(ms, 1000));
-    const epoch_secs: std.time.epoch.EpochSeconds = .{ .secs = @intCast(secs) };
-    const day_seconds = epoch_secs.getDaySeconds();
-    const year_day = epoch_secs.getEpochDay().calculateYearDay();
-    const month_day = year_day.calculateMonthDay();
-    try writer.print("[{d}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}Z]", .{
-        year_day.year,
-        month_day.month.numeric(),
-        month_day.day_index + 1,
-        day_seconds.getHoursIntoDay(),
-        day_seconds.getMinutesIntoHour(),
-        day_seconds.getSecondsIntoMinute(),
-        ms_part,
-    });
-}
-
-noinline fn writeTranscriptTimeline(writer: *std.Io.Writer, alloc: std.mem.Allocator, entries: anytype) !void {
-    var emitted_any = false;
-    for (entries) |entry| {
-        const ts = entry.createdAtMs();
-        var rendered_payload: ?[]u8 = null;
-        defer if (rendered_payload) |text| alloc.free(text);
-        const kind: []const u8 = switch (entry) {
-            .raw_bytes => "raw",
-            .user_turn => "user",
-            .assistant_turn => "assistant",
-            .assistant_table => "assistant table",
-            .assistant_code_block => "assistant code block",
-            .assistant_thematic_rule => "assistant thematic rule",
-            .semantic_notice => "semantic notice",
-        };
-        const text: []const u8 = switch (entry) {
-            .raw_bytes => |e| e.bytes,
-            .user_turn => |e| e.turn.text,
-            .assistant_turn => |e| e.segments.text.items,
-            .assistant_table => |e| blk: {
-                var table_text: std.ArrayList(u8) = .empty;
-                errdefer table_text.deinit(alloc);
-                try assistant_presentation.renderTablePayload(alloc, e.table, &table_text);
-                rendered_payload = try table_text.toOwnedSlice(alloc);
-                break :blk rendered_payload.?;
-            },
-            .assistant_code_block => |e| blk: {
-                var code_text: std.ArrayList(u8) = .empty;
-                errdefer code_text.deinit(alloc);
-                try assistant_presentation.renderCodeBlockPayload(alloc, e.block, &code_text);
-                rendered_payload = try code_text.toOwnedSlice(alloc);
-                break :blk rendered_payload.?;
-            },
-            .assistant_thematic_rule => blk: {
-                var rule_text: std.ArrayList(u8) = .empty;
-                errdefer rule_text.deinit(alloc);
-                try assistant_presentation.writeHorizontalRule(alloc, &rule_text);
-                rendered_payload = try rule_text.toOwnedSlice(alloc);
-                break :blk rendered_payload.?;
-            },
-            .semantic_notice => |e| blk: {
-                const rendered = try transcript_blocks.renderSemanticNotice(
-                    alloc,
-                    .{
-                        .topic = e.topic,
-                        .tone = e.tone,
-                        .body = e.body,
-                        .visibility = e.visibility,
-                    },
-                    .{},
-                    std.math.maxInt(u16),
-                );
-                rendered_payload = rendered;
-                break :blk rendered;
-            },
-        };
-        if (text.len == 0) continue;
-
-        const body = switch (entry) {
-            .assistant_thematic_rule => try renderThematicRuleTimelineBody(alloc, text),
-            else => try renderTimelineEntryBody(alloc, text),
-        };
-        defer alloc.free(body);
-        if (body.len == 0) continue;
-
-        if (emitted_any) try writer.writeByte('\n');
-        try writeTraceTimestampUtc(writer, ts);
-        try writer.print(" {s}\n", .{kind});
-        try writer.writeAll(body);
-        emitted_any = true;
-    }
-    if (!emitted_any) try writer.writeAll("(empty after filtering)\n");
-}
-
-fn renderTimelineEntryBody(alloc: std.mem.Allocator, text: []const u8) ![]u8 {
-    const stripped = try stripAnsiEscapes(alloc, text);
-    defer alloc.free(stripped);
-
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(alloc);
-
-    var it = std.mem.splitScalar(u8, stripped, '\n');
-    while (it.next()) |line| {
-        const trimmed = std.mem.trimEnd(u8, line, " \t\r");
-        if (trimmed.len == 0) continue;
-        if (isBannerNoiseLine(trimmed)) continue;
-        const masked = try text_utils.maskSecrets(alloc, trimmed);
-        defer if (masked.ptr != trimmed.ptr) alloc.free(masked);
-        try out.appendSlice(alloc, "  ");
-        try out.appendSlice(alloc, masked);
-        try out.append(alloc, '\n');
-    }
-    return out.toOwnedSlice(alloc);
-}
-
-fn renderThematicRuleTimelineBody(alloc: std.mem.Allocator, text: []const u8) ![]u8 {
-    const stripped = try stripAnsiEscapes(alloc, text);
-    defer alloc.free(stripped);
-    const trimmed = std.mem.trimEnd(u8, stripped, " \t\r\n");
-    return std.fmt.allocPrint(alloc, "  {s}\n", .{trimmed});
 }
 
 test "workspace slash parser preserves paths with spaces and rejects incomplete actions" {
@@ -2734,12 +1557,18 @@ test "workspace slash parser preserves paths with spaces and rejects incomplete 
 test "workspace mutation admission rejects queue-zero processing gap" {
     const alloc = std.testing.allocator;
     var app = struct {
-        stream: struct { active: bool = false } = .{},
-        worker: worker_runtime.WorkerRuntime = .{},
-    }{};
-    defer app.worker.deinit(alloc);
+        main_agent: struct {
+            stream: struct { active: bool = false } = .{},
+            worker: worker_runtime.WorkerRuntime = .{},
+        } = .{},
 
-    try app.worker.enqueuePrompt(alloc, .{
+        pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
+            return &self.main_agent;
+        }
+    }{};
+    defer app.agent().worker.deinit(alloc);
+
+    try app.agent().worker.enqueuePrompt(alloc, .{
         .prompt = try alloc.dupe(u8, "active turn"),
         .images = &.{},
         .model = try alloc.dupe(u8, "test-model"),
@@ -2748,44 +1577,50 @@ test "workspace mutation admission rejects queue-zero processing gap" {
         .history = try alloc.alloc(types.HistoryTurn, 0),
         .grants = try alloc.alloc(types.PermissionGrant, 0),
     });
-    const active = (try app.worker.waitAndTakeNextPrompt(alloc)).?;
+    const active = (try app.agent().worker.waitAndTakeNextPrompt(alloc)).?;
     defer worker_runtime.freeQueuedPrompt(alloc, active);
 
-    try std.testing.expectEqual(@as(usize, 0), app.worker.queuedPromptCount());
+    try std.testing.expectEqual(@as(usize, 0), app.agent().worker.queuedPromptCount());
     try std.testing.expect(!tryBeginWorkspaceMutation(&app));
 
-    app.worker.finishProcessing();
+    app.agent().worker.finishProcessing();
     try std.testing.expect(tryBeginWorkspaceMutation(&app));
-    app.worker.releaseTurnStartHold();
+    app.agent().worker.releaseTurnStartHold();
 }
 
 test "workspace list refresh waits for an idle turn" {
     const alloc = std.testing.allocator;
     const TestApp = struct {
-        stream: struct { active: bool = false } = .{},
-        worker: worker_runtime.WorkerRuntime = .{},
+        main_agent: struct {
+            stream: struct { active: bool = false } = .{},
+            worker: worker_runtime.WorkerRuntime = .{},
+        } = .{},
         available: bool = true,
         active: bool = true,
         index_refresh_count: usize = 0,
 
-        fn refreshWorkspaceAccess(self: *@This()) !bool {
+        pub fn refreshWorkspaceAccess(self: *@This()) !bool {
             self.available = false;
             self.active = false;
             self.index_refresh_count += 1;
             return true;
         }
+
+        pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
+            return &self.main_agent;
+        }
     };
     var app = TestApp{};
-    defer app.worker.deinit(alloc);
+    defer app.agent().worker.deinit(alloc);
 
-    app.stream.active = true;
+    app.agent().stream.active = true;
     try refreshWorkspaceAvailabilityForList(&app);
     try std.testing.expect(app.available);
     try std.testing.expect(app.active);
     try std.testing.expectEqual(@as(usize, 0), app.index_refresh_count);
 
-    app.stream.active = false;
-    try app.worker.enqueuePrompt(alloc, .{
+    app.agent().stream.active = false;
+    try app.agent().worker.enqueuePrompt(alloc, .{
         .prompt = try alloc.dupe(u8, "active turn"),
         .images = &.{},
         .model = try alloc.dupe(u8, "test-model"),
@@ -2794,7 +1629,7 @@ test "workspace list refresh waits for an idle turn" {
         .history = try alloc.alloc(types.HistoryTurn, 0),
         .grants = try alloc.alloc(types.PermissionGrant, 0),
     });
-    const queued = (try app.worker.waitAndTakeNextPrompt(alloc)).?;
+    const queued = (try app.agent().worker.waitAndTakeNextPrompt(alloc)).?;
     defer worker_runtime.freeQueuedPrompt(alloc, queued);
 
     try refreshWorkspaceAvailabilityForList(&app);
@@ -2802,7 +1637,7 @@ test "workspace list refresh waits for an idle turn" {
     try std.testing.expect(app.active);
     try std.testing.expectEqual(@as(usize, 0), app.index_refresh_count);
 
-    app.worker.finishProcessing();
+    app.agent().worker.finishProcessing();
     try refreshWorkspaceAvailabilityForList(&app);
     try std.testing.expect(!app.available);
     try std.testing.expect(!app.active);
@@ -2815,22 +1650,24 @@ test "workspace list reports refresh rejection without replacing access" {
     const TestApp = struct {
         alloc: std.mem.Allocator,
         workspace_root: []const u8 = "/tmp/workspace",
-        stream: struct { active: bool = false } = .{},
-        worker: worker_runtime.WorkerRuntime = .{},
+        main_agent: struct {
+            stream: struct { active: bool = false } = .{},
+            worker: worker_runtime.WorkerRuntime = .{},
+        } = .{},
         access: Access = .{},
         transcript: std.ArrayList(u8) = .empty,
         last_tone: ?types.NoticeTone = null,
 
         fn deinit(self: *@This()) void {
-            self.worker.deinit(self.alloc);
+            self.agent().worker.deinit(self.alloc);
             self.transcript.deinit(self.alloc);
         }
 
-        fn refreshWorkspaceAccess(_: *@This()) !bool {
+        pub fn refreshWorkspaceAccess(_: *@This()) !bool {
             return error.TooManyDirectories;
         }
 
-        fn workspaceAccess(self: *@This()) *const Access {
+        pub fn workspaceAccess(self: *@This()) *const Access {
             return &self.access;
         }
 
@@ -2842,6 +1679,10 @@ test "workspace list reports refresh rejection without replacing access" {
             self.last_tone = notice.tone;
             try self.transcript.appendSlice(self.alloc, notice.body);
         }
+
+        pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
+            return &self.main_agent;
+        }
     };
 
     var app = TestApp{ .alloc = alloc };
@@ -2852,144 +1693,37 @@ test "workspace list reports refresh rejection without replacing access" {
     try std.testing.expectEqual(@as(usize, 0), app.access.entries.len);
 }
 
-test "trace timeline retains semantic table contents" {
-    const alloc = std.testing.allocator;
-    var entries: std.ArrayList(TranscriptEntry) = .empty;
-    defer {
-        for (entries.items) |*entry| entry.deinit(alloc);
-        entries.deinit(alloc);
-    }
-
-    const table = try assistant_presentation.parseTablePayload(
-        alloc,
-        "| Name | Count |\n" ++
-            "|------|------:|\n" ++
-            "| api | 7 |\n",
-    );
-    try entries.append(alloc, .{ .assistant_table = .{ .id = 1, .table = table } });
-
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try writeTranscriptTimeline(&out.writer, alloc, entries.items);
-
-    try std.testing.expect(std.mem.find(u8, out.written(), "api") != null);
-    try std.testing.expect(std.mem.find(u8, out.written(), "[structured table]") == null);
-}
-
-test "trace timeline retains semantic code block contents" {
-    const alloc = std.testing.allocator;
-    var entries: std.ArrayList(TranscriptEntry) = .empty;
-    defer {
-        for (entries.items) |*entry| entry.deinit(alloc);
-        entries.deinit(alloc);
-    }
-
-    const block = assistant_presentation.CodeBlockPayload{
-        .language = try alloc.dupe(u8, "zig"),
-        .code = try alloc.dupe(u8, "const value = 1;\n"),
-    };
-    try entries.append(alloc, .{ .assistant_code_block = .{ .id = 1, .block = block } });
-
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try writeTranscriptTimeline(&out.writer, alloc, entries.items);
-
-    try std.testing.expect(std.mem.find(u8, out.written(), "assistant code block") != null);
-    try std.testing.expect(std.mem.find(u8, out.written(), "const value = 1;") != null);
-}
-
-test "trace timeline retains the semantic thematic rule adapter" {
-    const alloc = std.testing.allocator;
-    var entries: std.ArrayList(TranscriptEntry) = .empty;
-    defer {
-        for (entries.items) |*entry| entry.deinit(alloc);
-        entries.deinit(alloc);
-    }
-    try entries.append(alloc, .{ .assistant_thematic_rule = .{ .id = 1 } });
-
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try writeTranscriptTimeline(&out.writer, alloc, entries.items);
-
-    try std.testing.expect(std.mem.find(u8, out.written(), "assistant thematic rule") != null);
-    try std.testing.expectEqual(@as(usize, 60), std.mem.count(u8, out.written(), "\xe2\x94\x80"));
-}
-
-fn isBannerNoiseLine(line: []const u8) bool {
-    if (line.len == 0) return true;
-    if (std.mem.find(u8, line, "\xe2\x96\x91") != null) return true;
-    var has_alnum: bool = false;
-    for (line) |c| if (std.ascii.isAlphanumeric(c)) {
-        has_alnum = true;
-        break;
-    };
-    return !has_alnum;
-}
-
-fn stripAnsiEscapes(alloc: std.mem.Allocator, input: []const u8) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(alloc);
-    try out.ensureTotalCapacity(alloc, input.len);
-
-    var i: usize = 0;
-    while (i < input.len) {
-        const c = input[i];
-        if (c == 0x1b and i + 1 < input.len) {
-            const next = input[i + 1];
-            if (next == '[') {
-                // CSI: ESC '[' params... final-byte (0x40-0x7E)
-                i += 2;
-                while (i < input.len) {
-                    const b = input[i];
-                    i += 1;
-                    if (b >= 0x40 and b <= 0x7E) break;
-                }
-                continue;
-            }
-            if (next == ']') {
-                // OSC: ESC ']' ... BEL (0x07) or ESC '\'
-                i += 2;
-                while (i < input.len) {
-                    const b = input[i];
-                    if (b == 0x07) {
-                        i += 1;
-                        break;
-                    }
-                    if (b == 0x1b and i + 1 < input.len and input[i + 1] == '\\') {
-                        i += 2;
-                        break;
-                    }
-                    i += 1;
-                }
-                continue;
-            }
-            // Other ESC sequences: skip ESC + one byte
-            i += 2;
-            continue;
-        }
-        if (c == '\r') {
-            i += 1;
-            continue;
-        }
-        try out.append(alloc, c);
-        i += 1;
-    }
-
-    return out.toOwnedSlice(alloc);
-}
-
 fn handleRenameCommand(app: anytype, rest: []const u8) !void {
     const App = @TypeOf(app.*);
     const SessionRuntime = app_session_runtime.Runtime(App);
-    SessionRuntime.renameActiveSession(app, rest) catch |err| {
+    const agent = agents.screenAgentOf(app);
+    // A rename to the current title is still saved, so it pins the title;
+    // only the notice changes.
+    const previous_title: ?[]u8 = if (SessionRuntime.cachedSessionTitle(agent)) |title|
+        try app.alloc.dupe(u8, title)
+    else
+        null;
+    defer if (previous_title) |title| app.alloc.free(title);
+    SessionRuntime.renameActiveSession(app, agent, rest) catch |err| {
+        if (err == error.EmptyTitle) {
+            // Usage lines name the command; a topic tag would repeat it.
+            try app.writeDomainNotice(
+                .{ .topic = "", .tone = .@"error", .body = "usage: /rename <title>" },
+                true,
+            );
+            return;
+        }
         const body: []const u8 = switch (err) {
-            error.EmptyTitle => "Use: /rename <title>",
-            error.TitleTooLong => "title is too long",
+            error.EmptyTitle => unreachable,
+            error.TitleTooLong => std.fmt.comptimePrint(
+                "title is too long (at most {d} bytes)",
+                .{session_display_metadata.max_title_bytes},
+            ),
+            error.MultilineTitle => "title must be one line",
             error.InvalidTitle => "title must be printable text",
             error.NoActiveSession => "no active session to rename",
             else => {
-                const notice = try std.fmt.allocPrint(
-                    app.alloc,
+                const notice = try app.alloc.print(
                     "renamed for this process but not saved ({s})",
                     .{@errorName(err)},
                 );
@@ -3010,8 +1744,12 @@ fn handleRenameCommand(app: anytype, rest: []const u8) !void {
     };
 
     app.shell.render_requests.request(.footer);
-    const title = SessionRuntime.cachedSessionTitle(app) orelse "";
-    const msg = try std.fmt.allocPrint(app.alloc, "renamed: {s}", .{title});
+    const title = SessionRuntime.cachedSessionTitle(agent) orelse "";
+    const unchanged = if (previous_title) |previous| std.mem.eql(u8, previous, title) else false;
+    const msg = if (unchanged)
+        try app.alloc.print("already named \"{s}\"", .{title})
+    else
+        try app.alloc.print("renamed to \"{s}\"", .{title});
     defer app.alloc.free(msg);
     try app.writeDomainNotice(.{ .topic = "session", .tone = .neutral, .body = msg }, true);
 }
@@ -3020,8 +1758,9 @@ const StatuslineFeedback = enum { announce, silent };
 
 fn parseStatuslineItem(raw: []const u8) ?config_runtime.StatuslineItem {
     const trimmed = std.mem.trim(u8, raw, " \t");
-    inline for (std.meta.fields(config_runtime.StatuslineItem)) |field| {
-        if (std.mem.eql(u8, trimmed, field.name)) return @enumFromInt(field.value);
+    const statusline_item_info = @typeInfo(config_runtime.StatuslineItem).@"enum";
+    inline for (statusline_item_info.field_names, statusline_item_info.field_values) |field_name, field_value| {
+        if (std.mem.eql(u8, trimmed, field_name)) return @fromBackingInt(@intCast(field_value));
     }
     return null;
 }
@@ -3073,8 +1812,7 @@ fn applyStatuslineItem(
     switch (feedback) {
         .announce => {
             try persistUserPreferences(app, "statusline", patch, runtime_changed);
-            const message = try std.fmt.allocPrint(
-                app.alloc,
+            const message = try app.alloc.print(
                 "{s}: {s}",
                 .{ @tagName(item), if (enabled) "on" else "off" },
             );
@@ -3089,9 +1827,9 @@ fn applyStatuslineItem(
 fn handleStatuslineCommand(app: anytype, rest: []const u8) !void {
     const item = parseStatuslineItem(rest) orelse {
         try app.writeDomainNotice(.{
-            .topic = "statusline",
+            .topic = "",
             .tone = .@"error",
-            .body = "Use: context, session, workspace",
+            .body = "usage: /statusline [context|session|workspace]",
         }, true);
         return;
     };
@@ -3137,9 +1875,9 @@ fn handleNotificationsCommand(app: anytype, rest: []const u8) !void {
         .set => |value| value,
         .invalid => {
             try app.writeDomainNotice(.{
-                .topic = "sound",
+                .topic = "",
                 .tone = .@"error",
-                .body = "Use: /sound [on|off|max].",
+                .body = "usage: /sound [on|off|max]",
             }, true);
             return;
         },
@@ -3190,22 +1928,32 @@ pub fn settingsCatalogSnapshot(app: anytype) settings_catalog.Snapshot {
     const App = @TypeOf(app.*);
     var snapshot: settings_catalog.Snapshot = .{};
     if (comptime provider_runtime.supported(App)) snapshot.model = provider_runtime.model(app);
-    if (comptime @hasField(App, "effort")) snapshot.effort = app.effort.displayLabel();
+    if (comptime agents.hasAgentField(App, "effort")) snapshot.effort = agents.screenAgentOf(app).effort.displayLabel();
     if (comptime @hasField(App, "fast_mode")) snapshot.fast_mode = app.fast_mode;
+    if (comptime agents.hasAgentField(App, "worker") and
+        @hasField(@TypeOf(agents.screenAgentOf(app).worker), "agent_turn_settings"))
+    {
+        snapshot.ultrafast_mode = agents.screenAgentOf(app).worker.agent_turn_settings.ultrafast_mode;
+    }
     if (comptime @hasDecl(App, "resolvedModelCapabilities") and provider_runtime.supported(App)) {
         const capabilities = app.resolvedModelCapabilities(provider_runtime.model(app));
         snapshot.reasoning_efforts = capabilities.reasoning_efforts;
         snapshot.supports_fast_mode = capabilities.supports_fast_mode;
+        snapshot.supports_ultrafast_mode = capabilities.supports_ultrafast_mode;
     }
-    if (comptime @hasField(App, "permission_engine")) snapshot.permission_mode = @tagName(app.permission_engine.mode);
+    if (comptime @hasField(App, "permission_engine")) snapshot.permission_mode = @tagName(app_permission_runtime.Runtime(App).viewOf(app, agents.screenAgentOf(app)).mode);
     if (comptime @hasField(App, "input_runtime")) {
         snapshot.startup_scrollback = app.input_runtime.settings_menu.startup_scrollback;
         if (comptime @hasField(@TypeOf(app.input_runtime), "slash_menu_categories")) {
             snapshot.slash_menu_categories = app.input_runtime.slash_menu_categories;
         }
     }
+    if (comptime @hasField(App, "shell") and @hasField(@TypeOf(app.shell), "collapse_tool_calls")) {
+        snapshot.collapse_tool_calls = app.shell.collapse_tool_calls;
+    }
     if (comptime @hasField(App, "statusline_context")) snapshot.statusline_context = app.statusline_context;
     if (comptime @hasField(App, "statusline_session")) snapshot.statusline_session = app.statusline_session;
+    if (comptime @hasField(App, "session_title_generation")) snapshot.session_titles = app.session_title_generation;
     if (comptime @hasField(App, "workspace_identity")) snapshot.statusline_workspace = app.workspace_identity.enabled;
     if (comptime @hasField(App, "prompt_history")) snapshot.prompt_history = app.prompt_history.enabled;
     if (comptime @hasDecl(App, "notificationPreferences")) {
@@ -3265,6 +2013,21 @@ pub fn applySettingsCatalogChange(app: anytype, change: settings_catalog.Change)
                 try applyStatuslineItem(app, item, enabled, .announce);
             }
         },
+        .collapse_tool_calls => {
+            const enabled = parseOnOff(change.value) orelse return error.InvalidSettingsCatalogValue;
+            const runtime_changed = enabled != app.shell.collapse_tool_calls;
+            if (runtime_changed) {
+                app.shell.collapse_tool_calls = enabled;
+                app.shell.markTranscriptStructureDirty();
+                app.shell.render_requests.request(.transcript);
+            }
+            try persistUserPreferences(
+                app,
+                "collapse tool calls",
+                .{ .collapse_tool_calls = enabled },
+                runtime_changed,
+            );
+        },
         .slash_menu_categories => {
             const enabled = parseOnOff(change.value) orelse return error.InvalidSettingsCatalogValue;
             const runtime_changed = enabled != app.input_runtime.slash_menu_categories;
@@ -3279,13 +2042,30 @@ pub fn applySettingsCatalogChange(app: anytype, change: settings_catalog.Change)
                 runtime_changed,
             );
         },
+        .session_titles => {
+            const enabled = parseOnOff(change.value) orelse return error.InvalidSettingsCatalogValue;
+            const ChangeApp = @TypeOf(app.*);
+            const current = if (comptime @hasField(ChangeApp, "session_title_generation"))
+                app.session_title_generation
+            else
+                true;
+            const runtime_changed = enabled != current;
+            if (comptime @hasField(ChangeApp, "session_title_generation")) {
+                if (runtime_changed) app.session_title_generation = enabled;
+            }
+            try persistUserPreferences(
+                app,
+                "session titles",
+                .{ .session_titles = enabled },
+                runtime_changed,
+            );
+        },
         .effort => {
             const effort = types.ReasoningEffort.parseDisplayLabel(change.value) orelse
                 return error.InvalidSettingsCatalogValue;
             const capabilities = app.resolvedModelCapabilities(provider_runtime.model(app));
             if (!model_capabilities.reasoningEffortSupported(capabilities, effort)) {
-                const message = try std.fmt.allocPrint(
-                    app.alloc,
+                const message = try app.alloc.print(
                     "{s} is not available for {s}",
                     .{ effort.displayLabel(), provider_runtime.model(app) },
                 );
@@ -3293,13 +2073,23 @@ pub fn applySettingsCatalogChange(app: anytype, change: settings_catalog.Change)
                 try app.writeDomainNotice(.{ .topic = "effort", .tone = .neutral, .body = message }, true);
                 return;
             }
-            try session_commands.Commands(@TypeOf(app.*)).selectEffortFromSettings(app, effort);
+            try session_commands.Commands(@TypeOf(app.*)).selectEffortFromSettings(app, agents.screenAgentOf(app), effort);
         },
         .fast_mode => {
             const enabled = parseOnOff(change.value) orelse return error.InvalidSettingsCatalogValue;
-            if (enabled != app.fast_mode) try session_commands.Commands(@TypeOf(app.*)).toggleFast(app);
+            if (enabled != app.fast_mode) try session_commands.Commands(@TypeOf(app.*)).toggleFast(app, agents.screenAgentOf(app));
         },
-        .permission_mode => try session_commands.Commands(@TypeOf(app.*)).handlePermissions(app, change.value),
+        .ultrafast_mode => {
+            const enabled = parseOnOff(change.value) orelse return error.InvalidSettingsCatalogValue;
+            if (enabled != agents.screenAgentOf(app).worker.agent_turn_settings.ultrafast_mode) {
+                try session_commands.Commands(@TypeOf(app.*)).handleUltrafast(
+                    app,
+                    agents.screenAgentOf(app),
+                    if (enabled) "on" else "off",
+                );
+            }
+        },
+        .permission_mode => try session_commands.Commands(@TypeOf(app.*)).handlePermissions(app, agents.screenAgentOf(app), change.value),
         .sound_level => try handleNotificationsCommand(app, change.value),
         .startup_scrollback => {
             const enabled = parseOnOff(change.value) orelse return error.InvalidSettingsCatalogValue;
@@ -3377,136 +2167,6 @@ const CreditsCommandFakeApp = struct {
     }
 };
 
-const McpCommandFakeApp = struct {
-    const ReloadBehavior = enum {
-        published_empty,
-        published_healthy,
-        published_degraded,
-        retained,
-        completion_failed,
-        begin_failed,
-    };
-
-    alloc: std.mem.Allocator,
-    notice_body: std.ArrayList(u8) = .empty,
-    list_count: usize = 0,
-    reload_count: usize = 0,
-    notice_count: usize = 0,
-    last_topic: ?[]const u8 = null,
-    last_tone: ?types.NoticeTone = null,
-    reload_behavior: ReloadBehavior = .published_empty,
-    reload_pending: bool = false,
-    authentication_pending: bool = false,
-
-    fn deinit(self: *McpCommandFakeApp) void {
-        self.notice_body.deinit(self.alloc);
-    }
-
-    fn mcpCommandProvider(_: *const McpCommandFakeApp) mcp_command_provider.Provider {
-        return .{ .handle_fn = handleMcpCommand };
-    }
-
-    fn handleMcpCommand(
-        alloc: std.mem.Allocator,
-        rest: []const u8,
-        request: mcp_command_provider.Request,
-    ) !mcp_command_provider.Result {
-        if (std.mem.eql(u8, rest, "reload")) {
-            return .{
-                .display = .{
-                    .line = try alloc.dupe(u8, "Evaluating trusted profile MCP configuration."),
-                },
-                .reload = true,
-                .report_reload = true,
-            };
-        }
-        try std.testing.expectEqualStrings("auth fixture --open", rest);
-        const self: *McpCommandFakeApp = @ptrCast(@alignCast(request.list_ctx));
-        self.authentication_pending = true;
-        return .{
-            .display = .{
-                .line = try alloc.dupe(
-                    u8,
-                    "Waiting for MCP authentication for 'fixture'. You can continue using fx while the browser flow completes.",
-                ),
-            },
-        };
-    }
-
-    fn listMcpServersAndTools(self: *McpCommandFakeApp, alloc: std.mem.Allocator) ![]u8 {
-        self.list_count += 1;
-        return alloc.dupe(u8, "configured server and tool\n");
-    }
-
-    fn summarizeMcpServers(self: *McpCommandFakeApp, alloc: std.mem.Allocator) ![]u8 {
-        return self.listMcpServersAndTools(alloc);
-    }
-
-    fn beginMcpReload(self: *McpCommandFakeApp) !void {
-        self.reload_count += 1;
-        if (self.reload_behavior == .begin_failed) return error.TestReloadFailed;
-        self.reload_pending = true;
-    }
-
-    fn takeMcpReloadCompletion(self: *McpCommandFakeApp) !?app_mcp_runtime.ReloadCompletion {
-        if (!self.reload_pending) return null;
-        self.reload_pending = false;
-        return switch (self.reload_behavior) {
-            .published_empty => .{ .outcome = .{ .published = .{
-                .generation = null,
-                .health = .ready,
-                .configured_server_count = 0,
-                .unavailable_server_names = try self.alloc.alloc([]u8, 0),
-            } } },
-            .published_healthy => .{ .outcome = .{ .published = .{
-                .generation = 42,
-                .health = .ready,
-                .configured_server_count = 1,
-                .unavailable_server_names = try self.alloc.alloc([]u8, 0),
-            } } },
-            .published_degraded => degraded: {
-                const names = try self.alloc.alloc([]u8, 2);
-                errdefer self.alloc.free(names);
-                names[0] = try self.alloc.dupe(u8, "alpha");
-                errdefer self.alloc.free(names[0]);
-                names[1] = try self.alloc.dupe(u8, "beta");
-                break :degraded .{ .outcome = .{ .published = .{
-                    .generation = 43,
-                    .health = .degraded,
-                    .configured_server_count = 3,
-                    .unavailable_server_names = names,
-                } } };
-            },
-            .retained => .{ .outcome = .{
-                .retained_required_failure = try self.alloc.dupe(
-                    u8,
-                    "Required MCP server 'fixture' failed to start.",
-                ),
-            } },
-            .completion_failed => .{ .failed = error.TestReloadFailed },
-            .begin_failed => unreachable,
-        };
-    }
-
-    fn takeMcpAuthenticationCompletion(
-        self: *McpCommandFakeApp,
-    ) !?app_mcp_runtime.AuthenticationCompletion {
-        if (!self.authentication_pending) return null;
-        self.authentication_pending = false;
-        return .{
-            .server_name = try self.alloc.dupe(u8, "fixture"),
-            .result = .authenticated,
-        };
-    }
-
-    noinline fn writeDomainNotice(self: *McpCommandFakeApp, notice: types.SemanticNotice, _: bool) !void {
-        self.notice_count += 1;
-        self.last_topic = notice.topic;
-        self.last_tone = notice.tone;
-        try self.notice_body.appendSlice(self.alloc, notice.body);
-    }
-};
-
 test "sound command parses toggle and off/on/max levels" {
     try std.testing.expectEqual(ParsedSoundCommand.toggle, parseSoundCommand("  \t"));
     try std.testing.expectEqual(ParsedSoundCommand{ .set = .on }, parseSoundCommand("on"));
@@ -3517,11 +2177,12 @@ test "sound command parses toggle and off/on/max levels" {
 }
 
 const ClearCommandFakeApp = struct {
+    main_agent: struct {} = .{},
     clear_count: usize = 0,
     new_count: usize = 0,
     reset_count: usize = 0,
 
-    fn clearSession(self: *ClearCommandFakeApp) !void {
+    fn clearSession(self: *ClearCommandFakeApp, _: anytype) !void {
         self.clear_count += 1;
     }
 
@@ -3532,23 +2193,32 @@ const ClearCommandFakeApp = struct {
     fn resetSession(self: *ClearCommandFakeApp) !void {
         self.reset_count += 1;
     }
+    pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
+        return &self.main_agent;
+    }
 };
 
 const QuitCommandFakeApp = struct {
     should_exit: bool = false,
-    session_persistence: app_session_runtime.Persistence = .{},
+    main_agent: struct {
+        session_persistence: app_session_runtime.Persistence = .{},
+    } = .{},
+
+    pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
+        return &self.main_agent;
+    }
 };
 
 test "quit command requests resume handoff before exit" {
     var app = QuitCommandFakeApp{};
-    defer app.session_persistence.deinit(std.testing.allocator);
+    defer app.agent().session_persistence.deinit(std.testing.allocator);
 
     requestResumeExit(&app);
 
     try std.testing.expect(app.should_exit);
     try std.testing.expectEqual(
         app_session_runtime.ResumeHandoffIntent.requested,
-        app.session_persistence.resume_handoff_intent,
+        app.agent().session_persistence.resume_handoff_intent,
     );
 }
 
@@ -3567,7 +2237,9 @@ const ClipboardCommandFakeApp = struct {
         }
     };
 
-    session: Session = .{},
+    main_agent: struct {
+        session: Session = .{},
+    } = .{},
     copy_outcome: CopyOutcome = .copied,
     copy_calls: usize = 0,
     copied_text: ?[]const u8 = null,
@@ -3602,6 +2274,10 @@ const ClipboardCommandFakeApp = struct {
         self.last_tone = notice.tone;
         self.last_body = notice.body;
     }
+
+    pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
+        return &self.main_agent;
+    }
 };
 
 const SkillsInstallReplayApp = struct {
@@ -3626,6 +2302,7 @@ const SkillsInstallReplayApp = struct {
         }
     };
 
+    main_agent: struct {} = .{},
     alloc: std.mem.Allocator,
     input_runtime: FakeInputRuntime = .{},
     skills: skill_runtime.Runtime = .{},
@@ -3643,44 +2320,27 @@ const SkillsInstallReplayApp = struct {
         self.shell.deinit(self.alloc);
     }
 
-    fn reloadSkills(self: *SkillsInstallReplayApp) !void {
+    pub fn requestSkillsRefresh(self: *SkillsInstallReplayApp) !u64 {
         self.reload_count += 1;
+        self.skills.fresh_through_generation = self.reload_count;
+        return self.reload_count;
     }
 
-    noinline fn writeDomainNotice(self: *SkillsInstallReplayApp, notice: types.SemanticNotice, _: bool) !void {
+    pub noinline fn writeDomainNotice(self: *SkillsInstallReplayApp, notice: types.SemanticNotice, _: bool) !void {
         self.write_count += 1;
         self.last_tone = notice.tone;
         _ = try self.shell.appendSemanticNotice(self.alloc, notice);
     }
-};
-
-const ModelCatalogCommandFakeApp = struct {
-    alloc: std.mem.Allocator,
-    model_cache: model_cache_runtime.Runtime,
-    skills: skill_runtime.Runtime = .{},
-    shell: transcript_runtime.TranscriptRuntime = .{},
-    ensure_count: usize = 0,
-
-    fn init(alloc: std.mem.Allocator) !ModelCatalogCommandFakeApp {
-        return ModelCatalogCommandFakeApp{
-            .alloc = alloc,
-            .model_cache = model_cache_runtime.Runtime.init(alloc, "/v1/models"),
-        };
-    }
-
-    fn deinit(self: *ModelCatalogCommandFakeApp) void {
-        self.model_cache.deinit();
-        self.shell.deinit(self.alloc);
-    }
-
-    fn ensureModelCache(self: *ModelCatalogCommandFakeApp) void {
-        self.ensure_count += 1;
+    pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
+        return &self.main_agent;
     }
 };
 
 const ChangeCommandFakeApp = struct {
     alloc: std.mem.Allocator,
-    change_tracker: change_tracker_mod.ChangeTracker = .{},
+    main_agent: struct {
+        change_tracker: change_tracker_mod.ChangeTracker = .{},
+    } = .{},
     transcript: std.ArrayList(u8) = .empty,
 
     fn deinit(self: *ChangeCommandFakeApp) void {
@@ -3695,10 +2355,14 @@ const ChangeCommandFakeApp = struct {
     ) !void {
         try self.transcript.appendSlice(self.alloc, notice.body);
     }
+
+    pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
+        return &self.main_agent;
+    }
 };
 
 fn writeTempSkillFile(tmp: *std.testing.TmpDir, sub_path: []const u8, content: []const u8) !void {
-    if (std.fs.path.dirname(sub_path)) |parent| {
+    if (std.Io.Dir.path.dirname(sub_path)) |parent| {
         try tmp.dir.createDirPath(io_mod.getIo(), parent);
     }
     var file = try tmp.dir.createFile(io_mod.getIo(), sub_path, .{ .truncate = true });
@@ -3706,8 +2370,12 @@ fn writeTempSkillFile(tmp: *std.testing.TmpDir, sub_path: []const u8, content: [
     try file.writeStreamingAll(io_mod.getIo(), content);
 }
 
-test "trace notice distinguishes Markdown file outcomes without a feedback CTA" {
-    const report_path = "/tmp/trace.md";
+test {
+    _ = trace_report;
+}
+
+test "trace notice distinguishes file outcomes without a feedback CTA" {
+    const report_path = "/tmp/trace.jsonl";
     const cases = [_]struct {
         disposition: TraceReportDisposition,
         expected: []const u8,
@@ -3718,11 +2386,11 @@ test "trace notice distinguishes Markdown file outcomes without a feedback CTA" 
         },
         .{
             .disposition = .{ .copy_failed = report_path },
-            .expected = "Clipboard copy failed. Trace saved at /tmp/trace.md. Review and redact it before sharing.",
+            .expected = "Clipboard copy failed. Trace saved at /tmp/trace.jsonl. Review and redact it before sharing.",
         },
         .{
             .disposition = .{ .saved = report_path },
-            .expected = "Trace saved at /tmp/trace.md. Review and redact it before sharing.",
+            .expected = "Trace saved at /tmp/trace.jsonl. Review and redact it before sharing.",
         },
         .{
             .disposition = .unavailable,
@@ -3731,7 +2399,7 @@ test "trace notice distinguishes Markdown file outcomes without a feedback CTA" 
     };
 
     for (cases) |case| {
-        const body = try format_trace_notice(std.testing.allocator, case.disposition);
+        const body = try format_trace_notice(std.testing.allocator, case.disposition, null);
         defer std.testing.allocator.free(body);
         try std.testing.expectEqualStrings(case.expected, body);
         try std.testing.expect(std.mem.find(u8, body, "feedback") == null);
@@ -3739,201 +2407,39 @@ test "trace notice distinguishes Markdown file outcomes without a feedback CTA" 
     }
 }
 
-test "trace report file uses private randomized markdown path" {
-    const alloc = std.testing.allocator;
-    const path = try writeTraceReportFile(alloc, "hello\n");
-    defer alloc.free(path);
-    defer std.Io.Dir.deleteFileAbsolute(std.testing.io, path) catch {};
-
-    try std.testing.expect(std.mem.find(u8, path, "fx-trace-") != null);
-    try std.testing.expect(std.mem.endsWith(u8, path, ".md"));
-
-    var file = try std.Io.Dir.openFileAbsolute(std.testing.io, path, .{});
-    defer file.close(std.testing.io);
-    const stat = try file.stat(std.testing.io);
-    try std.testing.expectEqual(@as(u64, 6), stat.size);
-    if (@import("builtin").os.tag != .windows) {
-        try std.testing.expectEqual(@as(std.posix.mode_t, 0), compat.filePermissionsToMode(stat.permissions) & 0o077);
-    }
-}
-
-test "trace auth summary preserves missing and loaded status text" {
-    const alloc = std.testing.allocator;
-    var app = struct { auth: auth_runtime.Runtime = .{} }{};
-    defer app.auth.deinit(alloc);
-
-    var missing: std.Io.Writer.Allocating = .init(alloc);
-    defer missing.deinit();
-    try writeAuthStateSummary(&missing.writer, &app);
+test "trace notice says when the trace includes a crash report and when it was saved" {
+    const report_path = "/tmp/trace.jsonl";
+    const timed: trace_report.IncludedCrash = .{ .at_ms = 1_794_966_120_000 };
+    const saved = try format_trace_notice(std.testing.allocator, .{ .saved = report_path }, timed);
+    defer std.testing.allocator.free(saved);
     try std.testing.expectEqualStrings(
-        "auth: source=missing refreshable=false gateway_team=unknown\n",
-        missing.written(),
+        "Trace saved at /tmp/trace.jsonl. Review and redact it before sharing. Includes the crash report from 2026-11-18 01:42 UTC.",
+        saved,
     );
 
-    var credential = credentials.Credential{
-        .token = try alloc.dupe(u8, "token"),
-        .source = .fx_login,
-    };
-    defer credential.deinit(alloc);
-    _ = app.auth.adoptCredential(alloc, &credential);
-    var loaded: std.Io.Writer.Allocating = .init(alloc);
-    defer loaded.deinit();
-    try writeAuthStateSummary(&loaded.writer, &app);
+    const unavailable = try format_trace_notice(std.testing.allocator, .unavailable, timed);
+    defer std.testing.allocator.free(unavailable);
+    try std.testing.expectEqualStrings("Could not create trace.", unavailable);
+
+    const copied = try format_trace_notice(std.testing.allocator, .{ .copied_file = report_path }, timed);
+    defer std.testing.allocator.free(copied);
     try std.testing.expectEqualStrings(
-        "auth: source=fx login refreshable=true gateway_team=unset\n",
-        loaded.written(),
+        "Trace copied to clipboard. Review and redact it before sharing. Includes the crash report from 2026-11-18 01:42 UTC.",
+        copied,
     );
-}
-
-test "trace tool calls print errors first and mask obvious secrets" {
-    const alloc = std.testing.allocator;
-    diagnostics.resetForTest();
-    defer diagnostics.resetForTest();
-
-    var ok: diagnostics.ToolCallMetric = .{ .started_at_ms = 1000, .duration_ms = 7, .ok = true };
-    ok.setName("read_file");
-    ok.setArgs("{\"path\":\"README.md\"}");
-    ok.setResult("read ok");
-    diagnostics.recordToolCall(ok);
-
-    var failed: diagnostics.ToolCallMetric = .{ .started_at_ms = 2000, .duration_ms = 9, .ok = false, .subagent_id = 3 };
-    failed.setName("run_command");
-    failed.setArgs("{\"command\":\"AI_GATEWAY_API_KEY=abcdefghijklmnop zig build\"}");
-    failed.setResult("failed with PASSWORD=abcdefghijklmnop");
-    diagnostics.recordToolCall(failed);
-
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try writeToolCallsSummary(&out.writer, alloc);
-    const text = out.written();
-
-    const error_pos = std.mem.find(u8, text, "name=run_command") orelse return error.TestExpectedEqual;
-    const success_pos = std.mem.find(u8, text, "name=read_file") orelse return error.TestExpectedEqual;
-    try std.testing.expect(error_pos < success_pos);
-    try std.testing.expect(std.mem.find(u8, text, "source=subagent#3") != null);
-    try std.testing.expect(std.mem.find(u8, text, "abcdefghijklmnop") == null);
-    try std.testing.expect(std.mem.find(u8, text, "AI_GATEWAY_API_KEY=[redacted]") != null);
-    try std.testing.expect(std.mem.find(u8, text, "PASSWORD=[redacted]") != null);
-}
-
-test "trace successful tool calls use compact result previews" {
-    const alloc = std.testing.allocator;
-    diagnostics.resetForTest();
-    defer diagnostics.resetForTest();
-
-    var call: diagnostics.ToolCallMetric = .{ .started_at_ms = 3000, .duration_ms = 1, .ok = true };
-    call.setName("read_file");
-    call.setArgs("{\"path\":\"README.md\"}");
-    call.setResult("<path>README.md</path>\n<content>\n# fx\n\nlong body line\n</content>");
-    diagnostics.recordToolCall(call);
-
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try writeToolCallsSummary(&out.writer, alloc);
-    const text = out.written();
-
-    try std.testing.expect(std.mem.find(u8, text, "recent successes (compact):") != null);
-    try std.testing.expect(std.mem.find(u8, text, "result_preview: # fx") != null);
-    try std.testing.expect(std.mem.find(u8, text, "<path>README.md</path>") == null);
-    try std.testing.expect(std.mem.find(u8, text, "long body line") == null);
-}
-
-test "trace omits web_fetch URL and result bodies from tool-call diagnostics" {
-    const alloc = std.testing.allocator;
-    diagnostics.resetForTest();
-    defer diagnostics.resetForTest();
-
-    var call: diagnostics.ToolCallMetric = .{ .started_at_ms = 4000, .duration_ms = 3, .ok = true };
-    call.setName("web_fetch");
-    call.setArgs("{\"url\":\"https://example.com/docs\"}");
-    call.setResult("<content>\nFETCHED_PAGE_SECRET_RAW\nEXTRACTED_RESULT_SECRET\n</content>");
-    diagnostics.recordToolCall(call);
-
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try writeToolCallsSummary(&out.writer, alloc);
-    const text = out.written();
-
-    try std.testing.expect(std.mem.find(u8, text, "name=web_fetch") != null);
-    try std.testing.expect(std.mem.find(u8, text, "source=parent") != null);
-    try std.testing.expect(std.mem.find(u8, text, "PROMPT_BODY_SECRET") == null);
-    try std.testing.expect(std.mem.find(u8, text, "FETCHED_PAGE_SECRET_RAW") == null);
-    try std.testing.expect(std.mem.find(u8, text, "EXTRACTED_RESULT_SECRET") == null);
-    try std.testing.expect(std.mem.find(u8, text, "args:") == null);
-    try std.testing.expect(std.mem.find(u8, text, "result_preview:") == null);
-}
-
-test "trace renders web search request count without content" {
-    const alloc = std.testing.allocator;
-    diagnostics.resetForTest();
-    defer diagnostics.resetForTest();
-
-    var call: diagnostics.NetworkCall = .{
-        .kind = .web_search,
-        .started_at_ms = 3000,
-        .duration_ms = 11,
-        .status = 200,
-        .input_tokens = 12,
-        .output_tokens = 34,
-        .is_web_search = true,
-        .web_search_requests = 2,
-    };
-    call.setModel("gateway/native-search-worker");
-    call.setTerminalStopReason("max_tokens");
-    diagnostics.recordNetworkCall(call);
-
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try writeNetworkCallsSummary(&out.writer);
-    const text = out.written();
-
-    try std.testing.expect(std.mem.find(u8, text, "web_search_requests=2") != null);
-    try std.testing.expect(std.mem.find(u8, text, "stop_reason=max_tokens") != null);
-    try std.testing.expect(std.mem.find(u8, text, "raw result content") == null);
-}
-
-test "trace renders gateway schema diagnostics without raw payload content" {
-    const alloc = std.testing.allocator;
-    diagnostics.resetForTest();
-    defer diagnostics.resetForTest();
-
-    var call: diagnostics.NetworkCall = .{
-        .started_at_ms = 5000,
-        .duration_ms = 17,
-        .status = 400,
-        .response_bytes = 91,
-        .turn_id = 12,
-        .step_id = 34,
-    };
-    call.setModel("zai/glm-5.2-fast");
-    call.setGatewaySchemaDiagnostic("path=prompt.0.content expected=string received=array");
-    call.setGatewayRequestShape("bytes=123 prompt_count=1 prompt.0 role=system content=array tools=array tools_count=0 toolChoice=auto");
-    diagnostics.recordNetworkCall(call);
-
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try writeNetworkCallsSummary(&out.writer);
-    const text = out.written();
-
-    try std.testing.expect(std.mem.find(u8, text, "status=400") != null);
-    try std.testing.expect(std.mem.find(u8, text, "turn=12") != null);
-    try std.testing.expect(std.mem.find(u8, text, "step=34") != null);
-    try std.testing.expect(std.mem.find(u8, text, "gateway_schema=\"path=prompt.0.content expected=string received=array\"") != null);
-    try std.testing.expect(std.mem.find(u8, text, "request_shape=\"bytes=123 prompt_count=1 prompt.0 role=system content=array") != null);
-    try std.testing.expect(std.mem.find(u8, text, "SECRET_RAW_PROMPT") == null);
 }
 
 test "app_commands exposes active handler API surface" {
     const HandlerSurface = Handlers(SurfaceOnlyApp);
 
     const route_info = @typeInfo(@TypeOf(HandlerSurface.route)).@"fn";
-    try std.testing.expectEqual(@as(usize, 2), route_info.params.len);
-    try std.testing.expect(route_info.params[0].type.? == *SurfaceOnlyApp);
-    try std.testing.expect(route_info.params[1].type.? == []const u8);
+    try std.testing.expectEqual(@as(usize, 2), route_info.param_types.len);
+    try std.testing.expect(route_info.param_types[0].? == *SurfaceOnlyApp);
+    try std.testing.expect(route_info.param_types[1].? == []const u8);
 
     const handlers_info = @typeInfo(@TypeOf(HandlerSurface.commandHandlers)).@"fn";
-    try std.testing.expectEqual(@as(usize, 1), handlers_info.params.len);
-    try std.testing.expect(handlers_info.params[0].type.? == *SurfaceOnlyApp);
+    try std.testing.expectEqual(@as(usize, 1), handlers_info.param_types.len);
+    try std.testing.expect(handlers_info.param_types[0].? == *SurfaceOnlyApp);
     try std.testing.expect(handlers_info.return_type.? == command_router.CommandHandlers);
 }
 
@@ -3950,6 +2456,102 @@ test "credits command renders through the composed provider" {
     try std.testing.expectEqualStrings("balance=10", app.notice_body.items);
 }
 
+/// An app whose `/credits` lookup answers that the team has Token Pass, for
+/// the credential epoch in `collectCreditsFacts`.
+const TokenPassReplyFakeApp = struct {
+    const FakeModelCache = struct {
+        token_pass_epoch: u32 = 0,
+        status: token_pass.Status = .unknown,
+
+        fn tokenPassStatus(self: *const FakeModelCache) token_pass.Status {
+            return self.status;
+        }
+
+        pub fn observeTokenPassAnswer(self: *FakeModelCache, answer: token_pass.Answer, _: []const u8) void {
+            self.status = if (answer == .has_pass) .active else .unknown;
+        }
+    };
+
+    alloc: std.mem.Allocator,
+    credits_lookup: credits_lookup.Lookup = .{},
+    model_cache: FakeModelCache = .{},
+    fetches: std.atomic.Value(usize) = .init(0),
+    notices: usize = 0,
+
+    fn deinit(self: *TokenPassReplyFakeApp) void {
+        self.credits_lookup.deinit();
+    }
+
+    fn creditsProvider(self: *TokenPassReplyFakeApp) gateway_provider.CreditsProvider {
+        return .{ .context = self, .fetch_fn = fetchCredits };
+    }
+
+    fn fetchCredits(
+        raw: ?*anyopaque,
+        alloc: std.mem.Allocator,
+        _: gateway_provider.CreditsLookupInput,
+    ) output_contracts.CreditsSnapshot {
+        const self: *TokenPassReplyFakeApp = @ptrCast(@alignCast(raw.?));
+        _ = self.fetches.fetchAdd(1, .seq_cst);
+        return .{
+            .balance = alloc.dupe(u8, "10") catch null,
+            .token_pass = .{ .remaining = alloc.dupe(u8, "79.9") catch "" },
+        };
+    }
+
+    fn adoptRenewedCredential(_: *TokenPassReplyFakeApp, _: *const credentials.Credential) !void {}
+
+    fn writeDomainNotice(self: *TokenPassReplyFakeApp, _: types.SemanticNotice, _: bool) !void {
+        self.notices += 1;
+    }
+
+    /// Starts a `/credits` lookup for the current credential.
+    fn startLookup(self: *TokenPassReplyFakeApp) !void {
+        try std.testing.expectEqual(credits_lookup.Start.started, try self.credits_lookup.start(
+            self.creditsProvider(),
+            .{ .credential = null, .tenant = null },
+            null,
+            self.model_cache.token_pass_epoch,
+        ));
+    }
+
+    /// Runs the event loop's credits step until the lookup's reply is taken.
+    fn collectReply(self: *TokenPassReplyFakeApp) !void {
+        while (self.credits_lookup.task != null) {
+            try Handlers(TokenPassReplyFakeApp).collectCreditsFacts(self);
+            std.Thread.yield() catch {};
+        }
+    }
+};
+
+test "a Token Pass reply for an earlier credential does not speak for the current one" {
+    if (@import("builtin").single_threaded) return error.SkipZigTest;
+    var app = TokenPassReplyFakeApp{ .alloc = std.testing.allocator };
+    defer app.deinit();
+
+    try app.startLookup();
+    // A login or team change while the lookup runs moves to a new epoch.
+    app.model_cache.token_pass_epoch += 1;
+    try app.collectReply();
+
+    // The reply still shows, but it records nothing for the new team.
+    try std.testing.expectEqual(token_pass.Status.unknown, app.model_cache.tokenPassStatus());
+    try std.testing.expect(app.notices >= 1);
+    try std.testing.expectEqual(@as(usize, 1), app.fetches.load(.seq_cst));
+}
+
+test "a Token Pass reply for the current credential records that the team has Token Pass" {
+    if (@import("builtin").single_threaded) return error.SkipZigTest;
+    var app = TokenPassReplyFakeApp{ .alloc = std.testing.allocator };
+    defer app.deinit();
+
+    try app.startLookup();
+    try app.collectReply();
+
+    try std.testing.expectEqual(token_pass.Status.active, app.model_cache.tokenPassStatus());
+    try std.testing.expectEqual(@as(usize, 1), app.fetches.load(.seq_cst));
+}
+
 test "app_commands routes clear through carry-forward session reset" {
     var app = ClearCommandFakeApp{};
 
@@ -3961,7 +2563,7 @@ test "app_commands routes clear through carry-forward session reset" {
 
 test "copy command routes exact reply bytes through the host clipboard" {
     var app = ClipboardCommandFakeApp{
-        .session = .{ .reply = "reply\nwith exact bytes" },
+        .main_agent = .{ .session = .{ .reply = "reply\nwith exact bytes" } },
     };
 
     try Handlers(ClipboardCommandFakeApp).commandCopyLast(@ptrCast(&app));
@@ -3981,7 +2583,7 @@ test "copy command reports missing replies and host failures" {
     try std.testing.expectEqual(types.NoticeTone.neutral, app.last_tone.?);
     try std.testing.expectEqualStrings("No assistant reply to copy.", app.last_body.?);
 
-    app.session.reply = "reply";
+    app.agent().session.reply = "reply";
     for ([_]ClipboardCommandFakeApp.CopyOutcome{ .unavailable, .failed }) |outcome| {
         app.copy_outcome = outcome;
         app.last_tone = null;
@@ -3993,130 +2595,6 @@ test "copy command reports missing replies and host failures" {
         try std.testing.expectEqualStrings("Failed to copy to clipboard.", app.last_body.?);
     }
     try std.testing.expectEqual(@as(usize, 2), app.copy_calls);
-}
-
-test "app_commands renders transactional status for explicit MCP reload" {
-    var app = McpCommandFakeApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-
-    try Handlers(McpCommandFakeApp).commandHandleMcp(@ptrCast(&app), "reload");
-
-    try std.testing.expectEqual(@as(usize, 0), app.list_count);
-    try std.testing.expectEqual(@as(usize, 1), app.reload_count);
-    try std.testing.expectEqual(@as(usize, 1), app.notice_count);
-    try std.testing.expectEqualStrings("mcp", app.last_topic.?);
-    try std.testing.expectEqual(types.NoticeTone.neutral, app.last_tone.?);
-    try std.testing.expectEqualStrings(
-        "MCP reconnection started. Your existing MCP servers will stay active while the new configuration is checked.",
-        app.notice_body.items,
-    );
-    try Handlers(McpCommandFakeApp).collectMcpReloadFacts(&app);
-    try std.testing.expectEqual(@as(usize, 2), app.notice_count);
-    try std.testing.expect(std.mem.endsWith(
-        u8,
-        app.notice_body.items,
-        "MCP configuration reloaded. No servers are configured.",
-    ));
-}
-
-test "app_commands explains healthy and degraded MCP reloads without internal state" {
-    const cases = [_]struct {
-        behavior: McpCommandFakeApp.ReloadBehavior,
-        tone: types.NoticeTone,
-        expected: []const u8,
-    }{
-        .{
-            .behavior = .published_healthy,
-            .tone = .neutral,
-            .expected = "MCP configuration reloaded successfully.",
-        },
-        .{
-            .behavior = .published_degraded,
-            .tone = .warning,
-            .expected = "MCP configuration reloaded, but 2 servers are unavailable: 'alpha', 'beta'. Run /mcp list for details.",
-        },
-    };
-
-    for (cases) |case| {
-        var app = McpCommandFakeApp{
-            .alloc = std.testing.allocator,
-            .reload_behavior = case.behavior,
-        };
-        defer app.deinit();
-
-        try Handlers(McpCommandFakeApp).commandHandleMcp(@ptrCast(&app), "reload");
-        try Handlers(McpCommandFakeApp).collectMcpReloadFacts(&app);
-
-        try std.testing.expectEqual(case.tone, app.last_tone.?);
-        try std.testing.expect(std.mem.endsWith(u8, app.notice_body.items, case.expected));
-        try std.testing.expect(std.mem.find(u8, app.notice_body.items, "runtime 42") == null);
-        try std.testing.expect(std.mem.find(u8, app.notice_body.items, "degraded") == null);
-    }
-}
-
-test "app_commands preserves command display after implicit MCP reload" {
-    var app = McpCommandFakeApp{ .alloc = std.testing.allocator };
-    defer app.deinit();
-
-    try Handlers(McpCommandFakeApp).commandHandleMcp(@ptrCast(&app), "auth fixture --open");
-
-    try std.testing.expectEqual(@as(usize, 0), app.reload_count);
-    try std.testing.expectEqual(@as(usize, 1), app.notice_count);
-    try std.testing.expectEqualStrings("mcp", app.last_topic.?);
-    try std.testing.expectEqual(types.NoticeTone.neutral, app.last_tone.?);
-    try std.testing.expectEqualStrings(
-        "Waiting for MCP authentication for 'fixture'. You can continue using fx while the browser flow completes.",
-        app.notice_body.items,
-    );
-    try Handlers(McpCommandFakeApp).collectMcpAuthenticationFacts(&app);
-    try std.testing.expectEqual(@as(usize, 1), app.reload_count);
-    try std.testing.expectEqual(@as(usize, 2), app.notice_count);
-    try std.testing.expect(std.mem.endsWith(
-        u8,
-        app.notice_body.items,
-        "Authenticated MCP server 'fixture'.\nMCP reconnection started. Your existing MCP servers will stay active while the new configuration is checked.",
-    ));
-    try Handlers(McpCommandFakeApp).collectMcpReloadFacts(&app);
-    try std.testing.expectEqual(@as(usize, 3), app.notice_count);
-}
-
-test "app_commands warns when implicit MCP reload cannot replace the active servers" {
-    for ([_]McpCommandFakeApp.ReloadBehavior{ .retained, .completion_failed, .begin_failed }) |behavior| {
-        var app = McpCommandFakeApp{
-            .alloc = std.testing.allocator,
-            .reload_behavior = behavior,
-        };
-        defer app.deinit();
-
-        try Handlers(McpCommandFakeApp).commandHandleMcp(@ptrCast(&app), "auth fixture --open");
-
-        try std.testing.expectEqual(@as(usize, 0), app.reload_count);
-        try std.testing.expectEqual(@as(usize, 1), app.notice_count);
-        try std.testing.expectEqualStrings("mcp", app.last_topic.?);
-        try Handlers(McpCommandFakeApp).collectMcpAuthenticationFacts(&app);
-        try std.testing.expectEqual(@as(usize, 1), app.reload_count);
-        try std.testing.expectEqual(@as(usize, 2), app.notice_count);
-        if (behavior != .begin_failed) {
-            try std.testing.expectEqual(types.NoticeTone.neutral, app.last_tone.?);
-            try Handlers(McpCommandFakeApp).collectMcpReloadFacts(&app);
-            try std.testing.expectEqual(@as(usize, 3), app.notice_count);
-            try std.testing.expectEqual(types.NoticeTone.warning, app.last_tone.?);
-            try std.testing.expect(std.mem.find(
-                u8,
-                app.notice_body.items,
-                "MCP configuration could not be reloaded. Your existing MCP servers are still active.",
-            ) != null);
-        } else {
-            try std.testing.expectEqual(types.NoticeTone.warning, app.last_tone.?);
-            try std.testing.expect(std.mem.find(
-                u8,
-                app.notice_body.items,
-                "MCP configuration could not be reloaded. Your existing MCP servers are still active.",
-            ) != null);
-        }
-        try std.testing.expect(std.mem.find(u8, app.notice_body.items, "TestReloadFailed") == null);
-        try std.testing.expect(std.mem.find(u8, app.notice_body.items, "/mcp list") != null);
-    }
 }
 
 test "skills install groups command notice fragments for entry replay" {
@@ -4136,46 +2614,30 @@ test "skills install groups command notice fragments for entry replay" {
     var app = SkillsInstallReplayApp{ .alloc = alloc, .skills = .{ .dir = dest_dir } };
     defer app.deinit();
 
-    const args = try std.fmt.allocPrint(alloc, "install {s}", .{pack_dir});
+    const args = try alloc.print("install {s}", .{pack_dir});
     defer alloc.free(args);
     try Handlers(SkillsInstallReplayApp).commandHandleSkills(@ptrCast(&app), args);
 
-    try std.testing.expectEqual(@as(usize, 2), app.shell.entries.items.len);
+    try std.testing.expectEqual(@as(usize, 2), app.shell.notebook.entries.items.len);
     try std.testing.expectEqual(@as(usize, 2), app.write_count);
-    try std.testing.expectEqual(@as(usize, 2), app.reload_count);
+    try std.testing.expectEqual(@as(usize, 1), app.reload_count);
     try std.testing.expectEqual(types.NoticeTone.neutral, app.last_tone.?);
-    try std.testing.expect(app.shell.entries.items[0] == .semantic_notice);
-    try std.testing.expect(app.shell.entries.items[1] == .semantic_notice);
-    try std.testing.expectEqualStrings("skills", app.shell.entries.items[0].semantic_notice.topic);
-    const installing_body = try std.fmt.allocPrint(alloc, "Installing from {s}...", .{pack_dir});
+    try std.testing.expect(app.shell.notebook.entries.items[0] == .semantic_notice);
+    try std.testing.expect(app.shell.notebook.entries.items[1] == .semantic_notice);
+    try std.testing.expectEqualStrings("skills", app.shell.notebook.entries.items[0].semantic_notice.topic);
+    const installing_body = try alloc.print("Installing from {s}...", .{pack_dir});
     defer alloc.free(installing_body);
-    try std.testing.expectEqualStrings(installing_body, app.shell.entries.items[0].semantic_notice.body);
+    try std.testing.expectEqualStrings(installing_body, app.shell.notebook.entries.items[0].semantic_notice.body);
     try std.testing.expectEqualStrings(
         "Installed: root-skill\nInstalled: nested-skill",
-        app.shell.entries.items[1].semantic_notice.body,
+        app.shell.notebook.entries.items[1].semantic_notice.body,
     );
 
-    const rendered = try transcript_runtime.renderEntriesToBytes(alloc, app.shell.entries.items, 80, .{});
+    const rendered = try transcript_runtime.renderEntriesToBytes(alloc, app.shell.notebook.entries.items, 80, .{});
     defer alloc.free(rendered);
-    try std.testing.expect(std.mem.startsWith(u8, rendered, "● Skills: Installing from "));
-    try std.testing.expect(std.mem.find(u8, rendered, "\n\n● Skills: Installed: root-skill") != null);
+    try std.testing.expect(std.mem.startsWith(u8, rendered, "* skills: Installing from "));
+    try std.testing.expect(std.mem.find(u8, rendered, "\n\n* skills: Installed: root-skill") != null);
     try std.testing.expect(std.mem.endsWith(u8, rendered, "  Installed: nested-skill"));
-}
-
-test "models command opens the catalog without writing transcript output" {
-    const alloc = std.testing.allocator;
-    var app = try ModelCatalogCommandFakeApp.init(alloc);
-    defer app.deinit();
-    app.skills.openMenu();
-
-    try Handlers(ModelCatalogCommandFakeApp).commandShowModels(@ptrCast(&app));
-
-    try std.testing.expectEqual(@as(usize, 1), app.ensure_count);
-    try std.testing.expect(!app.skills.menu.active);
-    try std.testing.expect(app.model_cache.menu.active);
-    try std.testing.expectEqual(model_cache_runtime.ModelMenuLoadState.loading, app.model_cache.menu.load_state);
-    try std.testing.expectEqual(@as(usize, 0), app.shell.entries.items.len);
-    try std.testing.expect(app.shell.render_requests.hasReason(.footer));
 }
 
 test "help command opens the catalog without writing transcript output" {
@@ -4189,7 +2651,7 @@ test "help command opens the catalog without writing transcript output" {
     try std.testing.expect(!app.skills.menu.active);
     try std.testing.expect(app.input_runtime.help_menu.active);
     try std.testing.expectEqual(@as(usize, 0), app.write_count);
-    try std.testing.expectEqual(@as(usize, 0), app.shell.entries.items.len);
+    try std.testing.expectEqual(@as(usize, 0), app.shell.notebook.entries.items.len);
     try std.testing.expect(app.shell.render_requests.hasReason(.footer));
 }
 
@@ -4220,12 +2682,12 @@ test "skills list opens menu without transcript inventory" {
     try std.testing.expectEqual(@as(usize, 0), app.skills.menu.selected_index);
     try std.testing.expect(app.shell.render_requests.hasReason(.footer));
 
-    const rendered = try transcript_runtime.renderEntriesToBytes(alloc, app.shell.entries.items, 80, .{});
+    const rendered = try transcript_runtime.renderEntriesToBytes(alloc, app.shell.notebook.entries.items, 80, .{});
     defer alloc.free(rendered);
     try std.testing.expect(std.mem.find(u8, rendered, "Visible skills (") == null);
 }
 
-test "skills list reports a bounded discovery warning with an escaped candidate path" {
+test "skills list keeps a bounded discovery warning in the full transcript only" {
     const alloc = std.testing.allocator;
     const skill_diagnostics = [_]skill_runtime.SkillDiagnostic{.{
         .path = "/tmp/hostile\npath/body-sentinel",
@@ -4242,17 +2704,18 @@ test "skills list reports a bounded discovery warning with an escaped candidate 
     try Handlers(SkillsInstallReplayApp).commandHandleSkills(@ptrCast(&app), "list");
 
     try std.testing.expectEqual(@as(usize, 1), app.write_count);
-    try std.testing.expectEqual(@as(usize, 1), app.shell.entries.items.len);
-    try std.testing.expect(app.shell.entries.items[0] == .semantic_notice);
-    const notice = app.shell.entries.items[0].semantic_notice;
+    try std.testing.expectEqual(@as(usize, 1), app.shell.notebook.entries.items.len);
+    try std.testing.expect(app.shell.notebook.entries.items[0] == .semantic_notice);
+    const notice = app.shell.notebook.entries.items[0].semantic_notice;
     try std.testing.expectEqualStrings("skills", notice.topic);
     try std.testing.expectEqual(types.NoticeTone.warning, notice.tone);
+    try std.testing.expectEqual(types.NoticeVisibility.full_only, notice.visibility);
     try std.testing.expect(std.mem.find(u8, notice.body, "skill discovery warning:") != null);
     try std.testing.expect(std.mem.find(u8, notice.body, "hostile&#x0a;path/body-sentinel") != null);
     try std.testing.expect(std.mem.find(u8, notice.body, "metadata is invalid (missing_name)") != null);
-    const rendered = try transcript_runtime.renderEntriesToBytes(alloc, app.shell.entries.items, 80, .{});
+    const rendered = try transcript_runtime.renderEntriesToBytes(alloc, app.shell.notebook.entries.items, 80, .{});
     defer alloc.free(rendered);
-    try std.testing.expect(std.mem.find(u8, rendered, "● Skills: skill discovery warning:") != null);
+    try std.testing.expect(std.mem.find(u8, rendered, "skill discovery warning:") == null);
 }
 
 test "skills show focuses matching menu row without transcript body" {
@@ -4354,10 +2817,10 @@ test "skills remove prefers a managed match after a workspace duplicate" {
 
     try Handlers(SkillsInstallReplayApp).commandHandleSkills(@ptrCast(&app), "remove review");
 
-    const rendered = try transcript_runtime.renderEntriesToBytes(alloc, app.shell.entries.items, 80, .{});
+    const rendered = try transcript_runtime.renderEntriesToBytes(alloc, app.shell.notebook.entries.items, 80, .{});
     defer alloc.free(rendered);
     try std.testing.expect(std.mem.find(u8, rendered, "Removed skill 'review'.") != null);
-    try std.testing.expectEqual(@as(usize, 2), app.reload_count);
+    try std.testing.expectEqual(@as(usize, 1), app.reload_count);
     try std.testing.expectError(
         error.FileNotFound,
         tmp.dir.access(io_mod.getIo(), "home/.fx/skills/review", .{}),
@@ -4381,7 +2844,49 @@ test "skills show missing name keeps not found notice" {
     try std.testing.expectEqual(@as(usize, 1), app.reload_count);
     try std.testing.expectEqual(@as(usize, 1), app.write_count);
     try std.testing.expect(!app.skills.menu.active);
-    const rendered = try transcript_runtime.renderEntriesToBytes(alloc, app.shell.entries.items, 80, .{});
+    const rendered = try transcript_runtime.renderEntriesToBytes(alloc, app.shell.notebook.entries.items, 80, .{});
     defer alloc.free(rendered);
     try std.testing.expect(std.mem.find(u8, rendered, "Skill 'missing' not found.") != null);
+}
+
+fn VersionTestApp(comptime channel: update_target.Channel, comptime revision: []const u8) type {
+    return struct {
+        pub const app_version = "0.0.17";
+        pub const build_update_channel = channel;
+        pub const build_revision = revision;
+
+        alloc: std.mem.Allocator,
+        notice_topic: ?[]const u8 = null,
+        notice_tone: ?types.NoticeTone = null,
+        notice_body: std.ArrayList(u8) = .empty,
+
+        fn deinit(self: *@This()) void {
+            self.notice_body.deinit(self.alloc);
+        }
+
+        noinline fn writeDomainNotice(self: *@This(), notice: types.SemanticNotice, _: bool) !void {
+            self.notice_topic = notice.topic;
+            self.notice_tone = notice.tone;
+            try self.notice_body.appendSlice(self.alloc, notice.body);
+        }
+    };
+}
+
+fn expectVersionCommandBody(comptime channel: update_target.Channel, comptime revision: []const u8, expected: []const u8) !void {
+    const App = VersionTestApp(channel, revision);
+    var app = App{ .alloc = std.testing.allocator };
+    defer app.deinit();
+
+    try Handlers(App).commandShowVersion(@ptrCast(&app));
+
+    try std.testing.expectEqualStrings("version", app.notice_topic.?);
+    try std.testing.expectEqual(types.NoticeTone.neutral, app.notice_tone.?);
+    try std.testing.expectEqualStrings(expected, app.notice_body.items);
+}
+
+test "/version command writes dev build label and omits unresolved revision" {
+    try expectVersionCommandBody(.stable, "f1862c5061f5", "0.0.17");
+    try expectVersionCommandBody(.dev, "f1862c5061f5", "0.0.17-f1862c5 (dev)");
+    try expectVersionCommandBody(.dev, "unknown", "0.0.17 (dev)");
+    try expectVersionCommandBody(.dev, "", "0.0.17 (dev)");
 }

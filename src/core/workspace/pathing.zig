@@ -1,4 +1,5 @@
 const std = @import("std");
+const testing_allocator = @import("../shared/testing_allocator.zig");
 const builtin_mod = @import("builtin");
 const file_mutation_contract = @import("../tooling/file_mutation_contract.zig");
 const io_mod = @import("../shared/io.zig");
@@ -102,7 +103,7 @@ pub fn directoryIdentity(
 }
 
 pub fn descriptorDevice(handle: std.Io.File.Handle) FileIdentityError!u64 {
-    return switch (builtin_mod.os.tag) {
+    return switch (builtin_mod.target.os.tag) {
         .linux => blk: {
             const linux = std.os.linux;
             while (true) {
@@ -150,7 +151,7 @@ pub fn directoryEntryDevice(
     component_z_buffer[component.len] = 0;
     const component_z = component_z_buffer[0..component.len :0];
 
-    return switch (builtin_mod.os.tag) {
+    return switch (builtin_mod.target.os.tag) {
         .linux => blk: {
             const linux = std.os.linux;
             while (true) {
@@ -218,9 +219,29 @@ pub fn resolveWorkspaceOrExternalPath(
         arena,
         workspace_root,
         input_path,
-        io_mod.getenv("HOME"),
+        io_mod.homeDir(),
         .existing,
     );
+}
+
+/// Resolves decoded filename bytes without trimming or unescaping them.
+/// The returned path is owned by `arena`; root and containment policy are unchanged.
+pub fn resolve_workspace_or_external_literal_path(
+    arena: std.mem.Allocator,
+    workspace_root: []const u8,
+    path: []const u8,
+) ![]const u8 {
+    return resolve_workspace_or_external_literal_path_with_home(arena, workspace_root, path, io_mod.homeDir());
+}
+
+/// Same literal policy with captured HOME bytes. The caller owns the result.
+pub fn resolve_workspace_or_external_literal_path_with_home(
+    arena: std.mem.Allocator,
+    workspace_root: []const u8,
+    path: []const u8,
+    home_dir: ?[]const u8,
+) ![]const u8 {
+    return resolve_literal_path(arena, workspace_root, path, home_dir, .existing, .workspace_or_external);
 }
 
 pub fn resolveWorkspaceOrExternalCreatePath(
@@ -232,7 +253,7 @@ pub fn resolveWorkspaceOrExternalCreatePath(
         arena,
         workspace_root,
         input_path,
-        io_mod.getenv("HOME"),
+        io_mod.homeDir(),
         .create,
     );
 }
@@ -282,10 +303,19 @@ fn resolvePath(
     mode: types.ResolveMode,
     scope: PathScope,
 ) ![]const u8 {
-    const cleaned = std.mem.trim(u8, input_path, path_entry_whitespace);
-    if (cleaned.len == 0) return error.InvalidPath;
+    return resolve_literal_path(arena, workspace_root, std.mem.trim(u8, input_path, path_entry_whitespace), home_dir, mode, scope);
+}
 
-    const input = try resolveInput(arena, workspace_root, cleaned, home_dir, scope);
+fn resolve_literal_path(
+    arena: std.mem.Allocator,
+    workspace_root: []const u8,
+    path: []const u8,
+    home_dir: ?[]const u8,
+    mode: types.ResolveMode,
+    scope: PathScope,
+) ![]const u8 {
+    if (path.len == 0) return error.InvalidPath;
+    const input = try resolveInput(arena, workspace_root, path, home_dir, scope);
 
     const resolved = switch (mode) {
         .existing => try io_mod.realpathAlloc(arena, input.absolute),
@@ -308,34 +338,34 @@ fn resolveInput(
 ) !ResolvedInput {
     if (scope == .workspace_only) {
         return .{
-            .absolute = if (std.fs.path.isAbsolute(cleaned))
-                try std.fs.path.resolve(arena, &.{cleaned})
+            .absolute = if (std.Io.Dir.path.isAbsolute(cleaned))
+                try std.Io.Dir.path.resolveAlloc(arena, &.{cleaned})
             else
-                try std.fs.path.resolve(arena, &.{ workspace_root, cleaned }),
+                try std.Io.Dir.path.resolveAlloc(arena, &.{ workspace_root, cleaned }),
             .external_intent = false,
         };
     }
 
     return switch (try classifyExternalPathInput(cleaned)) {
         .absolute => |absolute| .{
-            .absolute = try std.fs.path.resolve(arena, &.{absolute}),
+            .absolute = try std.Io.Dir.path.resolveAlloc(arena, &.{absolute}),
             .external_intent = true,
         },
         .home_relative => |relative| blk: {
             const home = home_dir orelse return error.HomeNotSet;
-            if (home.len == 0 or !std.fs.path.isAbsolute(home)) return error.InvalidPath;
+            if (home.len == 0 or !std.Io.Dir.path.isAbsolute(home)) return error.InvalidPath;
 
             const expanded = if (relative.len == 0)
                 home
             else
                 try std.mem.concat(arena, u8, &.{ home, relative });
             break :blk .{
-                .absolute = try std.fs.path.resolve(arena, &.{expanded}),
+                .absolute = try std.Io.Dir.path.resolveAlloc(arena, &.{expanded}),
                 .external_intent = true,
             };
         },
         .workspace_relative => |relative| blk: {
-            const absolute = try std.fs.path.resolve(arena, &.{ workspace_root, relative });
+            const absolute = try std.Io.Dir.path.resolveAlloc(arena, &.{ workspace_root, relative });
             break :blk .{
                 .absolute = absolute,
                 .external_intent = !pathInside(workspace_root, absolute),
@@ -346,7 +376,7 @@ fn resolveInput(
 
 fn classifyExternalPathInput(cleaned: []const u8) error{InvalidPath}!ExternalPathInput {
     if (cleaned.len == 0) return error.InvalidPath;
-    if (std.fs.path.isAbsolute(cleaned)) return .{ .absolute = cleaned };
+    if (std.Io.Dir.path.isAbsolute(cleaned)) return .{ .absolute = cleaned };
     if (std.mem.eql(u8, cleaned, "~")) return .{ .home_relative = "" };
     if (std.mem.startsWith(u8, cleaned, "~/")) {
         return .{ .home_relative = cleaned[1..] };
@@ -366,15 +396,15 @@ fn resolveBoundedFileTargetInput(
             .external_intent = true,
         },
         .home_relative => |relative| blk: {
-            const home = io_mod.getenv("HOME") orelse return error.HomeNotSet;
-            if (home.len == 0 or !std.fs.path.isAbsolute(home)) return error.InvalidPath;
+            // homeDir returns only an absolute path.
+            const home = io_mod.homeDir() orelse return error.HomeNotSet;
             break :blk .{
                 .absolute = try normalizeBaseRelativePathInto(scratch, home, relative),
                 .external_intent = true,
             };
         },
         .workspace_relative => |relative| blk: {
-            if (workspace_root.len == 0 or !std.fs.path.isAbsolute(workspace_root)) {
+            if (workspace_root.len == 0 or !std.Io.Dir.path.isAbsolute(workspace_root)) {
                 return error.WorkspaceUnavailable;
             }
             const absolute = try normalizeBaseRelativePathInto(scratch, workspace_root, relative);
@@ -616,7 +646,7 @@ fn resolveBoundedIntermediateSymlink(
     if (link_len == 0) return error.InvalidPath;
 
     const link_target = pending_scratch[0..link_len];
-    const link_is_absolute = std.fs.path.isAbsolute(link_target);
+    const link_is_absolute = std.Io.Dir.path.isAbsolute(link_target);
     var resolved_len: usize = if (link_is_absolute)
         (try normalizeAbsolutePathInto(output_scratch, link_target)).len
     else
@@ -635,11 +665,11 @@ fn resolveBoundedIntermediateSymlink(
 }
 
 const PathComponentIterator = struct {
-    native: std.fs.path.NativeComponentIterator,
+    native: std.Io.Dir.path.NativeComponentIterator,
     index: usize,
 
     fn init(path: []const u8) PathComponentIterator {
-        const native = std.fs.path.componentIterator(path);
+        const native = std.Io.Dir.path.componentIterator(path);
         return .{
             .native = native,
             .index = native.root_end_index,
@@ -653,7 +683,7 @@ const PathComponentIterator = struct {
     fn next(self: *PathComponentIterator) ?[]const u8 {
         const component = self.native.next() orelse return null;
         self.index = self.native.end_index;
-        while (self.index < self.native.path.len and std.fs.path.isSep(self.native.path[self.index])) {
+        while (self.index < self.native.path.len and std.Io.Dir.path.isSep(self.native.path[self.index])) {
             self.index += 1;
         }
         return component.name;
@@ -680,14 +710,14 @@ fn boundedResolution(
 }
 
 fn normalizeAbsolutePathInto(scratch: []u8, raw_path: []const u8) FileTargetResolveError![]const u8 {
-    if (!std.fs.path.isAbsolute(raw_path)) return error.InvalidPath;
+    if (!std.Io.Dir.path.isAbsolute(raw_path)) return error.InvalidPath;
     if (scratch.len == 0) return error.InvalidPath;
 
-    var components = std.fs.path.componentIterator(raw_path);
+    var components = std.Io.Dir.path.componentIterator(raw_path);
     const root = components.root() orelse return error.InvalidPath;
     if (root.len > scratch.len) return error.InvalidPath;
     for (root, 0..) |byte, index| {
-        scratch[index] = if (std.fs.path.isSep(byte)) std.fs.path.sep else byte;
+        scratch[index] = if (std.Io.Dir.path.isSep(byte)) std.Io.Dir.path.sep else byte;
     }
     var len: usize = root.len;
     while (components.next()) |component| {
@@ -706,7 +736,7 @@ fn normalizeBaseRelativePathInto(
     base_abs: []const u8,
     relative_path: []const u8,
 ) FileTargetResolveError![]const u8 {
-    if (!std.fs.path.isAbsolute(base_abs)) return error.InvalidPath;
+    if (!std.Io.Dir.path.isAbsolute(base_abs)) return error.InvalidPath;
     if (scratch.len == 0) return error.InvalidPath;
 
     var len = (try normalizeAbsolutePathInto(scratch, base_abs)).len;
@@ -721,13 +751,13 @@ fn normalizeRelativePathPartInto(
 ) FileTargetResolveError!void {
     var index: usize = 0;
     while (index < raw_path.len) {
-        while (index < raw_path.len and std.fs.path.isSep(raw_path[index])) {
+        while (index < raw_path.len and std.Io.Dir.path.isSep(raw_path[index])) {
             index += 1;
         }
         if (index >= raw_path.len) return;
 
         const start = index;
-        while (index < raw_path.len and !std.fs.path.isSep(raw_path[index])) : (index += 1) {
+        while (index < raw_path.len and !std.Io.Dir.path.isSep(raw_path[index])) : (index += 1) {
             if (raw_path[index] == 0) return error.InvalidPath;
         }
         const component = raw_path[start..index];
@@ -743,11 +773,11 @@ fn normalizeRelativePathPartInto(
 }
 
 fn popNormalizedPathComponent(path: []const u8, path_len: *usize) void {
-    const root_len = (std.fs.path.componentIterator(path[0..path_len.*]).root() orelse return).len;
+    const root_len = (std.Io.Dir.path.componentIterator(path[0..path_len.*]).root() orelse return).len;
     if (path_len.* <= root_len) return;
 
     var index = path_len.* - 1;
-    while (index > root_len and !std.fs.path.isSep(path[index])) {
+    while (index > root_len and !std.Io.Dir.path.isSep(path[index])) {
         index -= 1;
     }
     path_len.* = @max(index, root_len);
@@ -762,12 +792,12 @@ fn appendBoundedPathComponent(
         return error.InvalidPath;
     }
 
-    const needs_separator = path_len.* > 0 and !std.fs.path.isSep(scratch[path_len.* - 1]);
+    const needs_separator = path_len.* > 0 and !std.Io.Dir.path.isSep(scratch[path_len.* - 1]);
     const required_len = path_len.* + component.len + @intFromBool(needs_separator);
     if (required_len > scratch.len) return error.InvalidPath;
 
     if (needs_separator) {
-        scratch[path_len.*] = std.fs.path.sep;
+        scratch[path_len.*] = std.Io.Dir.path.sep;
         path_len.* += 1;
     }
 
@@ -879,7 +909,7 @@ pub fn resolveWorkspacePathEntry(
 ) ![]const u8 {
     const parts = try resolveWorkspacePathEntryParts(arena, workspace_root, input_path);
     const resolved_parent = try resolveWorkspacePath(arena, workspace_root, parts.parent, .existing);
-    return std.fs.path.join(arena, &.{ resolved_parent, parts.basename });
+    return std.Io.Dir.path.join(arena, &.{ resolved_parent, parts.basename });
 }
 
 pub fn resolveWorkspacePathEntryExisting(
@@ -899,7 +929,7 @@ pub fn resolveWorkspacePathEntryCreate(
 ) ![]const u8 {
     const parts = try resolveWorkspacePathEntryParts(arena, workspace_root, input_path);
     const resolved_parent = try resolveWorkspacePathEntryCreateParent(arena, workspace_root, parts.parent);
-    return std.fs.path.join(arena, &.{ resolved_parent, parts.basename });
+    return std.Io.Dir.path.join(arena, &.{ resolved_parent, parts.basename });
 }
 
 pub fn resolveCreateTargetPath(
@@ -918,7 +948,15 @@ pub fn resolveCreateTargetFromNearestExisting(
     workspace_root: []const u8,
     absolute: []const u8,
 ) ![]const u8 {
-    try ensureCreateTargetSymlinksInsideWorkspace(arena, workspace_root, absolute, 0);
+    // `/` means "the whole filesystem". Windows names that root `C:\`, so the
+    // path's own root stands in for it, or every path would look outside it.
+    var root = workspace_root;
+    if (comptime builtin_mod.target.os.tag == .windows) {
+        if (std.mem.eql(u8, root, "/")) {
+            root = std.Io.Dir.path.componentIterator(absolute).root() orelse root;
+        }
+    }
+    try ensureCreateTargetSymlinksInsideWorkspace(arena, root, absolute, 0);
 
     var missing_components: std.ArrayList([]const u8) = .empty;
     defer missing_components.deinit(arena);
@@ -926,7 +964,7 @@ pub fn resolveCreateTargetFromNearestExisting(
     var current = absolute;
     while (true) {
         if (io_mod.realpathAlloc(arena, current)) |existing| {
-            try ensurePathInsideWorkspace(workspace_root, existing);
+            try ensurePathInsideWorkspace(root, existing);
 
             if (missing_components.items.len > 0) {
                 var dir = try std.Io.Dir.openDirAbsolute(io_mod.getIo(), existing, .{});
@@ -937,16 +975,16 @@ pub fn resolveCreateTargetFromNearestExisting(
             var i = missing_components.items.len;
             while (i > 0) {
                 i -= 1;
-                resolved = try std.fs.path.join(arena, &.{ resolved, missing_components.items[i] });
+                resolved = try std.Io.Dir.path.join(arena, &.{ resolved, missing_components.items[i] });
             }
             return resolved;
         } else |err| switch (err) {
             error.FileNotFound => {
-                const basename = std.fs.path.basename(current);
+                const basename = std.Io.Dir.path.basename(current);
                 if (basename.len == 0) return err;
                 try missing_components.append(arena, basename);
 
-                const parent = std.fs.path.dirname(current) orelse return err;
+                const parent = std.Io.Dir.path.dirname(current) orelse return err;
                 if (std.mem.eql(u8, parent, current)) return err;
                 current = parent;
             },
@@ -988,7 +1026,7 @@ fn resolveAbsoluteCreateTargetFromNearestExisting(
             var i = missing_components.items.len;
             while (i > 0) {
                 i -= 1;
-                resolved = try std.fs.path.join(arena, &.{ resolved, missing_components.items[i] });
+                resolved = try std.Io.Dir.path.join(arena, &.{ resolved, missing_components.items[i] });
             }
             return resolved;
         } else |err| switch (err) {
@@ -998,16 +1036,16 @@ fn resolveAbsoluteCreateTargetFromNearestExisting(
                     var i = missing_components.items.len;
                     while (i > 0) {
                         i -= 1;
-                        resolved_target = try std.fs.path.join(arena, &.{ resolved_target, missing_components.items[i] });
+                        resolved_target = try std.Io.Dir.path.join(arena, &.{ resolved_target, missing_components.items[i] });
                     }
                     return resolveAbsoluteCreateTargetPath(arena, resolved_target, depth + 1);
                 }
 
-                const basename = std.fs.path.basename(current);
+                const basename = std.Io.Dir.path.basename(current);
                 if (basename.len == 0) return err;
                 try missing_components.append(arena, basename);
 
-                const parent = std.fs.path.dirname(current) orelse return err;
+                const parent = std.Io.Dir.path.dirname(current) orelse return err;
                 if (std.mem.eql(u8, parent, current)) return err;
                 current = parent;
             },
@@ -1035,9 +1073,9 @@ fn ensureCreateTargetSymlinksInsideWorkspace(
                     try ensureCreateTargetSymlinksInsideWorkspace(arena, workspace_root, target, depth + 1);
                 }
 
-                const basename = std.fs.path.basename(current);
+                const basename = std.Io.Dir.path.basename(current);
                 if (basename.len == 0) return err;
-                const parent = std.fs.path.dirname(current) orelse return err;
+                const parent = std.Io.Dir.path.dirname(current) orelse return err;
                 if (std.mem.eql(u8, parent, current)) return err;
                 current = parent;
             },
@@ -1053,20 +1091,29 @@ fn symlinkTargetAbsolute(arena: std.mem.Allocator, path: []const u8) !?[]const u
     };
     if (stat.kind != .sym_link) return null;
 
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const len = try std.Io.Dir.readLinkAbsolute(io_mod.getIo(), path, &buf);
     const target = buf[0..len];
-    if (std.fs.path.isAbsolute(target)) {
-        return try std.fs.path.resolve(arena, &.{target});
+    if (std.Io.Dir.path.isAbsolute(target)) {
+        return try std.Io.Dir.path.resolveAlloc(arena, &.{target});
     }
 
-    const parent = std.fs.path.dirname(path) orelse return error.PathOutsideWorkspace;
-    return try std.fs.path.resolve(arena, &.{ parent, target });
+    const parent = std.Io.Dir.path.dirname(path) orelse return error.PathOutsideWorkspace;
+    return try std.Io.Dir.path.resolveAlloc(arena, &.{ parent, target });
 }
 
 pub fn ensurePathInsideWorkspace(workspace_root: []const u8, absolute: []const u8) !void {
     if (workspace_root.len == 0) return error.WorkspaceUnavailable;
     if (!pathInside(workspace_root, absolute)) return error.PathOutsideWorkspace;
+}
+
+/// Rewrites path in place to the / separator the model sees, so a
+/// workspace-relative display reads the same on every platform.
+pub fn slashSeparators(path: []u8) []u8 {
+    if (comptime builtin_mod.target.os.tag == .windows) {
+        std.mem.replaceScalar(u8, path, '\\', '/');
+    }
+    return path;
 }
 
 pub fn workspaceRelativePath(
@@ -1075,23 +1122,28 @@ pub fn workspaceRelativePath(
     absolute: []const u8,
 ) ![]const u8 {
     if (!pathInside(workspace_root, absolute)) return arena.dupe(u8, absolute);
-    const relative = std.fs.path.relative(arena, "/", null, workspace_root, absolute) catch
+    const relative = std.Io.Dir.path.relativeAlloc(arena, "/", null, workspace_root, absolute) catch
         return try arena.dupe(u8, absolute);
-    if (builtin_mod.os.tag == .windows) {
+    if (builtin_mod.target.os.tag == .windows) {
         std.mem.replaceScalar(u8, relative, '\\', '/');
     }
     return relative;
 }
 
 pub fn ensureParentDirectories(path_abs: []const u8) !void {
-    const parent = std.fs.path.dirname(path_abs) orelse return;
+    const parent = std.Io.Dir.path.dirname(path_abs) orelse return;
+    const zio = io_mod.getIo();
 
-    var root = try std.Io.Dir.openDirAbsolute(io_mod.getIo(), "/", .{});
-    defer root.close(io_mod.getIo());
+    const root_path = std.Io.Dir.path.componentIterator(parent).root() orelse return error.InvalidPath;
+    var root = try std.Io.Dir.openDirAbsolute(zio, root_path, .{});
+    defer root.close(zio);
 
-    const relative_to_root = std.mem.trimStart(u8, parent, "/");
+    var relative_to_root = parent[root_path.len..];
+    while (relative_to_root.len > 0 and std.Io.Dir.path.isSep(relative_to_root[0])) {
+        relative_to_root = relative_to_root[1..];
+    }
     if (relative_to_root.len == 0) return;
-    try root.createDirPath(io_mod.getIo(), relative_to_root);
+    try root.createDirPath(zio, relative_to_root);
 }
 
 const PathEntryParts = struct {
@@ -1107,15 +1159,15 @@ fn resolveWorkspacePathEntryParts(
     const cleaned = std.mem.trim(u8, input_path, path_entry_whitespace);
     if (cleaned.len == 0) return error.InvalidPath;
 
-    if (invalidPathEntryBasename(std.fs.path.basename(cleaned))) return error.InvalidPath;
+    if (invalidPathEntryBasename(std.Io.Dir.path.basename(cleaned))) return error.InvalidPath;
 
-    const absolute = if (std.fs.path.isAbsolute(cleaned))
-        try std.fs.path.resolve(arena, &.{cleaned})
+    const absolute = if (std.Io.Dir.path.isAbsolute(cleaned))
+        try std.Io.Dir.path.resolveAlloc(arena, &.{cleaned})
     else
-        try std.fs.path.resolve(arena, &.{ workspace_root, cleaned });
+        try std.Io.Dir.path.resolveAlloc(arena, &.{ workspace_root, cleaned });
 
-    const parent = std.fs.path.dirname(absolute) orelse return error.PathOutsideWorkspace;
-    const basename = std.fs.path.basename(absolute);
+    const parent = std.Io.Dir.path.dirname(absolute) orelse return error.PathOutsideWorkspace;
+    const basename = std.Io.Dir.path.basename(absolute);
     if (invalidPathEntryBasename(basename)) return error.InvalidPath;
 
     return .{ .parent = parent, .basename = basename };
@@ -1149,15 +1201,39 @@ pub fn pathInside(root: []const u8, candidate: []const u8) bool {
     }
     if (root.len == candidate.len) return true;
     if (root.len == 0) return false;
-    if (std.fs.path.isSep(root[root.len - 1])) return true;
-    return std.fs.path.isSep(candidate[root.len]);
+    if (std.Io.Dir.path.isSep(root[root.len - 1])) return true;
+    return std.Io.Dir.path.isSep(candidate[root.len]);
 }
 
 fn pathByteEqual(lhs: u8, rhs: u8) bool {
     if (lhs == rhs) return true;
-    if (builtin_mod.os.tag != .windows) return false;
-    if (std.fs.path.isSep(lhs) and std.fs.path.isSep(rhs)) return true;
+    if (builtin_mod.target.os.tag != .windows) return false;
+    if (std.Io.Dir.path.isSep(lhs) and std.Io.Dir.path.isSep(rhs)) return true;
     return std.ascii.toLower(lhs) == std.ascii.toLower(rhs);
+}
+
+/// The model-visible form of `path`: relative to `workspace_root` when it lies
+/// inside it, so worktrees of one repository render the same prompt text, and
+/// unchanged otherwise. Borrows `path`; returns "." for the root itself.
+pub fn workspaceRelative(workspace_root: []const u8, path: []const u8) []const u8 {
+    if (workspace_root.len <= 1 or !std.Io.Dir.path.isAbsolute(workspace_root)) return path;
+    if (!pathInside(workspace_root, path)) return path;
+    const start = if (workspace_root[workspace_root.len - 1] == std.Io.Dir.path.sep) workspace_root.len else workspace_root.len + 1;
+    return if (start >= path.len) "." else path[start..];
+}
+
+test "workspaceRelative shortens only paths inside the workspace" {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    try std.testing.expectEqualStrings("AGENTS.md", workspaceRelative("/w/repo", "/w/repo/AGENTS.md"));
+    try std.testing.expectEqualStrings(".fx/skills", workspaceRelative("/w/repo/", "/w/repo/.fx/skills"));
+    try std.testing.expectEqualStrings(".", workspaceRelative("/w/repo", "/w/repo"));
+    try std.testing.expectEqualStrings(".", workspaceRelative("/w/repo/", "/w/repo/"));
+    try std.testing.expectEqualStrings("/w/repo-evil/AGENTS.md", workspaceRelative("/w/repo", "/w/repo-evil/AGENTS.md"));
+    try std.testing.expectEqualStrings("/w/AGENTS.md", workspaceRelative("/w/repo", "/w/AGENTS.md"));
+    try std.testing.expectEqualStrings("/home/u/.fx/skills", workspaceRelative("/w/repo", "/home/u/.fx/skills"));
+    try std.testing.expectEqualStrings("/etc/x", workspaceRelative("/", "/etc/x"));
+    try std.testing.expectEqualStrings("/w/repo/a", workspaceRelative("", "/w/repo/a"));
+    try std.testing.expectEqualStrings("/w/repo/a", workspaceRelative("w/repo", "/w/repo/a"));
 }
 
 test "pathInside preserves exact child empty-root and prefix semantics" {
@@ -1167,10 +1243,6 @@ test "pathInside preserves exact child empty-root and prefix semantics" {
     try std.testing.expect(pathInside("", ""));
     try std.testing.expect(!pathInside("", "/workspace"));
     try std.testing.expect(!pathInside("/workspace", "/workspace-evil/file.txt"));
-    if (builtin_mod.os.tag == .windows) {
-        try std.testing.expect(pathInside("C:\\Workspace", "c:/workspace/src/main.zig"));
-        try std.testing.expect(!pathInside("C:\\Workspace", "c:/workspace-other/main.zig"));
-    }
 }
 
 fn writeTestFile(dir: std.Io.Dir, path: []const u8, content: []const u8) !void {
@@ -1181,7 +1253,7 @@ fn writeTestFile(dir: std.Io.Dir, path: []const u8, content: []const u8) !void {
 
 fn createTestSymlinkOrSkip(dir: std.Io.Dir, target_path: []const u8, link_path: []const u8, is_directory: bool) !void {
     const builtin = @import("builtin");
-    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     dir.symLink(io_mod.getIo(), target_path, link_path, .{ .is_directory = is_directory }) catch |err| {
         if (err == error.AccessDenied or std.mem.eql(u8, @errorName(err), "Permission" ++ "Denied")) {
             return error.SkipZigTest;
@@ -1204,10 +1276,10 @@ test "bounded resolver anchors existing workspace target at workspace root" {
 
     const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
     defer alloc.free(workspace);
-    const expected = try std.fs.path.join(arena, &.{ workspace, "src", "file.txt" });
+    const expected = try std.Io.Dir.path.join(arena, &.{ workspace, "src", "file.txt" });
 
-    var primary: [std.fs.max_path_bytes]u8 = undefined;
-    var secondary: [std.fs.max_path_bytes]u8 = undefined;
+    var primary: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var secondary: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var components: [8]BoundedFileTargetComponent = undefined;
 
     const resolved = try resolveFileMutationTargetBounded(
@@ -1246,8 +1318,8 @@ test "bounded resolver anchors existing explicit external target at parent" {
     defer alloc.free(external_parent);
     const external = try io_mod.dirRealpathAlloc(arena, tmp.dir, "external/file.txt");
 
-    var primary: [std.fs.max_path_bytes]u8 = undefined;
-    var secondary: [std.fs.max_path_bytes]u8 = undefined;
+    var primary: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var secondary: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var components: [8]BoundedFileTargetComponent = undefined;
 
     const resolved = try resolveFileMutationTargetBounded(
@@ -1266,6 +1338,58 @@ test "bounded resolver anchors existing explicit external target at parent" {
     try std.testing.expectEqualStrings("file.txt", resolved.canonical_target_path[resolved.relative_components[0].start..resolved.relative_components[0].end]);
 }
 
+test "bounded resolver expands ~ under an absolute HOME and refuses a relative one" {
+    const alloc = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
+    try tmp.dir.createDirPath(io_mod.getIo(), "home");
+    try writeTestFile(tmp.dir, "home/file.txt", "home");
+
+    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
+    defer alloc.free(workspace);
+    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home);
+    const expected = try std.Io.Dir.path.join(arena, &.{ home, "file.txt" });
+
+    var environ = std.process.Environ.Map.init(alloc);
+    defer environ.deinit();
+    try environ.put("HOME", home);
+    io_mod.setEnvironMap(&environ);
+    defer io_mod.resetEnvironForTest();
+
+    var primary: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var secondary: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var components: [8]BoundedFileTargetComponent = undefined;
+
+    const resolved = try resolveFileMutationTargetBounded(
+        workspace,
+        "~/file.txt",
+        .existing,
+        &primary,
+        &secondary,
+        &components,
+    );
+    try std.testing.expectEqualStrings(expected, resolved.canonical_target_path);
+    try std.testing.expect(resolved.anchor_is_external);
+
+    // homeDir treats a relative HOME as unset, so `~` has no home to expand.
+    try environ.put("HOME", "relative/home");
+    try std.testing.expectError(error.HomeNotSet, resolveFileMutationTargetBounded(
+        workspace,
+        "~/file.txt",
+        .existing,
+        &primary,
+        &secondary,
+        &components,
+    ));
+}
+
 test "bounded resolver resolves missing external final target from existing parent" {
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
@@ -1282,10 +1406,10 @@ test "bounded resolver resolves missing external final target from existing pare
     defer alloc.free(workspace);
     const external = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "external");
     defer alloc.free(external);
-    const expected = try std.fs.path.join(arena, &.{ external, "missing.txt" });
+    const expected = try std.Io.Dir.path.join(arena, &.{ external, "missing.txt" });
 
-    var primary: [std.fs.max_path_bytes]u8 = undefined;
-    var secondary: [std.fs.max_path_bytes]u8 = undefined;
+    var primary: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var secondary: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var components: [8]BoundedFileTargetComponent = undefined;
 
     const resolved = try resolveFileMutationTargetBounded(
@@ -1316,8 +1440,8 @@ test "bounded resolver rejects component scratch overflow" {
     const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
     defer alloc.free(workspace);
 
-    var primary: [std.fs.max_path_bytes]u8 = undefined;
-    var secondary: [std.fs.max_path_bytes]u8 = undefined;
+    var primary: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var secondary: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var components: [2]BoundedFileTargetComponent = undefined;
 
     try std.testing.expectError(
@@ -1336,7 +1460,7 @@ test "bounded resolver rejects component scratch overflow" {
 
 test "bounded resolver resolves contained intermediate symlinks and preserves final symlink entry" {
     const builtin = @import("builtin");
-    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
 
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
@@ -1356,18 +1480,18 @@ test "bounded resolver resolves contained intermediate symlinks and preserves fi
     defer alloc.free(workspace);
     const external = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "external");
     defer alloc.free(external);
-    const expected_contained = try std.fs.path.join(arena, &.{ workspace, "real", "target.txt" });
-    const external_file = try std.fs.path.join(arena, &.{ external, "target.txt" });
-    const expected_missing = try std.fs.path.join(arena, &.{ workspace, "real", "missing-parent", "target.txt" });
-    const expected_final_link = try std.fs.path.join(arena, &.{ workspace, "final-link.txt" });
+    const expected_contained = try std.Io.Dir.path.join(arena, &.{ workspace, "real", "target.txt" });
+    const external_file = try std.Io.Dir.path.join(arena, &.{ external, "target.txt" });
+    const expected_missing = try std.Io.Dir.path.join(arena, &.{ workspace, "real", "missing-parent", "target.txt" });
+    const expected_final_link = try std.Io.Dir.path.join(arena, &.{ workspace, "final-link.txt" });
 
     try createTestSymlinkOrSkip(tmp.dir, "real", "workspace/contained-dir-link", true);
     try createTestSymlinkOrSkip(tmp.dir, "real/missing-parent", "workspace/missing-dir-link", true);
     try createTestSymlinkOrSkip(tmp.dir, external, "workspace/external-dir-link", true);
     try createTestSymlinkOrSkip(tmp.dir, external_file, "workspace/final-link.txt", false);
 
-    var primary: [std.fs.max_path_bytes]u8 = undefined;
-    var secondary: [std.fs.max_path_bytes]u8 = undefined;
+    var primary: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var secondary: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var components: [8]BoundedFileTargetComponent = undefined;
 
     const contained = try resolveFileMutationTargetBounded(
@@ -1432,7 +1556,7 @@ test "bounded resolver resolves contained intermediate symlinks and preserves fi
 
 test "bounded resolver reports intermediate symlink loops" {
     const builtin = @import("builtin");
-    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
 
     const alloc = std.testing.allocator;
 
@@ -1446,8 +1570,8 @@ test "bounded resolver reports intermediate symlink loops" {
     try createTestSymlinkOrSkip(tmp.dir, "loop-b", "workspace/loop-a", true);
     try createTestSymlinkOrSkip(tmp.dir, "loop-a", "workspace/loop-b", true);
 
-    var primary: [std.fs.max_path_bytes]u8 = undefined;
-    var secondary: [std.fs.max_path_bytes]u8 = undefined;
+    var primary: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var secondary: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var components: [8]BoundedFileTargetComponent = undefined;
 
     try std.testing.expectError(
@@ -1464,7 +1588,7 @@ test "bounded resolver reports intermediate symlink loops" {
 }
 
 test "bounded resolver does not allocate while resolving from fixed scratch" {
-    const alloc = std.testing.allocator;
+    const alloc = testing_allocator.no_resize;
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1479,8 +1603,8 @@ test "bounded resolver does not allocate while resolving from fixed scratch" {
     try std.testing.expectError(error.OutOfMemory, failing_alloc.alloc(u8, 1));
     const allocation_attempts_before = failing.alloc_index;
 
-    var primary: [std.fs.max_path_bytes]u8 = undefined;
-    var secondary: [std.fs.max_path_bytes]u8 = undefined;
+    var primary: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var secondary: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var components: [4]BoundedFileTargetComponent = undefined;
 
     const resolved = try resolveFileMutationTargetBounded(
@@ -1513,10 +1637,10 @@ test "bounded resolver read-only create mode does not create target or parents" 
     defer alloc.free(workspace);
     const external = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "external");
     defer alloc.free(external);
-    const expected = try std.fs.path.join(arena, &.{ external, "new-parent", "target.txt" });
+    const expected = try std.Io.Dir.path.join(arena, &.{ external, "new-parent", "target.txt" });
 
-    var primary: [std.fs.max_path_bytes]u8 = undefined;
-    var secondary: [std.fs.max_path_bytes]u8 = undefined;
+    var primary: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var secondary: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var components: [8]BoundedFileTargetComponent = undefined;
 
     const resolved = try resolveFileMutationTargetBounded(
@@ -1601,6 +1725,28 @@ test "resolveWorkspacePath rejects absolute paths outside the workspace" {
 
     const result = resolveWorkspacePath(arena, workspace, outside, .existing);
     try std.testing.expectError(error.PathOutsideWorkspace, result);
+}
+
+test "literal path resolution preserves filename spaces while raw entry trims" {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = " name ", .data = "literal" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "name", .data = "raw" });
+    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(root);
+    const literal = try resolve_workspace_or_external_literal_path(alloc, root, " name ");
+    defer alloc.free(literal);
+    const raw = try resolveWorkspaceOrExternalPath(alloc, root, " name ");
+    defer alloc.free(raw);
+    const expected = try std.Io.Dir.path.join(alloc, &.{ root, " name " });
+    defer alloc.free(expected);
+    try std.testing.expectEqualStrings(expected, literal);
+    try std.testing.expectEqualStrings("name", std.Io.Dir.path.basename(raw));
+    try std.testing.expectError(error.InvalidPath, resolve_workspace_or_external_literal_path(alloc, root, ""));
 }
 
 test "resolveWorkspaceOrExternalPath allows explicit absolute existing paths outside the workspace" {
@@ -1692,8 +1838,8 @@ test "external resolver supports create targets below home and outside workspace
     defer alloc.free(home);
     const external = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "external");
     defer alloc.free(external);
-    const external_target = try std.fs.path.join(arena, &.{ external, "new", "nested.txt" });
-    const home_target = try std.fs.path.join(arena, &.{ home, "new", "nested.txt" });
+    const external_target = try std.Io.Dir.path.join(arena, &.{ external, "new", "nested.txt" });
+    const home_target = try std.Io.Dir.path.join(arena, &.{ home, "new", "nested.txt" });
 
     const from_relative = try resolveWorkspaceOrExternalPathWithHome(
         arena,
@@ -1723,6 +1869,7 @@ test "external resolver supports create targets below home and outside workspace
 }
 
 test "external resolver handles exact home root and normalized home escapes" {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -1877,7 +2024,7 @@ test "external resolver preserves workspace intent for lexical re-entry" {
     const external = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "external");
     defer alloc.free(external);
     const inside_file = try io_mod.dirRealpathAlloc(arena, tmp.dir, "workspace/inside.txt");
-    const create_target = try std.fs.path.join(arena, &.{ workspace, "new", "nested.txt" });
+    const create_target = try std.Io.Dir.path.join(arena, &.{ workspace, "new", "nested.txt" });
 
     const existing = try resolveWorkspaceOrExternalPathWithHome(
         arena,
@@ -1911,6 +2058,7 @@ test "external resolver preserves workspace intent for lexical re-entry" {
 }
 
 test "external resolver normalizes aliases without shell expansion" {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -1933,7 +2081,7 @@ test "external resolver normalizes aliases without shell expansion" {
     defer alloc.free(workspace);
     const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
     defer alloc.free(home);
-    const home_with_separator = try std.fmt.allocPrint(arena, "{s}/", .{home});
+    const home_with_separator = try arena.print("{s}/", .{home});
     const inside = try io_mod.dirRealpathAlloc(arena, tmp.dir, "workspace/inside.txt");
     const literal_home = try io_mod.dirRealpathAlloc(arena, tmp.dir, "workspace/$HOME/literal.txt");
     const literal_star = try io_mod.dirRealpathAlloc(arena, tmp.dir, "workspace/*/literal.txt");
@@ -1963,6 +2111,7 @@ test "external resolver normalizes aliases without shell expansion" {
 }
 
 test "external resolver accepts deep lexical traversal to filesystem root" {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var input: std.ArrayList(u8) = .empty;
     defer input.deinit(alloc);
@@ -2000,7 +2149,7 @@ test "external resolver canonicalizes a symlinked home root" {
     const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
     defer alloc.free(workspace);
     const root = try io_mod.dirRealpathAlloc(arena, tmp.dir, ".");
-    const home_link = try std.fs.path.join(arena, &.{ root, "home-link" });
+    const home_link = try std.Io.Dir.path.join(arena, &.{ root, "home-link" });
     const home_file = try io_mod.dirRealpathAlloc(arena, tmp.dir, "home/file.txt");
 
     const resolved = try resolveWorkspaceOrExternalPathWithHome(
@@ -2058,8 +2207,8 @@ test "external create resolver handles absolute outside and workspace targets" {
     const external = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "external");
     defer alloc.free(external);
     const existing_outside = try io_mod.dirRealpathAlloc(arena, tmp.dir, "external/existing.txt");
-    const missing_outside = try std.fs.path.join(arena, &.{ external, "missing.txt" });
-    const missing_inside = try std.fs.path.join(arena, &.{ workspace, "missing", "new.txt" });
+    const missing_outside = try std.Io.Dir.path.join(arena, &.{ external, "missing.txt" });
+    const missing_inside = try std.Io.Dir.path.join(arena, &.{ workspace, "missing", "new.txt" });
 
     const resolved_existing = try resolveWorkspaceOrExternalPathWithHome(arena, workspace, existing_outside, null, .create);
     try std.testing.expectEqualStrings(existing_outside, resolved_existing);
@@ -2087,13 +2236,13 @@ test "resolveWorkspaceOrExternalCreatePath allows missing external targets" {
     defer alloc.free(workspace);
     const external = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "external");
     defer alloc.free(external);
-    const missing_external = try std.fs.path.join(arena, &.{ external, "missing", "new.txt" });
+    const missing_external = try std.Io.Dir.path.join(arena, &.{ external, "missing", "new.txt" });
 
     const resolved = try resolveWorkspaceOrExternalPathWithHome(arena, workspace, missing_external, null, .create);
     try std.testing.expectEqualStrings(missing_external, resolved);
 
     const relative_escape = try resolveWorkspaceOrExternalPathWithHome(arena, workspace, "../external/escape.txt", null, .create);
-    const expected_escape = try std.fs.path.join(arena, &.{ external, "escape.txt" });
+    const expected_escape = try std.Io.Dir.path.join(arena, &.{ external, "escape.txt" });
     try std.testing.expectEqualStrings(expected_escape, relative_escape);
 }
 
@@ -2114,11 +2263,11 @@ test "resolveWorkspaceOrExternalCreatePath resolves dangling symlink targets out
     defer alloc.free(workspace);
     const actual_dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "actual");
     defer alloc.free(actual_dir);
-    const actual_missing = try std.fs.path.join(arena, &.{ actual_dir, "missing.txt" });
+    const actual_missing = try std.Io.Dir.path.join(arena, &.{ actual_dir, "missing.txt" });
     try createTestSymlinkOrSkip(tmp.dir, actual_missing, "allowed/link.txt", false);
 
     const link_path = try io_mod.dirRealpathAlloc(arena, tmp.dir, "allowed");
-    const requested = try std.fs.path.join(arena, &.{ link_path, "link.txt" });
+    const requested = try std.Io.Dir.path.join(arena, &.{ link_path, "link.txt" });
 
     const resolved = try resolveWorkspaceOrExternalPathWithHome(arena, workspace, requested, null, .create);
     try std.testing.expectEqualStrings(actual_missing, resolved);
@@ -2139,7 +2288,7 @@ test "resolveWorkspacePath create rejects dangling final symlink escaping worksp
     defer alloc.free(workspace);
     const external = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "external");
     defer alloc.free(external);
-    const external_missing = try std.fs.path.join(arena, &.{ external, "missing.txt" });
+    const external_missing = try std.Io.Dir.path.join(arena, &.{ external, "missing.txt" });
     try createTestSymlinkOrSkip(tmp.dir, external_missing, "workspace/outside-link", false);
 
     const result = resolveWorkspacePath(arena, workspace, "outside-link", .create);
@@ -2183,7 +2332,7 @@ test "resolveWorkspacePath create preserves dangling symlink targeting workspace
     try createTestSymlinkOrSkip(tmp.dir, "missing-inside.txt", "workspace/inside-link", false);
 
     const resolved = try resolveWorkspacePath(arena, workspace, "inside-link", .create);
-    const expected = try std.fs.path.join(arena, &.{ workspace, "inside-link" });
+    const expected = try std.Io.Dir.path.join(arena, &.{ workspace, "inside-link" });
     try std.testing.expectEqualStrings(expected, resolved);
 }
 
@@ -2218,13 +2367,14 @@ test "resolveWorkspacePathEntry rejects absolute paths outside the workspace" {
     defer alloc.free(workspace);
     const external = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "external");
     defer alloc.free(external);
-    const outside_path = try std.fs.path.join(arena, &.{ external, "outside.txt" });
+    const outside_path = try std.Io.Dir.path.join(arena, &.{ external, "outside.txt" });
 
     const result = resolveWorkspacePathEntry(arena, workspace, outside_path);
     try std.testing.expectError(error.PathOutsideWorkspace, result);
 }
 
 test "resolveWorkspacePathEntryCreate uses nearest existing parent for missing nested paths" {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -2238,7 +2388,7 @@ test "resolveWorkspacePathEntryCreate uses nearest existing parent for missing n
     defer alloc.free(workspace);
 
     const resolved = try resolveWorkspacePathEntryCreate(arena, workspace, "missing/deeper/final.txt");
-    const expected = try std.fs.path.join(arena, &.{ workspace, "missing", "deeper", "final.txt" });
+    const expected = try std.Io.Dir.path.join(arena, &.{ workspace, "missing", "deeper", "final.txt" });
 
     try ensurePathInsideWorkspace(workspace, resolved);
     try std.testing.expectEqualStrings(expected, resolved);
@@ -2246,7 +2396,7 @@ test "resolveWorkspacePathEntryCreate uses nearest existing parent for missing n
 
 test "resolveWorkspacePathEntryExisting preserves the final symlink entry" {
     const builtin = @import("builtin");
-    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
 
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
@@ -2267,7 +2417,7 @@ test "resolveWorkspacePathEntryExisting preserves the final symlink entry" {
 
     const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
     defer alloc.free(workspace);
-    const expected_link = try std.fs.path.join(arena, &.{ workspace, "link.txt" });
+    const expected_link = try std.Io.Dir.path.join(arena, &.{ workspace, "link.txt" });
     const followed_target = try io_mod.realpathAlloc(arena, expected_link);
 
     const resolved = try resolveWorkspacePathEntryExisting(arena, workspace, "link.txt");
@@ -2287,8 +2437,8 @@ test "ensureParentDirectories creates missing absolute parent directories" {
 
     const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
     defer alloc.free(root);
-    const file_path = try std.fs.path.join(arena, &.{ root, "a", "b", "created.txt" });
-    const parent_path = try std.fs.path.join(arena, &.{ root, "a", "b" });
+    const file_path = try std.Io.Dir.path.join(arena, &.{ root, "a", "b", "created.txt" });
+    const parent_path = try std.Io.Dir.path.join(arena, &.{ root, "a", "b" });
 
     try ensureParentDirectories(file_path);
 

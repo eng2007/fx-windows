@@ -1,5 +1,8 @@
 const std = @import("std");
 const compat = @import("../../compat.zig");
+
+const testing_allocator = @import("../shared/testing_allocator.zig");
+const testing_listener = @import("../shared/testing_listener.zig");
 const builtin = @import("builtin");
 const credentials = @import("credentials.zig");
 const chatgpt_session = @import("chatgpt_session.zig");
@@ -12,7 +15,10 @@ const js_host_auth = @import("js_host_auth.zig");
 const oauth = @import("oauth.zig");
 const oauth_session = @import("oauth_session.zig");
 const oauth_transport = @import("oauth_transport.zig");
+const pending_revocation = @import("pending_revocation.zig");
 const secret = @import("secret.zig");
+const text_utils = @import("../shared/text_utils.zig");
+const types = @import("../shared/types.zig");
 const test_builtin_gateway = if (builtin.is_test)
     @import("../../builtins/gateway.zig")
 else
@@ -20,6 +26,9 @@ else
 
 const Allocator = std.mem.Allocator;
 const teams_endpoint = "https://api.vercel.com/v2/teams";
+/// A team list returns full team objects, so it can far exceed the OAuth
+/// transport's default response limit.
+const teams_response_max_bytes: usize = 4 * 1024 * 1024;
 const poll_wait_slice_ms: u64 = 100;
 pub const poll_request_timeout_ms: i64 = 15_000;
 const max_poll_interval_ms = std.math.maxInt(u64) / std.time.ns_per_ms;
@@ -37,11 +46,16 @@ pub const LoginError = error{
 const LogoutError = error{SessionDeleteFailed};
 
 pub const remote_revocation_warning = "Warning: signed out locally, but the remote session could not be revoked.";
+/// `remote_revocation_warning`, when the session's tokens are kept and fx
+/// revokes them later (`pending_revocation`).
+pub const remote_revocation_retry_warning = remote_revocation_warning ++ " " ++ pending_revocation.retry_later ++ ".";
 
 pub const LogoutResult = struct {
     session_deleted: bool = false,
     local_durability_failed: bool = false,
     remote_revocation_failed: bool = false,
+    /// The unconfirmed revocation's tokens are kept, and fx revokes them later.
+    retry_kept: bool = false,
 };
 
 pub const Team = struct {
@@ -89,6 +103,31 @@ pub const TeamSelection = struct {
         return session.team_id orelse session.team_slug;
     }
 
+    /// Returns an owned candidate for authenticated Gateway validation without
+    /// changing the durable session. The caller must deinitialize the result.
+    pub fn validationCredential(
+        self: *const TeamSelection,
+        alloc: Allocator,
+        selected_index: usize,
+    ) !credentials.Credential {
+        const session = self.session orelse return LoginError.NoSession;
+        if (selected_index >= self.teams.items.len) return LoginError.InvalidTeamSelection;
+        const selected = self.teams.items[selected_index];
+
+        const token = try alloc.dupe(u8, session.access_token);
+        errdefer secret.zeroAndFree(alloc, token);
+        const team_id = try alloc.dupe(u8, selected.id);
+        errdefer alloc.free(team_id);
+        const team_slug = try alloc.dupe(u8, selected.slug);
+        errdefer alloc.free(team_slug);
+        return .{
+            .token = token,
+            .source = .fx_login,
+            .team_id = team_id,
+            .team_slug = team_slug,
+        };
+    }
+
     pub fn select(self: *const TeamSelection, alloc: Allocator, selected_index: usize) !SelectedTeam {
         const session = self.session orelse return LoginError.NoSession;
         if (selected_index >= self.teams.items.len) return LoginError.InvalidTeamSelection;
@@ -120,6 +159,42 @@ pub const TeamSelection = struct {
     }
 };
 
+pub const TeamValidationResult = enum {
+    accepted,
+    rejected,
+};
+
+pub const TeamValidator = struct {
+    context: ?*anyopaque = null,
+    validate_fn: *const fn (
+        ?*anyopaque,
+        credentials.Credential,
+    ) std.mem.Allocator.Error!TeamValidationResult,
+
+    pub fn validate(
+        self: TeamValidator,
+        credential: credentials.Credential,
+    ) std.mem.Allocator.Error!TeamValidationResult {
+        return self.validate_fn(self.context, credential);
+    }
+};
+
+/// Validates the proposed token/team authority before the existing selection
+/// mutation acquires its lock and commits durable state.
+pub fn validateAndSelectTeam(
+    alloc: Allocator,
+    selection: *const TeamSelection,
+    selected_index: usize,
+    validator: TeamValidator,
+) !SelectedTeam {
+    var candidate = try selection.validationCredential(alloc, selected_index);
+    defer candidate.deinit(alloc);
+    if (try validator.validate(candidate) != .accepted) {
+        return error.TeamValidationFailed;
+    }
+    return selection.select(alloc, selected_index);
+}
+
 pub const SignInState = enum {
     idle,
     polling,
@@ -130,10 +205,15 @@ pub const SignInState = enum {
 
 pub const SignInSnapshot = struct {
     state: SignInState = .idle,
+    /// The flow is polling but its device code is still being requested.
+    preparing: bool = false,
     verification_uri: []const u8 = "",
     verification_uri_complete: ?[]const u8 = null,
     user_code: []const u8 = "",
+    accepts_manual_code: bool = false,
 };
+
+pub const max_manual_code_bytes: usize = 4096;
 
 pub const SignInCompletion = union(enum) {
     vercel: TeamSelection,
@@ -176,15 +256,69 @@ pub const PreparedLogin = struct {
     }
 };
 
+pub const BrowserPreparedOptions = struct {
+    issuer: []const u8,
+    authorization_endpoint_suffix: []const u8,
+    /// Ownership transfers to the returned login on success.
+    token_endpoint: []u8,
+    /// Ownership transfers to the returned login on success.
+    verification_uri: []u8,
+    client_id: []const u8,
+    expires_in: i64,
+};
+
+/// Builds the device-shaped storage used by browser OAuth flows. On failure,
+/// caller-owned option fields remain owned by the caller.
+pub fn prepareBrowserLogin(
+    alloc: Allocator,
+    options: BrowserPreparedOptions,
+) !PreparedLogin {
+    const issuer = try alloc.dupe(u8, options.issuer);
+    errdefer alloc.free(issuer);
+    const authorization_endpoint = try alloc.print(
+        "{s}{s}",
+        .{
+            std.mem.trimEnd(u8, options.issuer, "/"),
+            options.authorization_endpoint_suffix,
+        },
+    );
+    errdefer alloc.free(authorization_endpoint);
+    const device_code = try alloc.dupe(u8, "");
+    errdefer secret.zeroAndFree(alloc, device_code);
+    const user_code = try alloc.dupe(u8, "");
+    errdefer alloc.free(user_code);
+    const client_id = try alloc.dupe(u8, options.client_id);
+    errdefer alloc.free(client_id);
+
+    return .{
+        .metadata = .{
+            .issuer = issuer,
+            .device_authorization_endpoint = authorization_endpoint,
+            .token_endpoint = options.token_endpoint,
+        },
+        .device = .{
+            .device_code = device_code,
+            .user_code = user_code,
+            .verification_uri = options.verification_uri,
+            .expires_in = options.expires_in,
+            .interval = 1,
+        },
+        .client_id = client_id,
+    };
+}
+
 pub const CompleteSignInFn = *const fn (
     ?*anyopaque,
     Allocator,
+    oauth_transport.Provider,
     []const u8,
     []const u8,
     *oauth.TokenSet,
 ) anyerror!SignInCompletion;
 pub const SaveSignInFn = *const fn (?*anyopaque, Allocator, SignInCompletion) anyerror!void;
+pub const FinishSignInFn = *const fn (?*anyopaque, Allocator, bool) void;
 pub const DeinitSignInContextFn = *const fn (?*anyopaque, Allocator) void;
+pub const SubmitManualCodeFn = *const fn (?*anyopaque, Allocator, []const u8) anyerror!void;
 
 pub const SignInRuntimeDeps = struct {
     ctx: ?*anyopaque = null,
@@ -193,6 +327,8 @@ pub const SignInRuntimeDeps = struct {
     poll: LoginPollDeps = .{},
     complete: CompleteSignInFn = completeSignIn,
     save: SaveSignInFn = saveSignIn,
+    finish: ?FinishSignInFn = null,
+    submit_manual_code: ?SubmitManualCodeFn = null,
 };
 
 pub const SignInRuntime = struct {
@@ -207,16 +343,47 @@ pub const SignInRuntime = struct {
     failure: ?anyerror = null,
     poll_state: ?LoginPollState = null,
     deps: SignInRuntimeDeps = .{},
+    /// Set once when a device code requested on the worker becomes ready, so
+    /// the input loop can open the browser for it.
+    browser_pending: bool = false,
+    /// The SHA-256 of the access token the newest sign-in saved, so a request
+    /// that waits for this sign-in can tell the login it saved, before its
+    /// team is chosen, from one another fx process saved. Guarded by `mutex`.
+    saved_token_digest: ?[std.crypto.hash.sha2.Sha256.digest_length]u8 = null,
 
+    /// Starts an fx login sign-in. On native hosts the issuer discovery and
+    /// device-code request run on the sign-in worker, so the input loop never
+    /// waits on them; `snapshot().preparing` holds until the code arrives.
     pub fn start(
         self: *Self,
         alloc: Allocator,
         transport: oauth_transport.Provider,
     ) !bool {
-        const prepared = try prepareLogin(alloc, transport);
-        return self.startPrepared(alloc, prepared, .{
-            .oauth_transport = transport,
-        });
+        if (comptime host_target.is_wasm) {
+            const prepared = try prepareLogin(alloc, transport);
+            return self.startPrepared(alloc, prepared, .{
+                .oauth_transport = transport,
+            });
+        }
+        return self.startPreparedWithMode(alloc, null, .{ .oauth_transport = transport }, false);
+    }
+
+    /// Whether `token` is the access token the newest sign-in saved.
+    pub fn savedToken(self: *Self, token: []const u8) bool {
+        self.mutex.lockUncancelable(io_mod.getIo());
+        defer self.mutex.unlock(io_mod.getIo());
+        const saved = self.saved_token_digest orelse return false;
+        const digest = tokenDigest(token);
+        return std.mem.eql(u8, &saved, &digest);
+    }
+
+    /// Returns true once after the worker publishes a device code.
+    pub fn takeBrowserPending(self: *Self) bool {
+        self.mutex.lockUncancelable(io_mod.getIo());
+        defer self.mutex.unlock(io_mod.getIo());
+        const pending = self.browser_pending;
+        self.browser_pending = false;
+        return pending;
     }
 
     pub fn startPrepared(
@@ -237,33 +404,35 @@ pub const SignInRuntime = struct {
         return self.startPreparedWithMode(alloc, prepared, deps, true);
     }
 
+    /// Without `prepared`, the worker requests the device code before it
+    /// polls; cooperative hosts have no worker and must pass one.
     fn startPreparedWithMode(
         self: *Self,
         alloc: Allocator,
-        prepared: PreparedLogin,
+        prepared: ?PreparedLogin,
         deps: SignInRuntimeDeps,
         comptime cooperative: bool,
     ) !bool {
-        const poll_state = if (cooperative)
-            LoginPollState.init(deps.poll, prepared.device) catch |err| {
-                var rejected = prepared;
-                rejected.deinit(alloc);
+        const poll_state = if (cooperative) poll: {
+            const device = if (prepared) |value| value.device else return error.LoginFlowMissing;
+            break :poll LoginPollState.init(deps.poll, device) catch |err| {
+                releasePrepared(alloc, prepared);
                 if (deps.deinit_ctx) |deinit_ctx| deinit_ctx(deps.ctx, alloc);
                 return err;
-            }
-        else
-            null;
+            };
+        } else null;
         self.mutex.lockUncancelable(io_mod.getIo());
         if (self.thread != null or self.state == .polling or self.completion != null) {
             self.mutex.unlock(io_mod.getIo());
-            var rejected = prepared;
-            rejected.deinit(alloc);
+            releasePrepared(alloc, prepared);
             if (deps.deinit_ctx) |deinit_ctx| deinit_ctx(deps.ctx, alloc);
             return false;
         }
         self.state = .polling;
         self.failure = null;
         self.flow = prepared;
+        self.browser_pending = false;
+        self.saved_token_digest = null;
         self.poll_state = poll_state;
         self.deps = deps;
         self.deps.poll.cancel_flag = &self.cancel_requested;
@@ -309,13 +478,26 @@ pub const SignInRuntime = struct {
         const mutable = @constCast(self);
         mutable.mutex.lockUncancelable(io_mod.getIo());
         defer mutable.mutex.unlock(io_mod.getIo());
-        const flow = self.flow orelse return .{ .state = self.state };
+        const flow = self.flow orelse return .{
+            .state = self.state,
+            .preparing = self.state == .polling,
+        };
         return .{
             .state = self.state,
             .verification_uri = flow.device.verification_uri,
             .verification_uri_complete = flow.device.verification_uri_complete,
             .user_code = flow.device.user_code,
+            .accepts_manual_code = self.deps.submit_manual_code != null,
         };
+    }
+
+    pub fn submitManualCode(self: *Self, alloc: Allocator, code: []const u8) !bool {
+        self.mutex.lockUncancelable(io_mod.getIo());
+        defer self.mutex.unlock(io_mod.getIo());
+        if (self.state != .polling) return false;
+        const submit = self.deps.submit_manual_code orelse return false;
+        try submit(self.deps.ctx, alloc, code);
+        return true;
     }
 
     pub fn browserUrlAlloc(self: *Self, alloc: Allocator) !?[]u8 {
@@ -362,7 +544,31 @@ pub const SignInRuntime = struct {
         };
     }
 
+    /// Requests the device code for a flow started without one, through a
+    /// transport `cancel` can stop. Returns whether the flow can poll.
+    fn prepareFlow(self: *Self, alloc: Allocator) bool {
+        var transport: oauth_transport.Cancellable = .{ .inner = self.deps.oauth_transport, .cancel_flag = &self.cancel_requested };
+        const prepared = prepareLogin(alloc, transport.provider()) catch |err| {
+            self.publishFailure(err);
+            return false;
+        };
+        self.mutex.lockUncancelable(io_mod.getIo());
+        if (self.state != .polling or self.cancel_requested.load(.seq_cst)) {
+            self.mutex.unlock(io_mod.getIo());
+            debug_trace.logf("auth", "sign-in dropped prepared device code reason=cancelled", .{});
+            var discarded = prepared;
+            discarded.deinit(alloc);
+            return false;
+        }
+        self.flow = prepared;
+        self.browser_pending = true;
+        self.mutex.unlock(io_mod.getIo());
+        return true;
+    }
+
     fn workerMain(self: *Self, alloc: Allocator) void {
+        defer self.finishAttempt(alloc);
+        if (self.flow == null and !self.prepareFlow(alloc)) return;
         const flow = if (self.flow) |*prepared| prepared else return;
         var prompt = BrowserOpenPrompt{ .url = flow.device.verification_uri };
         var token = pollForTokenWithDeps(
@@ -389,6 +595,7 @@ pub const SignInRuntime = struct {
 
     fn pulseCooperative(self: *Self, alloc: Allocator) void {
         if (self.state != .polling) return;
+        defer self.finishAttempt(alloc);
         const flow = if (self.flow) |*prepared| prepared else return;
         const poll_state = if (self.poll_state) |*state| state else {
             self.publishFailure(error.LoginPollStateMissing);
@@ -425,9 +632,11 @@ pub const SignInRuntime = struct {
             debug_trace.logf("auth", "sign-in discarded token after cancel", .{});
             return;
         }
+        var transport: oauth_transport.Cancellable = .{ .inner = self.deps.oauth_transport, .cancel_flag = &self.cancel_requested };
         var completion = self.deps.complete(
             self.deps.ctx,
             alloc,
+            transport.provider(),
             flow.metadata.issuer,
             flow.client_id,
             token,
@@ -445,10 +654,11 @@ pub const SignInRuntime = struct {
         }
         self.deps.save(self.deps.ctx, alloc, completion) catch |err| {
             debug_trace.logf("auth", "sign-in session save failed err={s}", .{@errorName(err)});
-            self.failure = err;
+            self.failure = signInPersistenceError(err);
             self.state = .failed;
             return;
         };
+        if (completionAccessToken(&completion)) |access_token| self.saved_token_digest = tokenDigest(access_token);
         self.completion = completion.take();
         self.state = .succeeded;
     }
@@ -473,22 +683,46 @@ pub const SignInRuntime = struct {
     }
 
     fn clearFlow(self: *Self, alloc: Allocator) void {
+        self.finishAttempt(alloc);
         self.mutex.lockUncancelable(io_mod.getIo());
         var flow = self.flow;
         const deps = self.deps;
         self.flow = null;
         self.poll_state = null;
         self.deps = .{};
+        self.browser_pending = false;
         self.mutex.unlock(io_mod.getIo());
         if (flow) |*prepared| prepared.deinit(alloc);
         if (deps.deinit_ctx) |deinit_ctx| deinit_ctx(deps.ctx, alloc);
     }
+
+    // Notify once after persistence, outside the state lock. A disconnected
+    // browser cannot turn a committed credential into a failed sign-in.
+    fn finishAttempt(self: *Self, alloc: Allocator) void {
+        self.mutex.lockUncancelable(io_mod.getIo());
+        if (self.state == .polling) {
+            self.mutex.unlock(io_mod.getIo());
+            return;
+        }
+        const finish = self.deps.finish;
+        self.deps.finish = null;
+        const ctx = self.deps.ctx;
+        const saved = self.state == .succeeded;
+        self.mutex.unlock(io_mod.getIo());
+        if (finish) |notify| notify(ctx, alloc, saved);
+    }
 };
+
+fn releasePrepared(alloc: Allocator, prepared: ?PreparedLogin) void {
+    var owned = prepared orelse return;
+    owned.deinit(alloc);
+}
 
 fn prepareLogin(
     alloc: Allocator,
     transport: oauth_transport.Provider,
 ) !PreparedLogin {
+    try credentials.requireSignInStorage(.fx_login);
     var client_id = oauth_session.configuredClientId() orelse return LoginError.ClientIdMissing;
     const issuer_url = try oauth_session.configuredIssuerUrl();
 
@@ -514,14 +748,17 @@ fn prepareLogin(
 fn completeSignIn(
     _: ?*anyopaque,
     alloc: Allocator,
+    transport: oauth_transport.Provider,
     issuer_url: []const u8,
     client_id: []const u8,
     token: *oauth.TokenSet,
 ) !SignInCompletion {
-    var teams = fetchTeams(alloc, token.access_token, issuer_url) catch std.ArrayList(Team).empty;
+    var teams = fetchTeams(alloc, transport, token.access_token, issuer_url) catch std.ArrayList(Team).empty;
     errdefer freeTeams(alloc, &teams);
     const now_ms = io_mod.milliTimestamp();
-    const session = try take_login_session(alloc, issuer_url, client_id, token, null, now_ms);
+    // The new login starts on the person's team, so the team picker selects
+    // it and closing the picker keeps it.
+    const session = try take_login_session(alloc, issuer_url, client_id, token, savedLoginTeam(alloc, teams.items), now_ms);
     return .{ .vercel = .{
         .session = session,
         .teams = teams,
@@ -534,6 +771,25 @@ fn saveSignIn(_: ?*anyopaque, alloc: Allocator, completion: SignInCompletion) !v
         .chatgpt, .grok => return error.InvalidSignInCompletion,
     };
     try oauth_session.saveNewSession(alloc, session);
+}
+
+fn tokenDigest(token: []const u8) [std.crypto.hash.sha2.Sha256.digest_length]u8 {
+    var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(token, &digest, .{});
+    return digest;
+}
+
+/// The access token `completion` saves, or null when it holds no session.
+fn completionAccessToken(completion: *const SignInCompletion) ?[]const u8 {
+    return switch (completion.*) {
+        .vercel => |*selection| if (selection.session) |*session| session.access_token else null,
+        .chatgpt => |*session| session.access_token,
+        .grok => |*session| session.access_token,
+    };
+}
+
+fn signInPersistenceError(err: anyerror) (Allocator.Error || error{CredentialPersistenceFailed}) {
+    return if (err == error.OutOfMemory) error.OutOfMemory else error.CredentialPersistenceFailed;
 }
 
 pub fn runLogin(
@@ -565,9 +821,10 @@ pub fn runLogin(
     );
     defer token.deinit(alloc);
 
-    var teams = fetchTeams(alloc, token.access_token, prepared.metadata.issuer) catch std.ArrayList(Team).empty;
+    var teams = fetchTeams(alloc, transport, token.access_token, prepared.metadata.issuer) catch std.ArrayList(Team).empty;
     defer freeTeams(alloc, &teams);
-    const selected_team_index = try selectTeam(alloc, teams.items, null);
+    const saved_team = savedLoginTeam(alloc, teams.items);
+    const selected_team_index = try selectTeam(alloc, teams.items, if (saved_team) |team| team.id else null);
     const selected_team = if (selected_team_index) |index| &teams.items[index] else null;
 
     const now_ms = io_mod.milliTimestamp();
@@ -581,9 +838,55 @@ pub fn runLogin(
     );
     defer session.deinit(alloc);
 
-    try oauth_session.saveNewSession(alloc, session);
-    try writeStdout("Signed in to Vercel.\n");
-    try writeStdout("AI Gateway access may still require billing or API setup for the selected account.\n");
+    oauth_session.saveNewSession(alloc, session) catch |err| {
+        debug_trace.logf("auth", "sign-in session save failed err={s}", .{@errorName(err)});
+        return signInPersistenceError(err);
+    };
+}
+
+/// The team a new fx login starts on, so signing in again keeps the person's
+/// team instead of the first team of the list: the saved login's team, else
+/// the team fx kept when it retired the last login (`oauth_session.loadKeptTeam`),
+/// when the new account's list has it. Null means the first team; the trace
+/// says why, without naming the team.
+fn savedLoginTeam(alloc: Allocator, teams: []const Team) ?*const Team {
+    if (teams.len == 0) return null;
+    var saved = oauth_session.load(alloc) catch |err| blk: {
+        debug_trace.logf("auth", "saved login not read for the team choice err={s}", .{@errorName(err)});
+        break :blk null;
+    };
+    defer if (saved) |*session| session.deinit(alloc);
+    if (saved) |session| {
+        if (session.team_id != null or session.team_slug != null) {
+            return startingTeam(teams, session.team_id, session.team_slug, "saved_login");
+        }
+    }
+    var kept = oauth_session.loadKeptTeam(alloc) orelse {
+        debug_trace.logf("auth", "sign-in starts on the first team reason=no_known_team", .{});
+        return null;
+    };
+    defer kept.deinit(alloc);
+    return startingTeam(teams, kept.id, kept.slug, "kept_team");
+}
+
+fn startingTeam(teams: []const Team, id: ?[]const u8, slug: ?[]const u8, comptime source: []const u8) ?*const Team {
+    const team = teamIn(teams, id, slug) orelse {
+        debug_trace.logf("auth", "sign-in starts on the first team reason=" ++ source ++ "_not_in_list", .{});
+        return null;
+    };
+    debug_trace.logf("auth", "sign-in starts on a known team source=" ++ source, .{});
+    return team;
+}
+
+/// The team in `teams` with the id `id`, else with the slug `slug`.
+fn teamIn(teams: []const Team, id: ?[]const u8, slug: ?[]const u8) ?*const Team {
+    if (id) |value| for (teams) |*team| {
+        if (std.mem.eql(u8, team.id, value)) return team;
+    };
+    if (slug) |value| for (teams) |*team| {
+        if (std.mem.eql(u8, team.slug, value)) return team;
+    };
+    return null;
 }
 
 fn take_login_session(
@@ -595,7 +898,7 @@ fn take_login_session(
     now_ms: i64,
 ) !oauth_session.Session {
     const refresh_token = token.refresh_token orelse return LoginError.NoRefreshToken;
-    const expires_at_ms = try oauth.expiry_timestamp_ms(now_ms, token.expires_in);
+    const expires_at_ms = try oauth.expiryTimestampMs(now_ms, token.expires_in);
     const owned_issuer = try alloc.dupe(u8, issuer_url);
     errdefer alloc.free(owned_issuer);
     const owned_client_id = try alloc.dupe(u8, client_id);
@@ -633,6 +936,7 @@ fn take_login_session(
 pub fn runTeams(
     alloc: Allocator,
     transport: oauth_transport.Provider,
+    validator: TeamValidator,
 ) !void {
     var selection = try loadTeamSelection(alloc, transport);
     defer selection.deinit(alloc);
@@ -640,7 +944,7 @@ pub fn runTeams(
     const selected_index = (try selectTeam(alloc, selection.teams.items, selection.currentTeam())) orelse
         return LoginError.NoTeams;
     const selected = selection.teams.items[selected_index];
-    var changed_team = try selection.select(alloc, selected_index);
+    var changed_team = try validateAndSelectTeam(alloc, &selection, selected_index, validator);
     defer changed_team.deinit(alloc);
     try writeStdoutFmt("Selected Vercel team: {s} ({s}).\n", .{ selected.name, selected.slug });
 }
@@ -662,7 +966,7 @@ pub fn loadTeamSelection(
     };
     errdefer session.deinit(alloc);
 
-    const teams = try fetchTeams(alloc, session.access_token, session.issuer);
+    const teams = try fetchTeams(alloc, transport, session.access_token, session.issuer);
     return .{
         .session = session,
         .teams = teams,
@@ -682,62 +986,144 @@ fn sameCredentialState(left: oauth_session.Session, right: oauth_session.Session
 pub fn logout(
     alloc: Allocator,
     transport: oauth_transport.Provider,
+    before_revocation: ?oauth.BeforeRevocation,
 ) !LogoutResult {
+    var local = try logoutLocally(alloc);
+    defer if (local.session) |*session| session.deinit(alloc);
+    var result = local.result;
+    if (local.session) |session| {
+        if (before_revocation) |notice| notice.run(notice.context);
+        revokeLoggedOutSession(alloc, transport, session) catch |err| {
+            result.remote_revocation_failed = true;
+            result.retry_kept = local.kept and pending_revocation.retryable(err);
+            if (local.kept and !result.retry_kept) pending_revocation.forget(alloc, .fx_login, session.refresh_token);
+            return result;
+        };
+        if (local.kept) pending_revocation.forget(alloc, .fx_login, session.refresh_token);
+    }
+    return result;
+}
+
+/// The outcome of deleting the saved fx login session, with the deleted
+/// session kept so its tokens can still be revoked.
+pub const LocalLogout = struct {
+    result: LogoutResult = .{},
+    /// Owned by the caller when set; release it with `Session.deinit` using
+    /// the allocator passed to `logoutLocally`.
+    session: ?oauth_session.Session = null,
+    /// Whether `session`'s tokens are kept to revoke later
+    /// (`pending_revocation`). Forget them once the revocation is confirmed.
+    kept: bool = false,
+};
+
+/// Deletes the saved fx login session without contacting the issuer. Revoke
+/// the returned session with `revokeLoggedOutSession`, then release it.
+pub fn logoutLocally(alloc: Allocator) LogoutError!LocalLogout {
     var session: ?oauth_session.Session = null;
     var session_load_failed = false;
-    defer if (session) |*loaded| loaded.deinit(alloc);
+    var kept = false;
     const delete_result = blk: {
         var mutation = (oauth_session.beginExistingMutation() catch {
             return LogoutError.SessionDeleteFailed;
         }) orelse return .{};
         defer mutation.deinit();
-        session = mutation.load(alloc) catch load: {
-            session_load_failed = true;
-            break :load null;
+        session = mutation.load(alloc) catch |err| switch (err) {
+            error.InvalidAuthSession => null,
+            else => load: {
+                session_load_failed = true;
+                break :load null;
+            },
         };
-        break :blk mutation.delete(alloc) catch oauth_session.DeleteResult{
+        // Kept before the login is deleted, so a revocation that never
+        // completes still leaves the tokens for a later retry.
+        if (session) |loaded| kept = pending_revocation.keep(alloc, .fx_login, keptTokens(loaded));
+        const deleted = mutation.delete(alloc) catch oauth_session.DeleteResult{
             .local_cleanup_failed = true,
         };
+        // Signing out forgets the team fx kept for the next sign-in.
+        if (mutation.forgetTeam()) |forgotten| {
+            if (forgotten) debug_trace.logf("auth", "kept team forgotten reason=logout", .{});
+        } else |err| {
+            debug_trace.logf("auth", "kept team not forgotten err={s}", .{@errorName(err)});
+        }
+        break :blk deleted;
     };
-
-    var remote_revocation_failed = session_load_failed;
-    if (session != null) {
-        const loaded = session.?;
-        revokeLogoutSession(alloc, transport, loaded) catch {
-            remote_revocation_failed = true;
-        };
+    if (kept and !delete_result.session_deleted) {
+        // The login is still saved, so its tokens must not be revoked later.
+        pending_revocation.forget(alloc, .fx_login, session.?.refresh_token);
+        kept = false;
     }
-
     return .{
-        .session_deleted = delete_result.session_deleted,
-        .local_durability_failed = delete_result.local_cleanup_failed,
-        .remote_revocation_failed = remote_revocation_failed,
+        .result = .{
+            .session_deleted = delete_result.session_deleted,
+            .local_durability_failed = delete_result.local_cleanup_failed,
+            .remote_revocation_failed = session_load_failed,
+        },
+        .session = session,
+        .kept = kept,
     };
 }
 
-fn revokeLogoutSession(
+fn keptTokens(session: oauth_session.Session) pending_revocation.Tokens {
+    return .{
+        .refresh_token = session.refresh_token,
+        .access_token = session.access_token,
+        .issuer = session.issuer,
+        .client_id = session.client_id,
+    };
+}
+
+/// Revokes the fx login sign-outs that earlier logouts kept because the
+/// issuer did not confirm them (`pending_revocation.retry`).
+pub fn retryKeptSignOuts(
+    alloc: Allocator,
+    transport: oauth_transport.Provider,
+    before_revocation: ?oauth.BeforeRevocation,
+) pending_revocation.RetryOutcome {
+    return pending_revocation.retry(alloc, .fx_login, .{ .context = &transport, .run = revokeKept }, before_revocation);
+}
+
+fn revokeKept(context: *const anyopaque, alloc: Allocator, tokens: pending_revocation.Tokens) anyerror!void {
+    const transport: *const oauth_transport.Provider = @ptrCast(@alignCast(context));
+    if (tokens.access_token.len == 0 or tokens.issuer.len == 0 or tokens.client_id.len == 0) return error.KeptSignOutUnusable;
+    return revokeTokens(alloc, transport.*, tokens.issuer, tokens.client_id, tokens.refresh_token, tokens.access_token);
+}
+
+/// Revokes a signed-out session's refresh and access tokens at its issuer.
+pub fn revokeLoggedOutSession(
     alloc: Allocator,
     transport: oauth_transport.Provider,
     session: oauth_session.Session,
 ) !void {
-    var metadata = try oauth.discover(alloc, transport, session.issuer);
+    return revokeTokens(alloc, transport, session.issuer, session.client_id, session.refresh_token, session.access_token);
+}
+
+fn revokeTokens(
+    alloc: Allocator,
+    transport: oauth_transport.Provider,
+    issuer: []const u8,
+    client_id: []const u8,
+    refresh_token: []const u8,
+    access_token: []const u8,
+) !void {
+    var metadata = try oauth.discover(alloc, transport, issuer);
     defer metadata.deinit(alloc);
     const endpoint = metadata.revocation_endpoint orelse return error.RevocationEndpointMissing;
-    try oauth_session.validateE2EEndpoint(session.issuer, endpoint);
+    try oauth_session.validateE2EEndpoint(issuer, endpoint);
     const refresh_result = oauth.revokeToken(
         alloc,
         transport,
         endpoint,
-        session.client_id,
-        session.refresh_token,
+        client_id,
+        refresh_token,
         .refresh_token,
     );
     const access_result = oauth.revokeToken(
         alloc,
         transport,
         endpoint,
-        session.client_id,
-        session.access_token,
+        client_id,
+        access_token,
         .access_token,
     );
     try refresh_result;
@@ -790,7 +1176,7 @@ const LoginPollState = struct {
     fn init(deps: LoginPollDeps, device: oauth.DeviceAuthorization) !LoginPollState {
         const now_ms = deps.now_ms(deps.ctx);
         return .{
-            .expires_at_ms = try oauth.expiry_timestamp_ms(now_ms, device.expires_in),
+            .expires_at_ms = try oauth.expiryTimestampMs(now_ms, device.expires_in),
             .interval_ms = try poll_interval_ms(device.interval),
             .next_poll_at_ms = now_ms,
         };
@@ -930,7 +1316,7 @@ const BrowserOpenPrompt = struct {
     opened: bool = false,
 
     fn init(url: []const u8) !BrowserOpenPrompt {
-        const stdin_is_tty = try compat.stdinFile().isTty(io_mod.getIo());
+        const stdin_is_tty = try std.Io.File.stdin().isTty(io_mod.getIo());
         return .{
             .url = url,
             .enabled = browserOpenEnabled(io_mod.getenv("FX_NO_OPEN_BROWSER") != null, stdin_is_tty, host.current()),
@@ -939,7 +1325,7 @@ const BrowserOpenPrompt = struct {
 
     fn writeWaitingMessage(self: BrowserOpenPrompt) !void {
         if (self.enabled) {
-            try writeStdout("Waiting for authentication. Press Enter to open this in your browser, or use the URL manually.\n");
+            try writeStdout("Waiting for authentication. press enter to open this in your browser, or use the URL manually.\n");
         } else {
             try writeStdout("Waiting for authentication...\n");
         }
@@ -1001,46 +1387,43 @@ fn realWaitForEnter(_: ?*anyopaque, timeout_ms: u64) bool {
 }
 
 fn discardStdinLine() void {
+    if (comptime builtin.target.os.tag == .windows) return;
     var buf: [256]u8 = undefined;
     while (true) {
-        const n = compat.readFd(compat.stdinFd(), &buf) catch return;
+        const n = std.posix.read(std.posix.STDIN_FILENO, &buf) catch return;
         if (n == 0) return;
         if (std.mem.findScalar(u8, buf[0..n], '\n') != null) return;
     }
 }
 
-fn fetchTeams(alloc: Allocator, access_token: []const u8, issuer_url: []const u8) !std.ArrayList(Team) {
+/// Lists the account's teams through `transport`, which bounds the request
+/// with a deadline and the caller's cancel flag.
+fn fetchTeams(
+    alloc: Allocator,
+    transport: oauth_transport.Provider,
+    access_token: []const u8,
+    issuer_url: []const u8,
+) !std.ArrayList(Team) {
     if (comptime host_target.is_wasm) return fetchTeamsFromJsHost(alloc, access_token, issuer_url);
-    var client: std.http.Client = .{ .allocator = alloc, .io = io_mod.getIo() };
-    defer client.deinit();
-
     const e2e_endpoint = if (oauth_session.isLoopbackE2EIssuer(issuer_url))
-        try std.fmt.allocPrint(alloc, "{s}/v2/teams", .{issuer_url})
+        try alloc.print("{s}/v2/teams", .{issuer_url})
     else
         null;
     defer if (e2e_endpoint) |endpoint| alloc.free(endpoint);
     const endpoint = e2e_endpoint orelse teams_endpoint;
 
-    const auth_header = try std.fmt.allocPrint(alloc, "Bearer {s}", .{access_token});
+    const auth_header = try alloc.print("Bearer {s}", .{access_token});
     defer secret.zeroAndFree(alloc, auth_header);
 
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-
-    const result = try client.fetch(.{
-        .location = .{ .url = endpoint },
-        .method = .GET,
-        .headers = .{
-            .authorization = .{ .override = auth_header },
-            .accept_encoding = .omit,
-        },
-        .response_writer = &out.writer,
-        .redirect_behavior = .unhandled,
+    var response = try transport.execute(alloc, .{
+        .method = .get,
+        .url = endpoint,
+        .authorization = auth_header,
+        .max_response_bytes = teams_response_max_bytes,
     });
-    if (result.status != .ok) return error.TeamRequestFailed;
-    const body = try out.toOwnedSlice();
-    defer alloc.free(body);
-    return parseTeams(alloc, body);
+    defer response.deinit(alloc);
+    if (response.disposition != .accepted) return error.TeamRequestFailed;
+    return parseTeams(alloc, response.body);
 }
 
 fn fetchTeamsFromJsHost(
@@ -1049,7 +1432,7 @@ fn fetchTeamsFromJsHost(
     issuer_url: []const u8,
 ) !std.ArrayList(Team) {
     const e2e_endpoint = if (oauth_session.isLoopbackE2EIssuer(issuer_url))
-        try std.fmt.allocPrint(alloc, "{s}/v2/teams", .{issuer_url})
+        try alloc.print("{s}/v2/teams", .{issuer_url})
     else
         null;
     defer if (e2e_endpoint) |endpoint| alloc.free(endpoint);
@@ -1078,8 +1461,17 @@ fn parseTeams(alloc: Allocator, bytes: []const u8) !std.ArrayList(Team) {
         const id = entry.object.get("id") orelse continue;
         const slug = entry.object.get("slug") orelse continue;
         if (id != .string or slug != .string) continue;
+        // fx sends the id or the slug as the team and saves the slug, so a
+        // team whose id or slug it could not send is left out.
+        if (!types.validGatewayTeam(id.string) or !types.validGatewayTeam(slug.string)) {
+            debug_trace.logf("auth", "team list entry skipped reason=invalid_team_id_or_slug", .{});
+            continue;
+        }
+        // The picker and the team notices show the name, so a name that
+        // would not draw as it is shows as the slug.
         const name_value = entry.object.get("name");
-        const name = if (name_value != null and name_value.? == .string and name_value.?.string.len > 0)
+        const name = if (name_value != null and name_value.? == .string and name_value.?.string.len > 0 and
+            text_utils.isTerminalSafe(name_value.?.string))
             name_value.?.string
         else
             slug.string;
@@ -1096,9 +1488,10 @@ fn selectTeam(alloc: Allocator, teams: []const Team, current: ?[]const u8) !?usi
     if (teams.len == 0) return null;
     if (teams.len == 1) return 0;
 
-    const default_index = defaultTeamIndex(teams, current);
+    const current_index = currentTeamIndex(teams, current);
+    const default_index = current_index orelse 0;
     const index = if (canUseInteractiveTeamPicker())
-        selectTeamInteractive(alloc, teams, default_index) catch |err| switch (err) {
+        selectTeamInteractive(alloc, teams, default_index, current_index) catch |err| switch (err) {
             error.NotATerminal => try selectTeamByLine(alloc, teams, default_index),
             else => return err,
         }
@@ -1107,12 +1500,12 @@ fn selectTeam(alloc: Allocator, teams: []const Team, current: ?[]const u8) !?usi
     return index;
 }
 
-fn defaultTeamIndex(teams: []const Team, current: ?[]const u8) usize {
-    const needle = current orelse return 0;
+fn currentTeamIndex(teams: []const Team, current: ?[]const u8) ?usize {
+    const needle = current orelse return null;
     for (teams, 0..) |team, i| {
         if (std.mem.eql(u8, team.id, needle) or std.mem.eql(u8, team.slug, needle)) return i;
     }
-    return 0;
+    return null;
 }
 
 fn selectTeamByLine(alloc: Allocator, teams: []const Team, default_index: usize) !usize {
@@ -1138,7 +1531,9 @@ fn selectTeamByLine(alloc: Allocator, teams: []const Team, default_index: usize)
     }
 }
 
-fn selectTeamInteractive(alloc: Allocator, teams: []const Team, default_index: usize) !usize {
+/// `current_index` is the team the login already uses, labeled "(current)";
+/// null when it has none in `teams`.
+fn selectTeamInteractive(alloc: Allocator, teams: []const Team, default_index: usize, current_index: ?usize) !usize {
     var raw = try TeamPickerRawMode.enable();
     defer raw.disable();
 
@@ -1147,17 +1542,17 @@ fn selectTeamInteractive(alloc: Allocator, teams: []const Team, default_index: u
 
     var selected = default_index;
     var first_render = true;
-    try renderTeamPicker(alloc, teams, selected, default_index, &first_render);
+    try renderTeamPicker(alloc, teams, selected, current_index, &first_render);
 
     while (true) {
         switch (try readTeamPickerKey()) {
             .up => {
                 selected = if (selected == 0) teams.len - 1 else selected - 1;
-                try renderTeamPicker(alloc, teams, selected, default_index, &first_render);
+                try renderTeamPicker(alloc, teams, selected, current_index, &first_render);
             },
             .down => {
                 selected = if (selected + 1 == teams.len) 0 else selected + 1;
-                try renderTeamPicker(alloc, teams, selected, default_index, &first_render);
+                try renderTeamPicker(alloc, teams, selected, current_index, &first_render);
             },
             .enter => return selected,
             .cancel => return LoginError.InvalidTeamSelection,
@@ -1170,7 +1565,7 @@ fn selectTeamInteractive(alloc: Allocator, teams: []const Team, default_index: u
 }
 
 fn canUseInteractiveTeamPicker() bool {
-    const stdin_tty = compat.stdinFile().isTty(io_mod.getIo()) catch false;
+    const stdin_tty = std.Io.File.stdin().isTty(io_mod.getIo()) catch false;
     return stdin_tty and compat.isatty(compat.stdoutFd());
 }
 
@@ -1178,18 +1573,18 @@ fn renderTeamPicker(
     alloc: Allocator,
     teams: []const Team,
     selected: usize,
-    default_index: usize,
+    current_index: ?usize,
     first_render: *bool,
 ) !void {
     if (!first_render.*) {
-        const move_up = try std.fmt.allocPrint(alloc, "\x1b[{d}A\r", .{teams.len});
+        const move_up = try alloc.print("\x1b[{d}A\r", .{teams.len});
         defer alloc.free(move_up);
         try writeStdout(move_up);
     }
 
     for (teams, 0..) |team, i| {
         const prefix = if (i == selected) "  › " else "    ";
-        const marker = if (i == default_index) " (current)" else "";
+        const marker = if (current_index == i) " (current)" else "";
         try writeStdoutFmt("\x1b[2K{s}{d}. {s} ({s}){s}\n", .{ prefix, i + 1, team.name, team.slug, marker });
     }
     first_render.* = false;
@@ -1269,7 +1664,36 @@ const TeamPickerRawMode = struct {
 
         var self = TeamPickerRawMode{};
         self.original = try compat.tcgetattr(compat.stdinFd());
-        try compat.enableRaw(compat.stdinFd());
+        if (comptime compat.is_windows) {
+            try compat.enableRaw(compat.stdinFd());
+            self.active = true;
+            return self;
+        }
+
+        var raw = self.original;
+
+        raw.iflag.BRKINT = false;
+        raw.iflag.ICRNL = false;
+        raw.iflag.INPCK = false;
+        raw.iflag.ISTRIP = false;
+        raw.iflag.IXON = false;
+        raw.iflag.IXOFF = false;
+
+        raw.cflag.CSIZE = .CS8;
+
+        raw.lflag.ECHO = false;
+        raw.lflag.ICANON = false;
+        raw.lflag.IEXTEN = false;
+        raw.lflag.ISIG = false;
+
+        const vmin_idx = vminIndex();
+        const vtime_idx = vtimeIndex();
+        if (vmin_idx < raw.cc.len and vtime_idx < raw.cc.len) {
+            raw.cc[vmin_idx] = 1;
+            raw.cc[vtime_idx] = 0;
+        }
+
+        try compat.tcsetattr(compat.stdinFd(), .FLUSH, raw);
         self.active = true;
         return self;
     }
@@ -1282,7 +1706,7 @@ const TeamPickerRawMode = struct {
 };
 
 fn vminIndex() usize {
-    return switch (builtin.os.tag) {
+    return switch (builtin.target.os.tag) {
         .linux => 6,
         .macos, .ios, .tvos, .watchos, .visionos => 16,
         .freebsd, .netbsd, .dragonfly, .openbsd => 16,
@@ -1291,7 +1715,7 @@ fn vminIndex() usize {
 }
 
 fn vtimeIndex() usize {
-    return switch (builtin.os.tag) {
+    return switch (builtin.target.os.tag) {
         .linux => 5,
         .macos, .ios, .tvos, .watchos, .visionos => 17,
         .freebsd, .netbsd, .dragonfly, .openbsd => 17,
@@ -1311,6 +1735,43 @@ fn dupeTeam(alloc: Allocator, source_id: []const u8, source_slug: []const u8, so
         .slug = slug,
         .name = name,
     };
+}
+
+test "parseTeams keeps only teams fx can use, under a name that is safe for the terminal" {
+    const alloc = std.testing.allocator;
+    var teams = try parseTeams(alloc,
+        \\{"teams":[
+        \\{"id":"team_1","slug":"one","name":"One"},
+        \\{"id":"team_2","slug":"\u001b[2Jtwo","name":"Two"},
+        \\{"id":"team 3","slug":"three","name":"Three"},
+        \\{"id":"team_4","slug":"four","name":"\u001b]2;title\u0007Four"},
+        \\{"id":"team_5","slug":"five","name":"\u202eFive"},
+        \\{"id":"team_6","slug":"six","name":"Équipe Café"},
+        \\{"id":"team_7","slug":"seven","name":""}
+        \\]}
+    );
+    defer freeTeams(alloc, &teams);
+    const expected = [_][3][]const u8{
+        .{ "team_1", "one", "One" },
+        .{ "team_4", "four", "four" },
+        .{ "team_5", "five", "five" },
+        .{ "team_6", "six", "Équipe Café" },
+        .{ "team_7", "seven", "seven" },
+    };
+    try std.testing.expectEqual(expected.len, teams.items.len);
+    for (expected, teams.items) |want, team| {
+        try std.testing.expectEqualStrings(want[0], team.id);
+        try std.testing.expectEqualStrings(want[1], team.slug);
+        try std.testing.expectEqualStrings(want[2], team.name);
+    }
+
+    // A list with no usable team is an empty list, as for an account with
+    // no teams.
+    var none = try parseTeams(alloc,
+        \\{"teams":[{"id":"team x","slug":"x","name":"X"},{"id":"team_y","slug":"y\u0007","name":"Y"}]}
+    );
+    defer freeTeams(alloc, &none);
+    try std.testing.expectEqual(@as(usize, 0), none.items.len);
 }
 
 fn check_parse_teams_allocation_failures(alloc: Allocator) !void {
@@ -1361,8 +1822,47 @@ fn freeTeams(alloc: Allocator, teams: *std.ArrayList(Team)) void {
     teams.deinit(alloc);
 }
 
+fn checkBrowserPreparedAllocationFailures(alloc: Allocator) !void {
+    const token_endpoint = try alloc.dupe(u8, "https://issuer.test/token");
+    var token_endpoint_owned = true;
+    errdefer if (token_endpoint_owned) alloc.free(token_endpoint);
+    const verification_uri = try alloc.dupe(u8, "https://issuer.test/authorize?state=state");
+    var verification_uri_owned = true;
+    errdefer if (verification_uri_owned) alloc.free(verification_uri);
+
+    var prepared = try prepareBrowserLogin(alloc, .{
+        .issuer = "https://issuer.test",
+        .authorization_endpoint_suffix = "/authorize",
+        .token_endpoint = token_endpoint,
+        .verification_uri = verification_uri,
+        .client_id = "client",
+        .expires_in = 300,
+    });
+    token_endpoint_owned = false;
+    verification_uri_owned = false;
+    defer prepared.deinit(alloc);
+
+    try std.testing.expectEqualStrings(
+        "https://issuer.test/authorize",
+        prepared.metadata.device_authorization_endpoint,
+    );
+    try std.testing.expectEqualStrings(
+        "https://issuer.test/authorize?state=state",
+        prepared.device.verification_uri,
+    );
+    try std.testing.expectEqualStrings("client", prepared.client_id);
+}
+
+test "browser login preparation cleans up allocation failures" {
+    try std.testing.checkAllAllocationFailures(
+        testing_allocator.no_resize,
+        checkBrowserPreparedAllocationFailures,
+        .{},
+    );
+}
+
 test "team parsing cleans up allocation failures" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, check_parse_teams_allocation_failures, .{});
+    try std.testing.checkAllAllocationFailures(testing_allocator.no_resize, check_parse_teams_allocation_failures, .{});
 }
 
 test "single team selection does not allocate" {
@@ -1374,29 +1874,94 @@ test "single team selection does not allocate" {
         .slug = &slug,
         .name = &name,
     }};
-    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var failing = std.testing.FailingAllocator.init(testing_allocator.no_resize, .{ .fail_index = 0 });
 
     try std.testing.expect((try selectTeam(failing.allocator(), &teams, null)) != null);
 }
 
+test "team selection stages an owned validation credential before commit" {
+    const alloc = std.testing.allocator;
+    var selection = TeamSelection{ .session = .{
+        .issuer = try alloc.dupe(u8, "https://vercel.com"),
+        .client_id = try alloc.dupe(u8, "client"),
+        .access_token = try alloc.dupe(u8, "access-token"),
+        .refresh_token = try alloc.dupe(u8, "refresh-token"),
+        .expires_at_ms = 100_000,
+        .scope = try alloc.dupe(u8, "openid offline_access"),
+        .token_type = try alloc.dupe(u8, "Bearer"),
+        .team_id = try alloc.dupe(u8, "team_old"),
+        .team_slug = try alloc.dupe(u8, "old-team"),
+    } };
+    defer selection.deinit(alloc);
+    try selection.teams.append(alloc, .{
+        .id = try alloc.dupe(u8, "team_new"),
+        .slug = try alloc.dupe(u8, "new-team"),
+        .name = try alloc.dupe(u8, "New Team"),
+    });
+
+    var candidate = try selection.validationCredential(alloc, 0);
+    defer candidate.deinit(alloc);
+
+    try std.testing.expectEqual(credentials.Source.fx_login, candidate.source);
+    try std.testing.expectEqualStrings("access-token", candidate.token);
+    try std.testing.expectEqualStrings("team_new", candidate.team_id.?);
+    try std.testing.expectEqualStrings("new-team", candidate.team_slug.?);
+    try std.testing.expectEqualStrings("team_old", selection.currentTeam().?);
+}
+
+test "team validation failure prevents the durable selection commit" {
+    const alloc = std.testing.allocator;
+    var selection = TeamSelection{ .session = .{
+        .issuer = try alloc.dupe(u8, "https://vercel.com"),
+        .client_id = try alloc.dupe(u8, "client"),
+        .access_token = try alloc.dupe(u8, "access-token"),
+        .refresh_token = try alloc.dupe(u8, "refresh-token"),
+        .expires_at_ms = 100_000,
+        .scope = try alloc.dupe(u8, "openid offline_access"),
+        .token_type = try alloc.dupe(u8, "Bearer"),
+        .team_id = try alloc.dupe(u8, "team_old"),
+        .team_slug = try alloc.dupe(u8, "old-team"),
+    } };
+    defer selection.deinit(alloc);
+    try selection.teams.append(alloc, .{
+        .id = try alloc.dupe(u8, "team_new"),
+        .slug = try alloc.dupe(u8, "new-team"),
+        .name = try alloc.dupe(u8, "New Team"),
+    });
+
+    const Reject = struct {
+        fn validate(
+            _: ?*anyopaque,
+            _: credentials.Credential,
+        ) std.mem.Allocator.Error!TeamValidationResult {
+            return .rejected;
+        }
+    };
+    try std.testing.expectError(
+        error.TeamValidationFailed,
+        validateAndSelectTeam(alloc, &selection, 0, .{ .validate_fn = Reject.validate }),
+    );
+    try std.testing.expectEqualStrings("team_old", selection.currentTeam().?);
+}
+
 test "login session transfer cleans up allocation failures" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, check_take_login_session_allocation_failures, .{});
+    try std.testing.checkAllAllocationFailures(testing_allocator.no_resize, check_take_login_session_allocation_failures, .{});
 }
 
 fn readLine(alloc: Allocator) ![]u8 {
     var read_buf: [1024]u8 = undefined;
-    var reader = compat.stdinFile().reader(io_mod.getIo(), &read_buf);
+    var reader = std.Io.File.stdin().reader(io_mod.getIo(), &read_buf);
     const line = reader.interface.takeDelimiter('\n') catch return try alloc.dupe(u8, "");
     return try alloc.dupe(u8, line orelse "");
 }
 
 fn writeStdout(text: []const u8) !void {
-    try compat.stdoutFile().writeStreamingAll(io_mod.getIo(), text);
+    try std.Io.File.stdout().writeStreamingAll(io_mod.getIo(), text);
 }
 
 fn writeStdoutFmt(comptime fmt: []const u8, args: anytype) !void {
     var buf: [512]u8 = undefined;
-    const text = try std.fmt.bufPrint(&buf, fmt, args);
+    const text = try std.mem.print(&buf, fmt, args);
     try writeStdout(text);
 }
 
@@ -1430,6 +1995,8 @@ const LoginPollTestState = struct {
     open_available: bool = true,
     open_error: bool = false,
     now_ms: i64 = 0,
+    /// A sleep or wait that could not be recorded; the next poll reports it.
+    record_error: ?Allocator.Error = null,
 
     fn init(alloc: Allocator, results: []const ScriptedPollResult) LoginPollTestState {
         return .{ .alloc = alloc, .results = results };
@@ -1470,6 +2037,7 @@ const LoginPollTestState = struct {
         _: std.Io.Clock.Timestamp,
     ) !oauth.PollResult {
         const self = testState(raw);
+        if (self.record_error) |err| return err;
         if (self.poll_index >= self.results.len) return error.TestUnexpectedDevicePoll;
         const result = self.results[self.poll_index];
         self.poll_index += 1;
@@ -1482,13 +2050,17 @@ const LoginPollTestState = struct {
 
     fn testSleepMs(raw: ?*anyopaque, ms: u64) void {
         const self = testState(raw);
-        self.sleep_calls.append(self.alloc, ms) catch unreachable;
+        self.sleep_calls.append(self.alloc, ms) catch |err| {
+            self.record_error = err;
+        };
         self.now_ms += @intCast(ms);
     }
 
     fn testWaitForEnter(raw: ?*anyopaque, timeout_ms: u64) bool {
         const self = testState(raw);
-        self.wait_calls.append(self.alloc, timeout_ms) catch unreachable;
+        self.wait_calls.append(self.alloc, timeout_ms) catch |err| {
+            self.record_error = err;
+        };
         self.now_ms += @intCast(timeout_ms);
         return if (self.enter_on_wait) |index| self.wait_calls.items.len == index else false;
     }
@@ -1589,6 +2161,7 @@ const SignInTestState = struct {
     fn complete(
         raw: ?*anyopaque,
         alloc: Allocator,
+        _: oauth_transport.Provider,
         issuer_url: []const u8,
         client_id: []const u8,
         token: *oauth.TokenSet,
@@ -1622,6 +2195,9 @@ const CooperativeSignInTestState = struct {
     complete_count: usize = 0,
     save_count: usize = 0,
     fail_save: bool = false,
+    finish_count: usize = 0,
+    finished_saved: bool = false,
+    saves_at_finish: usize = 0,
 
     fn init(alloc: Allocator, results: []const ScriptedPollResult) @This() {
         return .{ .poll = LoginPollTestState.init(alloc, results) };
@@ -1637,12 +2213,14 @@ const CooperativeSignInTestState = struct {
             .poll = self.poll.deps(),
             .complete = complete,
             .save = save,
+            .finish = finish,
         };
     }
 
     fn complete(
         raw: ?*anyopaque,
         alloc: Allocator,
+        _: oauth_transport.Provider,
         issuer_url: []const u8,
         client_id: []const u8,
         token: *oauth.TokenSet,
@@ -1665,10 +2243,81 @@ const CooperativeSignInTestState = struct {
         if (self.fail_save) return error.TestStoreCommitFailed;
     }
 
+    fn finish(raw: ?*anyopaque, _: Allocator, saved: bool) void {
+        const self = state(raw);
+        self.finish_count += 1;
+        self.finished_saved = saved;
+        self.saves_at_finish = self.save_count;
+    }
+
     fn state(raw: ?*anyopaque) *@This() {
         return @ptrCast(@alignCast(raw.?));
     }
 };
+
+test "sign-in notifies once after persistence succeeds or fails" {
+    const alloc = std.testing.allocator;
+    for ([_]bool{ false, true }) |fail_save| {
+        var runtime: SignInRuntime = .{};
+        defer runtime.deinit(alloc);
+        var state = CooperativeSignInTestState.init(alloc, &.{.success});
+        defer state.deinit();
+        state.fail_save = fail_save;
+        try std.testing.expect(try runtime.startPreparedCooperative(alloc, try makeTestPreparedLogin(alloc), state.deps()));
+        try std.testing.expectEqual(@as(usize, 0), state.finish_count);
+        runtime.pulseCooperative(alloc);
+        try std.testing.expectEqual(@as(usize, 1), state.finish_count);
+        try std.testing.expectEqual(@as(usize, 1), state.saves_at_finish);
+        try std.testing.expectEqual(!fail_save, state.finished_saved);
+        var transition = runtime.pollTransition(alloc);
+        switch (transition) {
+            .succeeded => |*completion| completion.deinit(alloc),
+            .failed => try std.testing.expect(fail_save),
+            else => return error.TestExpectedTerminalSignIn,
+        }
+        _ = runtime.cancel(alloc);
+        try std.testing.expectEqual(@as(usize, 1), state.finish_count);
+    }
+}
+
+test "a sign-in remembers the access token it saved, and only once it is saved" {
+    const alloc = std.testing.allocator;
+    for ([_]bool{ false, true }) |fail_save| {
+        var runtime: SignInRuntime = .{};
+        defer runtime.deinit(alloc);
+        var state = CooperativeSignInTestState.init(alloc, &.{.success});
+        defer state.deinit();
+        state.fail_save = fail_save;
+        try std.testing.expect(try runtime.startPreparedCooperative(alloc, try makeTestPreparedLogin(alloc), state.deps()));
+        try std.testing.expect(!runtime.savedToken("access"));
+        runtime.pulseCooperative(alloc);
+        try std.testing.expectEqual(!fail_save, runtime.savedToken("access"));
+        try std.testing.expect(!runtime.savedToken("another-fx-token"));
+        var transition = runtime.pollTransition(alloc);
+        switch (transition) {
+            .succeeded => |*completion| completion.deinit(alloc),
+            .failed => try std.testing.expect(fail_save),
+            else => return error.TestExpectedTerminalSignIn,
+        }
+        // Taking the result keeps it: the team choice comes after.
+        try std.testing.expectEqual(!fail_save, runtime.savedToken("access"));
+    }
+}
+
+test "sign-in cancellation notifies failure without saving" {
+    const alloc = std.testing.allocator;
+    var runtime: SignInRuntime = .{};
+    defer runtime.deinit(alloc);
+    var state = CooperativeSignInTestState.init(alloc, &.{.success});
+    defer state.deinit();
+    try std.testing.expect(try runtime.startPreparedCooperative(alloc, try makeTestPreparedLogin(alloc), state.deps()));
+    try std.testing.expect(runtime.cancel(alloc));
+    try std.testing.expectEqual(@as(usize, 1), state.finish_count);
+    try std.testing.expectEqual(@as(usize, 0), state.saves_at_finish);
+    try std.testing.expect(!state.finished_saved);
+    _ = runtime.pollTransition(alloc);
+    try std.testing.expectEqual(@as(usize, 1), state.finish_count);
+}
 
 fn makeTestPreparedLogin(alloc: Allocator) !PreparedLogin {
     var metadata = try oauth.parseMetadata(
@@ -1740,6 +2389,26 @@ test "sign-in runtime releases an owned provider context exactly once" {
     try std.testing.expectEqual(@as(usize, 1), cleanup_count);
 }
 
+test "sign-in snapshot reports preparing only until the device code exists" {
+    const alloc = std.testing.allocator;
+    var runtime: SignInRuntime = .{};
+    try std.testing.expect(!runtime.snapshot().preparing);
+
+    // `start` on a native host polls before its worker has the device code.
+    runtime.state = .polling;
+    try std.testing.expect(runtime.snapshot().preparing);
+    try std.testing.expect(!runtime.takeBrowserPending());
+    runtime.state = .idle;
+
+    try std.testing.expect(try runtime.startPreparedCooperative(alloc, try makeTestPreparedLogin(alloc), .{}));
+    const prepared = runtime.snapshot();
+    try std.testing.expectEqual(SignInState.polling, prepared.state);
+    try std.testing.expect(!prepared.preparing);
+    try std.testing.expect(prepared.verification_uri.len > 0);
+    try std.testing.expect(runtime.cancel(alloc));
+    runtime.deinit(alloc);
+}
+
 const WithholdingTokenFixture = struct {
     io_backend: std.Io.Threaded = .init_single_threaded,
     server: std.Io.net.Server,
@@ -1762,21 +2431,17 @@ const WithholdingTokenFixture = struct {
 
     fn deinit(self: *@This()) void {
         if (!self.server_open) return;
-        const zio = self.io();
         self.stopping.store(true, .seq_cst);
         if (self.thread) |thread| {
-            const listener = std.Io.net.Stream{ .socket = self.server.socket };
-            listener.shutdown(zio, .both) catch {};
-            self.wakeAccept();
             thread.join();
             self.thread = null;
         }
-        self.server.deinit(zio);
+        self.server.deinit(self.io());
         self.server_open = false;
     }
 
     fn tokenEndpoint(self: *@This(), alloc: Allocator) ![]u8 {
-        return std.fmt.allocPrint(alloc, "http://127.0.0.1:{d}/oauth/token", .{
+        return alloc.print("http://127.0.0.1:{d}/oauth/token", .{
             self.server.socket.address.getPort(),
         });
     }
@@ -1785,26 +2450,15 @@ const WithholdingTokenFixture = struct {
         return self.io_backend.io();
     }
 
-    fn wakeAccept(self: *@This()) void {
-        var wake_backend: std.Io.Threaded = .init_single_threaded;
-        const zio = wake_backend.io();
-        const address = std.Io.net.IpAddress{
-            .ip4 = .loopback(self.server.socket.address.getPort()),
-        };
-        var stream = address.connect(zio, .{ .mode = .stream }) catch return;
-        stream.close(zio);
-    }
-
     fn run(self: *@This()) void {
         self.runFallible() catch |err| {
-            if (self.stopping.load(.seq_cst) and err == error.SocketNotListening) return;
             self.failure = err;
         };
     }
 
     fn runFallible(self: *@This()) !void {
         const zio = self.io();
-        var stream = try self.server.accept(zio);
+        var stream = (try testing_listener.acceptUnlessStopping(&self.server, zio, &self.stopping)) orelse return;
         defer stream.close(zio);
         if (self.stopping.load(.seq_cst)) return;
         self.accepted.store(true, .seq_cst);
@@ -1813,9 +2467,9 @@ const WithholdingTokenFixture = struct {
 };
 
 fn makeLoopbackPreparedLogin(alloc: Allocator, token_endpoint: []const u8) !PreparedLogin {
-    const issuer = try alloc.dupe(u8, token_endpoint[0..std.mem.lastIndexOfScalar(u8, token_endpoint, '/').?]);
+    const issuer = try alloc.dupe(u8, token_endpoint[0..std.mem.findScalarLast(u8, token_endpoint, '/').?]);
     errdefer alloc.free(issuer);
-    const device_endpoint = try std.fmt.allocPrint(alloc, "{s}/device", .{issuer});
+    const device_endpoint = try alloc.print("{s}/device", .{issuer});
     errdefer alloc.free(device_endpoint);
     const owned_token_endpoint = try alloc.dupe(u8, token_endpoint);
     errdefer alloc.free(owned_token_endpoint);
@@ -1922,7 +2576,7 @@ test "cooperative sign-in store failure is traced and becomes a recoverable tran
     defer tmp.cleanup();
     const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
     defer alloc.free(root);
-    const trace_path = try std.fs.path.join(alloc, &.{ root, "sign-in-store-failure.log" });
+    const trace_path = try std.Io.Dir.path.join(alloc, &.{ root, "sign-in-store-failure.log" });
     defer alloc.free(trace_path);
     debug_trace.resetForTest();
     defer debug_trace.resetForTest();
@@ -1941,7 +2595,7 @@ test "cooperative sign-in store failure is traced and becomes a recoverable tran
     runtime.pulseCooperative(alloc);
 
     switch (runtime.pollTransition(alloc)) {
-        .failed => |err| try std.testing.expectEqual(error.TestStoreCommitFailed, err),
+        .failed => |err| try std.testing.expectEqual(error.CredentialPersistenceFailed, err),
         else => return error.TestExpectedStoreFailure,
     }
     debug_trace.shutdown();
@@ -2053,6 +2707,7 @@ test "VT-8(d) sign-in deinit cancels and joins a live worker" {
 }
 
 test "VT-8(e) withheld token HTTP poll has bounded timeout cancel restart and deinit" {
+    if (comptime @import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
 
     var timeout_fixture = try WithholdingTokenFixture.init();

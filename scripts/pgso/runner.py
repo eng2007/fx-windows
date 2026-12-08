@@ -199,21 +199,33 @@ def run_checked(
     timeout_s: float,
     log_path: pathlib.Path,
     require_empty_stderr: bool = False,
+    max_capture_chars: int | None = None,
+    allowed_returncodes: Sequence[int] = (0,),
+    stdin_pipe: bool = False,
 ) -> CommandResult:
+    """Run `argv`, logging its output to `log_path`.
+
+    `stdin_pipe` gives the command a stdin pipe that stays open, with nothing
+    written to it, until the command exits. Otherwise it inherits stdin.
+    """
     argv_tuple = tuple(os.fspath(argument) for argument in argv)
     if not argv_tuple:
         raise PgsoError("cannot run an empty command")
     if timeout_s <= 0:
         raise PgsoError("command timeout must be positive")
+    capture_limit = MAX_CAPTURED_OUTPUT_CHARS if max_capture_chars is None else max_capture_chars
+    if capture_limit <= 0:
+        raise PgsoError("command capture limit must be positive")
 
-    started = time.monotonic()
     command_display = shlex.join(argv_tuple)
     emit_progress(f"command started: {command_display} (log: {log_path})")
+    started = time.monotonic()
     try:
         process = subprocess.Popen(
             argv_tuple,
             cwd=cwd,
             env=None if env is None else dict(env),
+            stdin=subprocess.PIPE if stdin_pipe else None,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -244,8 +256,8 @@ def run_checked(
         _terminate_process_group(process)
         raise PgsoError("command output pipes were not created")
 
-    stdout_capture = _BoundedCapture(MAX_CAPTURED_OUTPUT_CHARS)
-    stderr_capture = _BoundedCapture(MAX_CAPTURED_OUTPUT_CHARS)
+    stdout_capture = _BoundedCapture(capture_limit)
+    stderr_capture = _BoundedCapture(capture_limit)
     stdout_thread = threading.Thread(
         target=_stream_pipe,
         args=(process.stdout, sys.stdout, stdout_capture),
@@ -259,10 +271,27 @@ def run_checked(
     stdout_thread.start()
     stderr_thread.start()
 
+    # POSIX timed waits poll; observe exit before supervision and log-drain delays.
+    completed = threading.Event()
+    completed_at = started
+    wait_error: BaseException | None = None
+
+    def wait_for_exit() -> None:
+        nonlocal completed_at, wait_error
+        try:
+            process.wait()
+        except BaseException as error:
+            wait_error = error
+        finally:
+            completed_at = time.monotonic()
+            completed.set()
+
+    wait_thread = threading.Thread(target=wait_for_exit, daemon=True)
     timed_out = False
     deadline = time.monotonic() + timeout_s
     next_heartbeat = time.monotonic() + COMMAND_HEARTBEAT_SECONDS
     try:
+        wait_thread.start()
         while process.poll() is None:
             now = time.monotonic()
             if now >= deadline:
@@ -270,23 +299,27 @@ def run_checked(
                 _terminate_process_group(process)
                 break
             wait_seconds = max(0.001, min(deadline, next_heartbeat) - now)
-            try:
-                process.wait(timeout=wait_seconds)
-            except subprocess.TimeoutExpired:
-                now = time.monotonic()
-                if now >= deadline:
-                    timed_out = True
-                    _terminate_process_group(process)
-                    break
-                if now >= next_heartbeat:
-                    emit_progress(
-                        f"command still running after {now - started:.1f}s: "
-                        f"{command_display} (log: {log_path})"
-                    )
-                    while next_heartbeat <= now:
-                        next_heartbeat += COMMAND_HEARTBEAT_SECONDS
+            if completed.wait(wait_seconds):
+                break
+            now = time.monotonic()
+            if now >= deadline:
+                timed_out = True
+                _terminate_process_group(process)
+                break
+            if now >= next_heartbeat:
+                emit_progress(
+                    f"command still running after {now - started:.1f}s: "
+                    f"{command_display} (log: {log_path})"
+                )
+                while next_heartbeat <= now:
+                    next_heartbeat += COMMAND_HEARTBEAT_SECONDS
+        wait_thread.join()
+        if wait_error is not None:
+            raise wait_error
     except BaseException:
         _terminate_process_group(process)
+        if wait_thread.ident is not None:
+            wait_thread.join()
         stdout_thread.join()
         stderr_thread.join()
         elapsed_seconds = time.monotonic() - started
@@ -305,7 +338,11 @@ def run_checked(
         )
         emit_progress(f"command cancelled after {elapsed_seconds:.3f}s: {command_display}")
         raise
+    finally:
+        if process.stdin is not None:
+            process.stdin.close()
 
+    elapsed_seconds = completed_at - started
     stdout_thread.join()
     stderr_thread.join()
     stdout = stdout_capture.text()
@@ -315,7 +352,7 @@ def run_checked(
         _write_log(
             log_path,
             argv=argv_tuple,
-            elapsed_seconds=time.monotonic() - started,
+            elapsed_seconds=elapsed_seconds,
             returncode=process.returncode,
             stdout=stdout,
             stderr=stderr,
@@ -327,7 +364,6 @@ def run_checked(
         )
 
     if timed_out:
-        elapsed_seconds = time.monotonic() - started
         write_status("timed_out")
         emit_progress(
             f"command timed out in {elapsed_seconds:.3f}s: {command_display}"
@@ -336,7 +372,6 @@ def run_checked(
             f"command timed out after {timeout_s:g} seconds: {argv_tuple[0]}"
         )
 
-    elapsed_seconds = time.monotonic() - started
     result = CommandResult(
         argv=argv_tuple,
         returncode=process.returncode,
@@ -348,7 +383,7 @@ def run_checked(
         stdout_truncated=stdout_capture.truncated,
         stderr_truncated=stderr_capture.truncated,
     )
-    if result.returncode != 0:
+    if result.returncode not in allowed_returncodes:
         write_status("failed")
         emit_progress(
             f"command failed in {elapsed_seconds:.3f}s: {command_display} "
