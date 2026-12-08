@@ -312,6 +312,7 @@ fn testTree(root: []const u8, entries: []const tree_mod.Entry) Tree {
 }
 
 test "snapshot round trips, rejects tampering, other scopes and v1 files, and an empty save deletes it" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

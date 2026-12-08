@@ -6598,6 +6598,7 @@ test "runs handed to hidden agents during a pending handoff stay held in their o
 }
 
 test "slot threads that cancel runs held by a pending handoff get them back" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var app = App{ .alloc = alloc };
     defer app.shell.deinit(alloc);

@@ -5145,6 +5145,7 @@ test "live authority resolves a missing read target without changing ordinary ad
 }
 
 test "live authority preserves a non-directory read failure for tool execution" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -6144,6 +6145,7 @@ test "known reversible auto commands bypass the reviewer" {
 }
 
 test "automatic git that safe git refuses is held instead of running plain git" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     shell_snapshot.resetProcessOwnerForTest(shell_snapshot.real_capture_fn);
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

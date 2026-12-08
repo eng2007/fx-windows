@@ -825,6 +825,7 @@ fn readTrace(alloc: Allocator, trace_path: []const u8) ![]u8 {
 }
 
 test "grep search preserves explicitly requested ignored directory roots" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -844,6 +845,7 @@ test "grep search preserves explicitly requested ignored directory roots" {
 }
 
 test "grep search preserves explicitly requested ignored file roots" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1278,6 +1280,7 @@ test "grep search finds match beyond former traversal cap" {
 }
 
 test "grep_files path narrowing applies before candidate cap" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

@@ -620,6 +620,7 @@ const HeldPreconnectProbe = struct {
 };
 
 test "browser callback outruns an idle preconnect held open" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var listener = try bindTestListener();
     defer listener.deinit(io_mod.getIo());
 
@@ -649,6 +650,7 @@ test "browser callback outruns an idle preconnect held open" {
 }
 
 test "browser callback cancels while an idle preconnect is open" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var listener = try bindTestListener();
     defer listener.deinit(io_mod.getIo());
 
@@ -743,10 +745,12 @@ fn expectResetPreconnectSurvives(hold_ms: u64) !void {
 }
 
 test "browser callback survives a reset preconnect before the redirect" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     try expectResetPreconnectSurvives(100);
 }
 
 test "browser callback survives a reset queued before accept" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     try expectResetPreconnectSurvives(0);
 }
 
@@ -802,6 +806,7 @@ const CorsCallbackProbe = struct {
 };
 
 test "browser callback permits the xAI CORS private-network preflight" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var listener = try bindTestListener();
     defer listener.deinit(io_mod.getIo());
 

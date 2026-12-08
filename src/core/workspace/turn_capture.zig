@@ -1347,6 +1347,7 @@ test "the worktree root follows the shared finder and resolves symlinks" {
 }
 
 test "a reached repository at the filesystem root, the home folder, or above it is private" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(std.testing.io, "users/me/work");

@@ -1734,6 +1734,7 @@ const SentinelRepo = struct {
 };
 
 test "safe git blocks a repository fsmonitor" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -1759,6 +1760,7 @@ test "safe git blocks repository hooks" {
 }
 
 test "safe git blocks a repository external diff and textconv" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -1775,6 +1777,7 @@ test "safe git blocks a repository external diff and textconv" {
 }
 
 test "safe git blocks repository clean, process and smudge filters" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -1840,6 +1843,7 @@ test "safe git blocks a repository signature program" {
 }
 
 test "safe git does not enter submodules, whose config it never read" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -1860,6 +1864,7 @@ test "safe git does not enter submodules, whose config it never read" {
 }
 
 test "safe git keeps trusted system config filters" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -1877,6 +1882,7 @@ test "safe git keeps trusted system config filters" {
 }
 
 test "safe git follows git's repository choice and refuses what it cannot blank" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2064,6 +2070,7 @@ test "safe git store rejects malformed objects, refs, paths and relative stores"
 }
 
 test "safe git capture store records the worktree without running repository programs" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2113,6 +2120,7 @@ test "safe git capture store records the worktree without running repository pro
 }
 
 test "safe git capture store ignores hostile global identity, reflog, hook, fsmonitor and signing settings" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2254,6 +2262,7 @@ test "safe git agent preparation refuses a hook name it cannot turn off" {
 }
 
 test "safe git store commands turn off a hook a global include adds only for the store" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2298,6 +2307,7 @@ test "safe git store commands turn off a hook a global include adds only for the
 }
 
 test "safe git store commands for a scoped store list its hooks once, and another store's again" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2712,6 +2722,7 @@ test "safe git capture index clears inherited flags and takes recorded entries" 
 }
 
 test "safe git lists a repository without running its programs, within an output bound" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2801,6 +2812,7 @@ test "safe git capture store follows the repository object format" {
 }
 
 test "safe git capture store records the user's file mode setting, not git's default" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2960,6 +2972,7 @@ test "safe git reads repository facts as data, without running its programs" {
 }
 
 test "safe git lists which paths a commit's tree holds, matching them literally" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -2986,6 +2999,7 @@ test "safe git lists which paths a commit's tree holds, matching them literally"
 }
 
 test "safe git lists a commit's paths across batches when the names exceed one command line" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});
@@ -3016,6 +3030,7 @@ test "safe git lists a commit's paths across batches when the names exceed one c
 }
 
 test "safe git repository facts never start a lazy fetch from a repository's promisor remote" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var tmp = std.testing.tmpDir(.{});

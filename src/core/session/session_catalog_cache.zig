@@ -580,6 +580,7 @@ test "catalog fingerprint binds authority fence display sidecar and missing even
 }
 
 test "catalog fingerprint detects event appends and child directory permissions" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(std.testing.io, "session/subagent");

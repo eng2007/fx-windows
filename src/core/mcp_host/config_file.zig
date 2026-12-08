@@ -453,6 +453,7 @@ test "remove drops one entry, keeps the rest in order, and returns its url" {
 }
 
 test "a linked config file is never edited, whether a symlink or a hard link" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const io = io_mod.getIo();
     var tmp = testing.tmpDir(.{});

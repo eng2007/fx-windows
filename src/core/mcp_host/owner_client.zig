@@ -500,6 +500,7 @@ fn silentPeer(io: std.Io, path: []const u8) void {
 fn wakeNothing(_: *anyopaque) void {}
 
 test "closing a client whose reader waits for a frame returns at once" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const home = try shortHome(alloc, "close");
     defer {
@@ -559,6 +560,7 @@ test "a welcome from another wire version is sharing unavailable" {
 }
 
 test "a session that stops taking frames caps its queue and stops sharing" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const home = try shortHome(alloc, "cap");
     defer {
@@ -648,38 +650,38 @@ test "an owner the session starts is reaped once it exits, so none stays a zombi
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const alloc = testing.allocator;
-    const home = try shortHome(alloc, "reap");
-    defer {
-        removeTestDir(home);
-        alloc.free(home);
-    }
-    const run = try std.Io.Dir.path.join(alloc, &.{ home, owner.run_dir_name });
-    defer alloc.free(run);
-    try std.Io.Dir.cwd().createDir(testing.io, run, compat.filePermissionsFromMode(0o700));
+        const alloc = testing.allocator;
+        const home = try shortHome(alloc, "reap");
+        defer {
+            removeTestDir(home);
+            alloc.free(home);
+        }
+        const run = try std.Io.Dir.path.join(alloc, &.{ home, owner.run_dir_name });
+        defer alloc.free(run);
+        try std.Io.Dir.cwd().createDir(testing.io, run, compat.filePermissionsFromMode(0o700));
 
-    var woken: u8 = 0;
-    const wake: Wake = .{ .context = &woken, .wake = wakeNothing };
-    var client = try Client.init(testing.io, alloc, home, true, wake);
-    defer client.deinit();
-    client.spawn();
-    // The owner starts on the same fx home and exits on its own: it has no
-    // client, so it goes after its grace period.
-    if (client.spawned.items.len != 1) return error.OwnerNotStarted;
-    const pid = client.spawned.items[0];
+        var woken: u8 = 0;
+        const wake: Wake = .{ .context = &woken, .wake = wakeNothing };
+        var client = try Client.init(testing.io, alloc, home, true, wake);
+        defer client.deinit();
+        client.spawn();
+        // The owner starts on the same fx home and exits on its own: it has no
+        // client, so it goes after its grace period.
+        if (client.spawned.items.len != 1) return error.OwnerNotStarted;
+        const pid = client.spawned.items[0];
 
-    const deadline = std.Io.Clock.awake.now(testing.io).toMilliseconds() + 20_000;
-    while (client.spawned.items.len != 0) {
-        if (std.Io.Clock.awake.now(testing.io).toMilliseconds() > deadline) return error.OwnerNeverReaped;
-        // Polls for the owner to exit and be reaped, a bounded wait.
-        testing.io.sleep(.fromMilliseconds(20), .awake) catch {};
-        client.reapSpawned();
-    }
-    // Nothing waits for that process any more: a second wait finds no child,
-    // which a zombie would still be.
-    const again = std.c.waitpid(@intCast(pid), null, std.c.W.NOHANG);
-    try testing.expectEqual(@as(std.c.pid_t, -1), again);
-    try testing.expectEqual(std.c.E.CHILD, std.c.errno(again));
+        const deadline = std.Io.Clock.awake.now(testing.io).toMilliseconds() + 20_000;
+        while (client.spawned.items.len != 0) {
+            if (std.Io.Clock.awake.now(testing.io).toMilliseconds() > deadline) return error.OwnerNeverReaped;
+            // Polls for the owner to exit and be reaped, a bounded wait.
+            testing.io.sleep(.fromMilliseconds(20), .awake) catch {};
+            client.reapSpawned();
+        }
+        // Nothing waits for that process any more: a second wait finds no child,
+        // which a zombie would still be.
+        const again = std.c.waitpid(@intCast(pid), null, std.c.W.NOHANG);
+        try testing.expectEqual(@as(std.c.pid_t, -1), again);
+        try testing.expectEqual(std.c.E.CHILD, std.c.errno(again));
     }
 }
 

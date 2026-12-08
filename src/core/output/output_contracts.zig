@@ -1,4 +1,5 @@
 const std = @import("std");
+const pathing = @import("../workspace/pathing.zig");
 const build_options = @import("build_options");
 const profile_paths = @import("../shared/profile_paths.zig");
 const auth_runtime = @import("../auth/auth_runtime.zig");
@@ -2637,7 +2638,9 @@ fn displayGrantTarget(alloc: Allocator, workspace_root: []const u8, grant: types
     }
 
     if (std.Io.Dir.path.isAbsolute(grant.target_path)) {
-        return std.Io.Dir.path.relativeAlloc(alloc, "/", null, workspace_root, grant.target_path) catch alloc.dupe(u8, grant.target_path);
+        const relative = std.Io.Dir.path.relativeAlloc(alloc, "/", null, workspace_root, grant.target_path) catch
+            return alloc.dupe(u8, grant.target_path);
+        return pathing.slashSeparators(relative);
     }
 
     return alloc.dupe(u8, grant.target_path);

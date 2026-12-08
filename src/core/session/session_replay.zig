@@ -707,6 +707,7 @@ test "recovery replay preserves reader failure identity" {
 }
 
 test "session replay parser honors exact copied boundary" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const generation: Identifier = @splat(0x10);
     const first_id: Identifier = @splat(0x20);

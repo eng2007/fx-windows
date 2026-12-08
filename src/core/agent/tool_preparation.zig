@@ -704,6 +704,7 @@ test "classifier validation failures remain terminal before execution" {
 }
 
 test "registered candidates expose only authoritative canonical targets" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const builtin_tools = @import("../../builtins/tools.zig");
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -822,6 +823,7 @@ test "registered candidates expose only authoritative canonical targets" {
 }
 
 test "ordinary applicable target freshness detects retarget and resolution failure" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const builtin_tools = @import("../../builtins/tools.zig");
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});

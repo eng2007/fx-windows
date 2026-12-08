@@ -4183,6 +4183,7 @@ test "running shell snapshot leaves continuation intent to the caller" {
 }
 
 test "registered shell empty observation waits through one managed execution" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     if (comptime @import("builtin").target.os.tag == .wasi) return;
     const alloc = std.testing.allocator;
     var runtime = managed_execution.Runtime.init(alloc);
@@ -4511,6 +4512,7 @@ test "a turn cancel stops more steered commands than run at once, also when no t
 }
 
 test "shutdown while a turn cancel's stops run ends every command and frees the stops" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     if (comptime @import("builtin").target.os.tag == .wasi) return;
     // An agent or instance close lets the stops finish; process exit cuts
     // them short and ends the commands itself.

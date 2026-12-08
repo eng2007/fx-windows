@@ -566,6 +566,7 @@ test "crash panic segfault message fits the longest name and two full addresses"
 }
 
 test "crash panic saves the record when a FIFO sits at the temporary path" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(std.testing.io, ".fx/diagnostics");

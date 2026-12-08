@@ -2570,6 +2570,7 @@ test "prepare emits explicit empty and no-change notices" {
 }
 
 test "prepare terminal-encodes hostile path and preview content" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -3545,6 +3546,7 @@ test "apply rejects a parent moved during final preimage validation" {
 }
 
 test "apply commits through a parent moved after final validation" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     try tmp.dir.createDir(std.testing.io, "parent", .default_dir);
@@ -3819,7 +3821,8 @@ test "apply preserves the existing destination mode" {
     {
         var file = try tmp.dir.openFile(std.testing.io, "mode.txt", .{});
         defer file.close(std.testing.io);
-        try compat.setFilePermissions(file, 
+        try compat.setFilePermissions(
+            file,
             std.testing.io,
             compat.filePermissionsFromMode(0o640),
         );

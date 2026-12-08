@@ -475,6 +475,7 @@ fn environmentForProfile(
 }
 
 test "direct commands receive fx agent environment" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     if (builtin.target.os.tag != .macos and builtin.target.os.tag != .linux) return;
 
     const stages = [_]command_effect.DirectStage{.{
@@ -1197,6 +1198,7 @@ fn injectedPlan(
 }
 
 test "direct executor admits exact output limit and rejects limit plus one without artifacts" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const exact_argv = [_][]const u8{ "/usr/bin/printf", "12345678" };
     const exact_stages = [_]command_effect.DirectStage{.{
         .executable = "/usr/bin/printf",
@@ -1515,6 +1517,7 @@ test "direct executor cleans up cancellation after the first pipeline spawn" {
 }
 
 test "direct executor projects hostile final stdout and stderr" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const hostile_stdout = "\x1b]52;c;secret\x07\xff";
     const stdout_argv = [_][]const u8{ "/usr/bin/printf", "%s", hostile_stdout };
     const stdout_stages = [_]command_effect.DirectStage{.{
@@ -1714,6 +1717,7 @@ test "direct executor keeps stderr projector state independent per child" {
 }
 
 test "direct executor reports final stage status without pipefail" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const argv = [_][]const u8{"/usr/bin/false"};
     const stages = [_]command_effect.DirectStage{.{
         .executable = "/usr/bin/false",

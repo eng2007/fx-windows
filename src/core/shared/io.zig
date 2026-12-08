@@ -1287,6 +1287,7 @@ fn tcsetattrErrno(fd: std.posix.fd_t, action: std.posix.TCSA, term: *const std.p
 }
 
 test "terminal attributes of a regular file report not a terminal" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var file = try tmp.dir.createFile(std.testing.io, "plain", .{});

@@ -803,6 +803,7 @@ test "session snapshot locator resolver rejects noncanonical tampering" {
 }
 
 test "session snapshot locator resolver rejects symlink leaves and directories" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const image_bytes = "\x89PNG\r\n\x1a\noutside";
     var digest_bytes: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;

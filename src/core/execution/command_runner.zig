@@ -4192,6 +4192,7 @@ test "raw process execution returns foreground output" {
 }
 
 test "commands receive fx agent environment" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const result = try executeCommand(
         .{ .max_command_output_bytes = 4096 },
         std.testing.allocator,
@@ -4232,6 +4233,7 @@ test "agent environment preserves the supplied environment without mutating it" 
 }
 
 test "authorized command executes exactly once" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

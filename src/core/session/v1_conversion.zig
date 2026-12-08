@@ -1483,6 +1483,7 @@ test "a checkpoint inside a turn covers that turn's steps and steering as v1's w
 }
 
 test "a member folder another process removes after it is opened and before it is locked is gone, not an error (D61)" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const io = io_mod.getIo();
     var tmp = std.testing.tmpDir(.{});

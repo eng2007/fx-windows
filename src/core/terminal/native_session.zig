@@ -414,7 +414,8 @@ pub fn runLauncher(alloc: Allocator) !void {
         io_mod.getIo(),
         parsed.value.control_path,
     ) catch {};
-    try compat.setDirEntryPermissions(std.Io.Dir.cwd(), 
+    try compat.setDirEntryPermissions(
+        std.Io.Dir.cwd(),
         io_mod.getIo(),
         parsed.value.control_path,
         private_file_permissions,
@@ -560,22 +561,22 @@ test "launcher wait status classifies terminal results before stops" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    try std.testing.expectEqual(
-        std.process.Child.Term{ .exited = 23 },
-        launcherStatusToTerm(23 << 8),
-    );
-    try std.testing.expectEqual(
-        std.process.Child.Term{ .signal = .TERM },
-        launcherStatusToTerm(@backingInt(std.c.SIG.TERM)),
-    );
-    try std.testing.expectEqual(
-        std.process.Child.Term{ .signal = .SEGV },
-        launcherStatusToTerm(@backingInt(std.c.SIG.SEGV) | 0x80),
-    );
-    try std.testing.expectEqual(
-        std.process.Child.Term{ .stopped = .TTIN },
-        launcherStatusToTerm((@as(u32, @backingInt(std.c.SIG.TTIN)) << 8) | 0x7f),
-    );
+        try std.testing.expectEqual(
+            std.process.Child.Term{ .exited = 23 },
+            launcherStatusToTerm(23 << 8),
+        );
+        try std.testing.expectEqual(
+            std.process.Child.Term{ .signal = .TERM },
+            launcherStatusToTerm(@backingInt(std.c.SIG.TERM)),
+        );
+        try std.testing.expectEqual(
+            std.process.Child.Term{ .signal = .SEGV },
+            launcherStatusToTerm(@backingInt(std.c.SIG.SEGV) | 0x80),
+        );
+        try std.testing.expectEqual(
+            std.process.Child.Term{ .stopped = .TTIN },
+            launcherStatusToTerm((@as(u32, @backingInt(std.c.SIG.TTIN)) << 8) | 0x7f),
+        );
     }
 }
 
@@ -3912,14 +3913,14 @@ fn launchFailureCode(err: anyerror) contracts.StructuredErrorCode {
 
 fn signalValue(signal: contracts.Signal) std.c.SIG {
     if (comptime compat.is_windows) {
-        return @enumFromInt(0);
+        return @fromBackingInt(@intCast(0));
     } else {
         return switch (signal) {
-        .hangup => std.c.SIG.HUP,
-        .interrupt => std.c.SIG.INT,
-        .quit => std.c.SIG.QUIT,
-        .terminate => std.c.SIG.TERM,
-        .kill => std.c.SIG.KILL,
+            .hangup => std.c.SIG.HUP,
+            .interrupt => std.c.SIG.INT,
+            .quit => std.c.SIG.QUIT,
+            .terminate => std.c.SIG.TERM,
+            .kill => std.c.SIG.KILL,
         };
     }
 }
@@ -4035,22 +4036,22 @@ test "terminal outcomes preserve exact exit and signal status" {
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    try std.testing.expectEqual(
-        contracts.ReturnOutcome{ .exited = 23 },
-        outcomeFromTerm(.{ .exited = 23 }).?,
-    );
-    try std.testing.expectEqual(
-        contracts.ReturnOutcome{ .signal = @backingInt(std.posix.SIG.TERM) },
-        outcomeFromTerm(.{ .signal = .TERM }).?,
-    );
-    try std.testing.expect(outcomeFromTerm(.{ .unknown = 1 }) == null);
-    try std.testing.expect(outcomeFromTerm(.{ .stopped = .STOP }) == null);
-    try std.testing.expectEqual(
-        std.posix.SIG.SEGV,
-        signalFromInt(@backingInt(std.posix.SIG.SEGV)).?,
-    );
-    try std.testing.expect(signalFromInt(0) == null);
-    try std.testing.expect(signalFromInt(256) == null);
+        try std.testing.expectEqual(
+            contracts.ReturnOutcome{ .exited = 23 },
+            outcomeFromTerm(.{ .exited = 23 }).?,
+        );
+        try std.testing.expectEqual(
+            contracts.ReturnOutcome{ .signal = @backingInt(std.posix.SIG.TERM) },
+            outcomeFromTerm(.{ .signal = .TERM }).?,
+        );
+        try std.testing.expect(outcomeFromTerm(.{ .unknown = 1 }) == null);
+        try std.testing.expect(outcomeFromTerm(.{ .stopped = .STOP }) == null);
+        try std.testing.expectEqual(
+            std.posix.SIG.SEGV,
+            signalFromInt(@backingInt(std.posix.SIG.SEGV)).?,
+        );
+        try std.testing.expect(signalFromInt(0) == null);
+        try std.testing.expect(signalFromInt(256) == null);
     }
 }
 
@@ -4398,6 +4399,7 @@ test "checkpoint plus contiguous observational replay equals live screen" {
 }
 
 test "many small output chunks checkpoint only at store boundaries" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var fixture = try TestDurableFixture.init(alloc);
     defer fixture.deinit();

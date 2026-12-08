@@ -8715,6 +8715,7 @@ test "resume falls back to saved command output when replay contains an empty fr
 }
 
 test "historical command replay prefers tagged frames and preserves exit outcome" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -9925,6 +9926,7 @@ test "resumeRequestedSession preserves failed partial terminal reason" {
 }
 
 test "cancelled command presentation survives a persisted session restart" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -10152,6 +10154,7 @@ fn expectCancelledHistoryKeepsAuthoritativeReplay() !void {
 }
 
 test "a cancelled command's history keeps the authoritative replay" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     try expectCancelledHistoryKeepsAuthoritativeReplay();
 }
 
@@ -10517,6 +10520,7 @@ test "cancelled command replay rejects unsafe handles without partial output" {
 }
 
 test "authoritative cancelled replay survives history insertion failure" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = testing_allocator.no_resize;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

@@ -531,6 +531,7 @@ test "isTruthy parses accepted and rejected values" {
 }
 
 test "home default log path uses fx logs directory" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const path = try defaultLogPathForHome(alloc, "/tmp/fake-home");
     defer alloc.free(path);

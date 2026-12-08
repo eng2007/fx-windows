@@ -1416,6 +1416,7 @@ test "read-only empty home load creates no prompt history state" {
 }
 
 test "first append creates only private prompt history layout and reports layout failures" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

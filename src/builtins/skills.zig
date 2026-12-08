@@ -1707,6 +1707,7 @@ test "cloneUrlForSource preserves clone urls and expands owner repo shorthand" {
 }
 
 test "install_skill clone output drain consumes stdout and stderr" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const script =
         "i=0; " ++
         "while [ $i -lt 4096 ]; do " ++

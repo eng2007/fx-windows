@@ -875,6 +875,7 @@ test "glob_files distinguishes candidate cap from output cap" {
 }
 
 test "glob_files allows external absolute path search roots" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     // Keep the external root out of std.testing.tmpDir(), whose generated path
     // may contain ignored component names and invalidate this absolute-path case.

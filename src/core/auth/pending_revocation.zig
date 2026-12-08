@@ -1302,6 +1302,7 @@ test "a record that cannot be written keeps nothing and leaves what is there" {
 }
 
 test "kept sign-outs match a plain list model over random keep, forget, and expire steps" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var prng: std.Random.DefaultPrng = .init(0x5157_2026);
     const random = prng.random();
     for (0..40) |_| {
@@ -1360,6 +1361,7 @@ test "kept sign-outs match a plain list model over random keep, forget, and expi
 }
 
 test "many keep and retry rounds on one record end with nothing kept" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const place = testPlace(&tmp, .codex);

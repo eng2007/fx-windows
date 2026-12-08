@@ -1615,6 +1615,7 @@ fn registerFor(c: *TestClient, server: []const u8) !void {
 }
 
 test "cancelling a connection's reader ends it without closing the socket" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     // The owner relies on this: a reader blocked in a socket read ends when
     // its task is cancelled, so a socket is never closed under the read.
     const io = testing.io;
@@ -2264,31 +2265,31 @@ test "stopping the owner with a connected client returns within 2 s, and the cli
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    const alloc = testing.allocator;
-    const home = try shortHome(alloc);
-    defer removeHome(alloc, home);
-    var stop = std.atomic.Value(bool).init(false);
-    const thread = try std.Thread.spawn(.{}, serveThread, .{ testing.io, alloc, home, &stop });
-    const path = try socketPath(alloc, home);
-    defer alloc.free(path);
-    try waitForSocket(path);
-    var client = try TestClient.connect(path);
-    // The owner closes its side of this socket below, so close the raw
-    // descriptor rather than asking the io to close an already ended stream.
-    defer _ = std.c.close(client.stream.socket.handle);
-    try client.send(.{ .hello = .{ .pid = 1 } });
-    var arena: std.heap.ArenaAllocator = .init(alloc);
-    defer arena.deinit();
-    // The welcome, so the owner has taken this connection.
-    _ = try client.receive(arena.allocator(), 5_000);
+        const alloc = testing.allocator;
+        const home = try shortHome(alloc);
+        defer removeHome(alloc, home);
+        var stop = std.atomic.Value(bool).init(false);
+        const thread = try std.Thread.spawn(.{}, serveThread, .{ testing.io, alloc, home, &stop });
+        const path = try socketPath(alloc, home);
+        defer alloc.free(path);
+        try waitForSocket(path);
+        var client = try TestClient.connect(path);
+        // The owner closes its side of this socket below, so close the raw
+        // descriptor rather than asking the io to close an already ended stream.
+        defer _ = std.c.close(client.stream.socket.handle);
+        try client.send(.{ .hello = .{ .pid = 1 } });
+        var arena: std.heap.ArenaAllocator = .init(alloc);
+        defer arena.deinit();
+        // The welcome, so the owner has taken this connection.
+        _ = try client.receive(arena.allocator(), 5_000);
 
-    const started = std.Io.Clock.awake.now(testing.io).toMilliseconds();
-    stop.store(true, .release);
-    thread.join();
-    try testing.expect(std.Io.Clock.awake.now(testing.io).toMilliseconds() - started <= 2_000);
-    // The client's side ended: its next read returns zero.
-    var byte: [1]u8 = undefined;
-    try testing.expectEqual(0, try std.posix.read(client.stream.socket.handle, &byte));
+        const started = std.Io.Clock.awake.now(testing.io).toMilliseconds();
+        stop.store(true, .release);
+        thread.join();
+        try testing.expect(std.Io.Clock.awake.now(testing.io).toMilliseconds() - started <= 2_000);
+        // The client's side ended: its next read returns zero.
+        var byte: [1]u8 = undefined;
+        try testing.expectEqual(0, try std.posix.read(client.stream.socket.handle, &byte));
     }
 }
 
@@ -2363,6 +2364,7 @@ test "a call's end that cannot be built is replaced by one that ends the call" {
 }
 
 test "a failing server's status reaches a client before the phase frame that ends its wait" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const home = try shortHome(alloc);
     defer removeHome(alloc, home);

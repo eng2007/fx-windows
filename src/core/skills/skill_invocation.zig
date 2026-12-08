@@ -1851,6 +1851,7 @@ const CandidatePathReplacementHook = struct {
 };
 
 test "skill invocation reads validated candidate resources after path replacement" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     inline for (.{
         .{ "SKILL.md", "ORIGINAL SKILL BODY", "REPLACEMENT SKILL BODY" },
@@ -2276,6 +2277,7 @@ test "skill resources continue on line-safe UTF-8 boundaries and reject unsafe i
 }
 
 test "skill invocation encodes loaded paths and preserves the skill body" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

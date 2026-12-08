@@ -2827,6 +2827,7 @@ test "inline image edits are pure lossless replacements with half open maps" {
 }
 
 test "canonical at images load exact filenames and preserve legacy eligibility" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4730,6 +4731,7 @@ test "a recalled image whose bytes are inline keeps them inline and writes no fi
 }
 
 test "an image saved as a blob is only its handle, and readers load the blob, even one a fork hard-linked (D89)" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

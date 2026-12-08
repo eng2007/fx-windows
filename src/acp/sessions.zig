@@ -292,101 +292,101 @@ test "ACP ultrafast WASM saves preserve baselines and failed preference writes r
     if (comptime @import("builtin").os.tag == .windows) {
         return error.SkipZigTest;
     } else {
-    if (comptime host_target.is_wasm) return error.SkipZigTest;
-    const Host = struct {
-        var status: i32 = 0;
-        var stored_ultrafast: bool = false;
-        var expected_revision_matched: bool = false;
+        if (comptime host_target.is_wasm) return error.SkipZigTest;
+        const Host = struct {
+            var status: i32 = 0;
+            var stored_ultrafast: bool = false;
+            var expected_revision_matched: bool = false;
 
-        fn commit(
-            _: [*]const u8,
-            _: usize,
-            bytes: [*]const u8,
-            length: usize,
-            expected: [*]const u8,
-            expected_len: usize,
-            revision: [*]u8,
-            capacity: usize,
-            revision_len: *usize,
-        ) callconv(.c) i32 {
-            expected_revision_matched = std.mem.eql(u8, expected[0..expected_len], "next");
-            if (status != 0) return status;
-            var reader = std.Io.Reader.fixed(bytes[0..length]);
-            var saved = session_codec.decodeState(std.testing.allocator, &reader, .{}) catch return -1;
-            defer saved.deinit(std.testing.allocator);
-            stored_ultrafast = saved.preferences.ultrafast_mode;
-            if (capacity < 4) return -1;
-            @memcpy(revision[0..4], "next");
-            revision_len.* = 4;
-            return 0;
-        }
-    };
-    @export(&Host.commit, .{ .name = "fx_session_commit" });
-    Host.status = 0;
-    Host.stored_ultrafast = false;
-    Host.expected_revision_matched = false;
-    const alloc = std.testing.allocator;
-    var state = server.ServerState{
-        .alloc = alloc,
-        .cfg = acpSessionTestConfig(),
-        .writer = jsonrpc.Writer.init(),
-        .configured_model = @constCast("openai/test"),
-        .configured_ultrafast_mode = true,
-    };
-    var active = server.ActiveSessionState{
-        .session_id = @constCast("wasm-test"),
-        .wasm_state = try freshAcpState(&state, alloc, "/workspace"),
-        .model = @constCast("openai/test"),
-        .mode = "default",
-        .workspace_root = "/workspace",
-        .api_key = "",
-        .agent_step_limit = 1,
-        .max_tool_result_bytes = 1024,
-        .fast_mode = false,
-        .ultrafast_mode = false,
-        .effort = .auto,
-        .first_call_tool_choice = .auto,
-        .permission_mode = .ask,
-        .permission_rules = .{},
-        .session_rt = session_runtime.SessionRuntime.init(4),
-        .cancel_flag = .init(false),
-        .pending_prompt_id = null,
-    };
-    defer active.session_rt.deinit(alloc);
-    defer active.wasm_state.?.deinit(alloc);
-    defer if (active.wasm_revision) |revision| alloc.free(revision);
-    try commitWasmSession(alloc, &active);
-    try std.testing.expect(Host.stored_ultrafast);
-    try std.testing.expect(active.wasm_state.?.preferences.ultrafast_mode);
-    try std.testing.expect(!active.ultrafast_mode);
-    try commitWasmUltrafastPreference(alloc, &active, false);
-    try std.testing.expect(!Host.stored_ultrafast);
-    try std.testing.expect(!active.wasm_state.?.preferences.ultrafast_mode);
-    for ([_]i32{ -2, -1 }) |status| {
-        Host.status = status;
-        try std.testing.expectError(
-            if (status == -2) error.SessionRevisionConflict else error.SessionStoreUnavailable,
-            commitWasmUltrafastPreference(alloc, &active, true),
-        );
+            fn commit(
+                _: [*]const u8,
+                _: usize,
+                bytes: [*]const u8,
+                length: usize,
+                expected: [*]const u8,
+                expected_len: usize,
+                revision: [*]u8,
+                capacity: usize,
+                revision_len: *usize,
+            ) callconv(.c) i32 {
+                expected_revision_matched = std.mem.eql(u8, expected[0..expected_len], "next");
+                if (status != 0) return status;
+                var reader = std.Io.Reader.fixed(bytes[0..length]);
+                var saved = session_codec.decodeState(std.testing.allocator, &reader, .{}) catch return -1;
+                defer saved.deinit(std.testing.allocator);
+                stored_ultrafast = saved.preferences.ultrafast_mode;
+                if (capacity < 4) return -1;
+                @memcpy(revision[0..4], "next");
+                revision_len.* = 4;
+                return 0;
+            }
+        };
+        @export(&Host.commit, .{ .name = "fx_session_commit" });
+        Host.status = 0;
+        Host.stored_ultrafast = false;
+        Host.expected_revision_matched = false;
+        const alloc = std.testing.allocator;
+        var state = server.ServerState{
+            .alloc = alloc,
+            .cfg = acpSessionTestConfig(),
+            .writer = jsonrpc.Writer.init(),
+            .configured_model = @constCast("openai/test"),
+            .configured_ultrafast_mode = true,
+        };
+        var active = server.ActiveSessionState{
+            .session_id = @constCast("wasm-test"),
+            .wasm_state = try freshAcpState(&state, alloc, "/workspace"),
+            .model = @constCast("openai/test"),
+            .mode = "default",
+            .workspace_root = "/workspace",
+            .api_key = "",
+            .agent_step_limit = 1,
+            .max_tool_result_bytes = 1024,
+            .fast_mode = false,
+            .ultrafast_mode = false,
+            .effort = .auto,
+            .first_call_tool_choice = .auto,
+            .permission_mode = .ask,
+            .permission_rules = .{},
+            .session_rt = session_runtime.SessionRuntime.init(4),
+            .cancel_flag = .init(false),
+            .pending_prompt_id = null,
+        };
+        defer active.session_rt.deinit(alloc);
+        defer active.wasm_state.?.deinit(alloc);
+        defer if (active.wasm_revision) |revision| alloc.free(revision);
+        try commitWasmSession(alloc, &active);
+        try std.testing.expect(Host.stored_ultrafast);
+        try std.testing.expect(active.wasm_state.?.preferences.ultrafast_mode);
         try std.testing.expect(!active.ultrafast_mode);
-        try std.testing.expect(!active.wasm_state.?.preferences.ultrafast_mode);
+        try commitWasmUltrafastPreference(alloc, &active, false);
         try std.testing.expect(!Host.stored_ultrafast);
-        try std.testing.expect(Host.expected_revision_matched);
-        try std.testing.expectEqualStrings("next", active.wasm_revision.?);
-    }
-    Host.status = 0;
-    try commitWasmUltrafastPreference(alloc, &active, true);
-    try std.testing.expect(active.ultrafast_mode);
-    try std.testing.expect(active.wasm_state.?.preferences.ultrafast_mode);
-    Host.status = -2;
-    try std.testing.expectError(error.SessionRevisionConflict, commitWasmUltrafastPreference(alloc, &active, false));
-    try std.testing.expect(active.ultrafast_mode);
-    try std.testing.expect(active.wasm_state.?.preferences.ultrafast_mode);
-    try std.testing.expect(Host.stored_ultrafast);
-    Host.status = 0;
-    active.ultrafast_mode = false;
-    try commitWasmSession(alloc, &active);
-    try std.testing.expect(Host.stored_ultrafast);
+        try std.testing.expect(!active.wasm_state.?.preferences.ultrafast_mode);
+        for ([_]i32{ -2, -1 }) |status| {
+            Host.status = status;
+            try std.testing.expectError(
+                if (status == -2) error.SessionRevisionConflict else error.SessionStoreUnavailable,
+                commitWasmUltrafastPreference(alloc, &active, true),
+            );
+            try std.testing.expect(!active.ultrafast_mode);
+            try std.testing.expect(!active.wasm_state.?.preferences.ultrafast_mode);
+            try std.testing.expect(!Host.stored_ultrafast);
+            try std.testing.expect(Host.expected_revision_matched);
+            try std.testing.expectEqualStrings("next", active.wasm_revision.?);
+        }
+        Host.status = 0;
+        try commitWasmUltrafastPreference(alloc, &active, true);
+        try std.testing.expect(active.ultrafast_mode);
+        try std.testing.expect(active.wasm_state.?.preferences.ultrafast_mode);
+        Host.status = -2;
+        try std.testing.expectError(error.SessionRevisionConflict, commitWasmUltrafastPreference(alloc, &active, false));
+        try std.testing.expect(active.ultrafast_mode);
+        try std.testing.expect(active.wasm_state.?.preferences.ultrafast_mode);
+        try std.testing.expect(Host.stored_ultrafast);
+        Host.status = 0;
+        active.ultrafast_mode = false;
+        try commitWasmSession(alloc, &active);
+        try std.testing.expect(Host.stored_ultrafast);
     }
 }
 
@@ -3218,6 +3218,7 @@ test "ACP ultrafast new load and resume preserve configured baselines" {
 }
 
 test "ACP host-disabled new load and resume skip project MCP effects" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

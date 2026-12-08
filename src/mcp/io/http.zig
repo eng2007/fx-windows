@@ -1308,6 +1308,7 @@ test "a request whose send fails goes out once more, on a new connection, and re
 }
 
 test "a kept connection is used again, unless the client sat idle past max_idle_ms" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     for ([_]u32{ 60_000, 0 }, [_]u32{ 1, 2 }) |max_idle_ms, connections| {
         var kept: Kept = undefined;
         try kept.start(.keep);

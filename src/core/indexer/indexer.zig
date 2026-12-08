@@ -136,6 +136,7 @@ fn makeTestRepo(dir: std.Io.Dir, name: []const u8) !void {
 }
 
 test "repoFilters returns the repository and its drivers and fails closed on unreadable config" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

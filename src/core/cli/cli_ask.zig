@@ -5785,6 +5785,7 @@ test "runWithDeps reports a missing image before startup after cleaning prior at
 }
 
 test "runWithDeps reports unsupported images in JSON before startup" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

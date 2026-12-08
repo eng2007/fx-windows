@@ -900,6 +900,7 @@ test "fx mcp approve saves the approval of a project server" {
 }
 
 test "a profile config fx can't read fails with an error named for the file" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

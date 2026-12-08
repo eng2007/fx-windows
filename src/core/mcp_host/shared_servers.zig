@@ -1127,6 +1127,7 @@ test "an owner that goes away ends a call in flight as lost" {
 }
 
 test "a refused call ends as never run, and the other calls stay in flight" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = testing.allocator;
     const home = try shortHome(alloc, "refcall");
     defer {

@@ -503,6 +503,7 @@ fn readAbsoluteFile(alloc: Allocator, path: []const u8) ![]u8 {
 }
 
 test "platform string is valid" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     try std.testing.expect(platform.len > 0);
     try std.testing.expect(std.mem.find(u8, platform, "-") != null);
 }

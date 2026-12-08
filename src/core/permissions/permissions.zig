@@ -1481,7 +1481,7 @@ pub fn permissionRulePatternForGrant(alloc: std.mem.Allocator, workspace_root: [
             alloc.free(relative);
             return alloc.dupe(u8, "*");
         }
-        return relative;
+        return pathing.slashSeparators(relative);
     }
 
     return alloc.dupe(u8, pattern);

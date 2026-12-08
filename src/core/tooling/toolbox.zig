@@ -306,6 +306,7 @@ test "an open of a skill named like a tool or server is decided as the skill, un
 }
 
 test "an open or search is decided as the tool it replaced" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

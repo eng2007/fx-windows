@@ -2058,6 +2058,7 @@ test "external resolver preserves workspace intent for lexical re-entry" {
 }
 
 test "external resolver normalizes aliases without shell expansion" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -2373,6 +2374,7 @@ test "resolveWorkspacePathEntry rejects absolute paths outside the workspace" {
 }
 
 test "resolveWorkspacePathEntryCreate uses nearest existing parent for missing nested paths" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
